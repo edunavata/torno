@@ -13,12 +13,17 @@ type chatRequest struct {
 	Tools         []wireTool    `json:"tools,omitempty"`
 	Stream        bool          `json:"stream"`
 	StreamOptions streamOptions `json:"stream_options"`
+	Usage         usageOptions  `json:"usage"` // OpenRouter: report usage.cost
 	MaxTokens     int           `json:"max_tokens,omitempty"`
 	SessionID     string        `json:"session_id,omitempty"`
 }
 
 type streamOptions struct {
 	IncludeUsage bool `json:"include_usage"`
+}
+
+type usageOptions struct {
+	Include bool `json:"include"`
 }
 
 type wireMessage struct {
@@ -57,6 +62,7 @@ func buildRequest(req llm.Request) ([]byte, error) {
 		Model:         req.Model,
 		Stream:        true,
 		StreamOptions: streamOptions{IncludeUsage: true},
+		Usage:         usageOptions{Include: true},
 		MaxTokens:     req.MaxTokens,
 		SessionID:     req.SessionID,
 	}

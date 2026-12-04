@@ -490,3 +490,37 @@ func TestCancelReleasesGoroutineWithoutConsumer(t *testing.T) {
 		}
 	}
 }
+
+func TestCostFallback(t *testing.T) {
+	tests := []struct {
+		name  string
+		cost  func(llm.Usage) float64
+		usage llm.Usage
+		want  float64
+	}{
+		{"provider cost kept", func(llm.Usage) float64 { return 9 }, llm.Usage{CostUSD: 1}, 1},
+		{"missing cost computed", func(llm.Usage) float64 { return 9 }, llm.Usage{}, 9},
+		{"no estimator", nil, llm.Usage{}, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			u := tt.usage
+			p := &fakeProvider{scripts: [][]step{{text("hi"), {chunk: &llm.Chunk{FinishReason: "stop", Usage: &u}}}}}
+			a := newAgent(t, p, Config{Cost: tt.cost})
+			evs := drain(t, a, context.Background(), "x")
+			end := evs[len(evs)-1].(TurnEnd)
+			if end.Usage.CostUSD != tt.want {
+				t.Fatalf("cost = %v, want %v", end.Usage.CostUSD, tt.want)
+			}
+		})
+	}
+}
+
+func TestSessionIDSentToProvider(t *testing.T) {
+	p := &fakeProvider{scripts: [][]step{{text("hi"), fin("stop")}}}
+	a := newAgent(t, p, Config{SessionID: "sess-1"})
+	drain(t, a, context.Background(), "x")
+	if len(p.reqs) != 1 || p.reqs[0].SessionID != "sess-1" {
+		t.Fatalf("reqs = %+v", p.reqs)
+	}
+}

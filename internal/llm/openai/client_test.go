@@ -258,3 +258,15 @@ func TestListModels(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildRequestAsksForUsage(t *testing.T) {
+	b, err := buildRequest(llm.Request{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"stream_options":{"include_usage":true}`, `"usage":{"include":true}`} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("body lacks %s: %s", want, b)
+		}
+	}
+}

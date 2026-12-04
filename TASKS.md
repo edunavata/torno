@@ -13,5 +13,5 @@ Tool: CC = Claude Code (Sonnet), OC = OpenCode (free), Chat = claude.ai (Opus).
 - [x] T4 internal/llm/catalog: model catalog with 24h cache (OC, after T2)
 - [x] T5 internal/tool and builtin: Tool, Registry, truncation; read, glob, grep (OC)
 - [x] T6 internal/agent: loop, events, cancellation (CC, after T2 and T5)
-- [ ] T7 internal/ui/headless and cmd/torno: -p mode, slog logs (OC, after T6)
+- [x] T7 internal/ui/headless and cmd/torno: -p mode, slog logs (OC, after T6)
 - [ ] T8 Milestone review against the "done" criteria (Chat)

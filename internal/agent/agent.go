@@ -34,8 +34,11 @@ type Config struct {
 	Tools      *tool.Registry
 	Model      string
 	System     string
-	MaxRetries int // mid-stream retries per model call
-	MaxTurns   int // model calls per Run; 0 means DefaultMaxTurns
+	SessionID  string // sent to the provider for prompt caching
+	MaxRetries int    // mid-stream retries per model call
+	MaxTurns   int    // model calls per Run; 0 means DefaultMaxTurns
+	// Cost estimates a response cost when the provider reports none; optional.
+	Cost func(llm.Usage) float64
 
 	Before func(ctx context.Context, call llm.ToolCall) (Decision, error)
 	After  func(ctx context.Context, call llm.ToolCall, res tool.Result)
@@ -112,6 +115,9 @@ func (a *Agent) loop(ctx context.Context, input string, emit func(Event)) {
 			emit(Error{err})
 			end(ReasonError)
 			return
+		}
+		if resp.usage.CostUSD == 0 && a.cfg.Cost != nil {
+			resp.usage.CostUSD = a.cfg.Cost(resp.usage)
 		}
 		addUsage(&total, resp.usage)
 		emit(UsageUpdate{resp.usage})

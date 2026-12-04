@@ -20,10 +20,11 @@ type response struct {
 // response and repeats the whole call, up to MaxRetries times.
 func (a *Agent) call(ctx context.Context, emit func(Event)) (response, error) {
 	req := llm.Request{
-		Model:    a.cfg.Model,
-		System:   a.cfg.System,
-		Messages: append([]llm.Message(nil), a.history...),
-		Tools:    a.cfg.Tools.Specs(),
+		Model:     a.cfg.Model,
+		System:    a.cfg.System,
+		SessionID: a.cfg.SessionID,
+		Messages:  append([]llm.Message(nil), a.history...),
+		Tools:     a.cfg.Tools.Specs(),
 		OnRetry: func(attempt int, wait time.Duration, err error) {
 			emit(Retry{Attempt: attempt, Wait: wait, Err: err})
 		},
