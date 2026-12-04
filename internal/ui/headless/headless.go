@@ -53,9 +53,9 @@ type result struct {
 }
 
 // Run sends prompt through run and writes only the answer (text) or the result
-// object (json) to w. Warnings and errors go to slog. It returns the process
-// exit code.
-func Run(ctx context.Context, w io.Writer, format string, run RunFunc, prompt, model, sessionID string) int {
+// object (json) to w. Warnings and errors go to slog. In text mode a final
+// usage line goes to summary, unless it is nil. It returns the process exit code.
+func Run(ctx context.Context, w, summary io.Writer, format string, run RunFunc, prompt, model, sessionID string) int {
 	start := time.Now()
 	ch, err := run(ctx, prompt)
 	if err != nil {
@@ -123,7 +123,12 @@ func Run(ctx context.Context, w io.Writer, format string, run RunFunc, prompt, m
 			slog.Error(res.Error)
 		}
 	}
-	return write(w, format, res, exit)
+	code := write(w, format, res, exit)
+	if format == FormatText && summary != nil {
+		u := res.Usage
+		fmt.Fprintf(summary, "model=%s tokens in=%d out=%d cached=%d cost=$%.4f\n", res.Model, u.InputTokens, u.OutputTokens, u.CachedTokens, u.CostUSD)
+	}
+	return code
 }
 
 // Fail reports a failure that happened before or outside a run, in the same
@@ -140,7 +145,7 @@ func write(w io.Writer, format string, res result, exit int) int {
 	var err error
 	if format == FormatJSON {
 		err = json.NewEncoder(w).Encode(res)
-	} else if !res.IsError {
+	} else if res.Result != "" { // on error, any partial text still goes to stdout; the error went to stderr via slog
 		_, err = fmt.Fprintln(w, res.Result)
 	}
 	if err != nil {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"sort"
 	"strings"
 	"testing"
@@ -43,7 +44,7 @@ func TestRun(t *testing.T) {
 				agent.TurnEnd{Usage: usage, Reason: "stop"}),
 		},
 		{
-			name: "text error prints nothing", format: FormatText, wantExit: ExitError, wantOut: "",
+			name: "text error keeps partial text", format: FormatText, wantExit: ExitError, wantOut: "partial\n",
 			run: events(agent.TextDelta{Text: "partial"}, agent.Error{Err: errors.New("boom")},
 				agent.TurnEnd{Reason: agent.ReasonError}),
 		},
@@ -60,7 +61,7 @@ func TestRun(t *testing.T) {
 			run: events(agent.TextDelta{Text: "cut"}, agent.TurnEnd{Reason: "length"}),
 		},
 		{
-			name: "text truncated prints nothing", format: FormatText, wantExit: ExitError, wantOut: "",
+			name: "text truncated keeps partial text", format: FormatText, wantExit: ExitError, wantOut: "cut\n",
 			run: events(agent.TextDelta{Text: "cut"}, agent.TurnEnd{Reason: "length"}),
 		},
 		{
@@ -92,7 +93,7 @@ func TestRun(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var buf bytes.Buffer
-			got := Run(context.Background(), &buf, tt.format, tt.run, "p", "m", "sid")
+			got := Run(context.Background(), &buf, nil, tt.format, tt.run, "p", "m", "sid")
 			if got != tt.wantExit {
 				t.Fatalf("exit = %d, want %d", got, tt.wantExit)
 			}
@@ -122,7 +123,7 @@ func TestRun(t *testing.T) {
 
 func TestRunJSONUsageAndTurns(t *testing.T) {
 	var buf bytes.Buffer
-	Run(context.Background(), &buf, FormatJSON, events(agent.UsageUpdate{}, agent.UsageUpdate{},
+	Run(context.Background(), &buf, nil, FormatJSON, events(agent.UsageUpdate{}, agent.UsageUpdate{},
 		agent.TurnEnd{Usage: llm.Usage{InputTokens: 7, CostUSD: 0.25}, Reason: "stop"}), "p", "m", "s")
 	var r result
 	if err := json.Unmarshal(buf.Bytes(), &r); err != nil {
@@ -150,7 +151,7 @@ func TestRunModelFallbackAndErrorField(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var buf bytes.Buffer
-			Run(context.Background(), &buf, FormatJSON, tt.run, "p", "m", "sid")
+			Run(context.Background(), &buf, nil, FormatJSON, tt.run, "p", "m", "sid")
 			var r result
 			if err := json.Unmarshal(buf.Bytes(), &r); err != nil {
 				t.Fatal(err)
@@ -182,7 +183,7 @@ func TestFailSameSchema(t *testing.T) {
 		return ks
 	}
 	var ok, fail bytes.Buffer
-	Run(context.Background(), &ok, FormatJSON, events(agent.TurnEnd{Reason: "stop"}), "p", "m", "sid")
+	Run(context.Background(), &ok, nil, FormatJSON, events(agent.TurnEnd{Reason: "stop"}), "p", "m", "sid")
 	if code := Fail(&fail, FormatJSON, errors.New("no usable model"), "m", "sid"); code != ExitError {
 		t.Fatalf("exit = %d", code)
 	}
@@ -193,5 +194,32 @@ func TestFailSameSchema(t *testing.T) {
 	json.Unmarshal(fail.Bytes(), &r)
 	if !r.IsError || r.Subtype != "error_during_execution" || r.Error != "no usable model" || r.Type != "result" {
 		t.Fatalf("result = %+v", r)
+	}
+}
+
+func TestRunSummaryLine(t *testing.T) {
+	end := agent.TurnEnd{Usage: llm.Usage{InputTokens: 12, OutputTokens: 3, CachedTokens: 5, CostUSD: 0.00123}, Reason: "stop"}
+	tests := []struct {
+		name    string
+		format  string
+		summary bool
+		want    string
+	}{
+		{"text prints the line", FormatText, true, "model=m tokens in=12 out=3 cached=5 cost=$0.0012\n"},
+		{"quiet (nil writer) silences it", FormatText, false, ""},
+		{"json has no line", FormatJSON, true, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var out, sum bytes.Buffer
+			var sw io.Writer
+			if tt.summary {
+				sw = &sum
+			}
+			Run(context.Background(), &out, sw, tt.format, events(agent.TextDelta{Text: "x"}, end), "p", "m", "sid")
+			if sum.String() != tt.want {
+				t.Fatalf("summary = %q, want %q", sum.String(), tt.want)
+			}
+		})
 	}
 }

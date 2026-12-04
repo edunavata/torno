@@ -5,6 +5,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -29,10 +30,11 @@ func run() int {
 		maxTurns = flag.Int("max-turns", 0, "model calls per run (0: default)")
 		format   = flag.String("output-format", headless.FormatText, "output format: text or json")
 		debug    = flag.Bool("debug", false, "debug logging")
+		quiet    = flag.Bool("quiet", false, "do not print the usage line (text format)")
 	)
 	flag.Parse()
 	if *prompt == "" || (*format != headless.FormatText && *format != headless.FormatJSON) {
-		fmt.Fprintln(os.Stderr, "usage: torno -p task [--model alias] [--max-turns n] [--output-format text|json] [--debug]")
+		fmt.Fprintln(os.Stderr, "usage: torno -p task [--model alias] [--max-turns n] [--output-format text|json] [--debug] [--quiet]")
 		return 2
 	}
 
@@ -57,7 +59,11 @@ func run() int {
 	if err != nil {
 		return headless.Fail(os.Stdout, *format, err, *model, sessionID)
 	}
-	return headless.Run(ctx, os.Stdout, *format, a.Run, *prompt, modelID, sessionID)
+	var summary io.Writer = os.Stderr
+	if *quiet {
+		summary = nil
+	}
+	return headless.Run(ctx, os.Stdout, summary, *format, a.Run, *prompt, modelID, sessionID)
 }
 
 func fail(err error) int {
