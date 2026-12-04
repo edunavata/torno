@@ -1,0 +1,41 @@
+package llm
+
+import "encoding/json"
+
+// Role is the author of a Message.
+type Role string
+
+// Message roles.
+const (
+	RoleSystem    Role = "system"
+	RoleUser      Role = "user"
+	RoleAssistant Role = "assistant"
+	RoleTool      Role = "tool"
+)
+
+// Message is one conversation entry. It is persisted as-is in the session JSONL,
+// so its JSON tags are stable.
+type Message struct {
+	Role       Role       `json:"role"`
+	Content    string     `json:"content,omitempty"`
+	Reasoning  string     `json:"reasoning,omitempty"`
+	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`   // assistant messages
+	ToolCallID string     `json:"tool_call_id,omitempty"` // tool messages
+	// ProviderData is opaque provider-specific state (e.g. OpenRouter reasoning_details),
+	// resent unchanged on later requests.
+	ProviderData json.RawMessage `json:"provider_data,omitempty"`
+}
+
+// ToolCall is a complete model request to run a tool.
+type ToolCall struct {
+	ID    string          `json:"id"`
+	Name  string          `json:"name"`
+	Input json.RawMessage `json:"input"`
+}
+
+// ToolSpec describes a tool to the model.
+type ToolSpec struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description"`
+	Schema      json.RawMessage `json:"schema"` // JSON Schema of the input
+}
