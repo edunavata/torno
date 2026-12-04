@@ -1,0 +1,124 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func write(t *testing.T, dir, name, body string) string {
+	t.Helper()
+	p := filepath.Join(dir, name)
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestDefaults(t *testing.T) {
+	c, err := load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.DefaultModel != "glm-flash" {
+		t.Errorf("default_model = %q", c.DefaultModel)
+	}
+	if got := c.Models["gemma-free"].ID; got != "google/gemma-4-31b-it:free" {
+		t.Errorf("gemma-free id = %q", got)
+	}
+	if r := c.Providers["openrouter"].MaxRetries; r == nil || *r != 5 {
+		t.Errorf("max_retries = %v", r)
+	}
+}
+
+func TestLayers(t *testing.T) {
+	dir := t.TempDir()
+	user := write(t, dir, "user.toml", `
+default_model = "gemma-free"
+[providers.openrouter]
+max_retries = 2
+`)
+	proj := write(t, dir, "proj.toml", `
+[providers.openrouter]
+max_retries = 9
+[models.glm-flash]
+provider = "openrouter"
+id = "custom/id"
+`)
+	zero := write(t, dir, "zero.toml", "[providers.openrouter]\nmax_retries = 0\n")
+	tests := []struct {
+		name        string
+		paths       []string
+		wantDefault string
+		wantRetries int
+		wantGLMID   string
+	}{
+		{"defaults only", nil, "glm-flash", 5, "z-ai/glm-5.3-flash"},
+		{"missing files skipped", []string{filepath.Join(dir, "nope.toml")}, "glm-flash", 5, "z-ai/glm-5.3-flash"},
+		{"user overrides", []string{user}, "gemma-free", 2, "z-ai/glm-5.3-flash"},
+		{"project overrides user", []string{user, proj}, "gemma-free", 9, "custom/id"},
+		{"project zero disables user retries", []string{user, zero}, "gemma-free", 0, "z-ai/glm-5.3-flash"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, err := load(tt.paths...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.DefaultModel != tt.wantDefault {
+				t.Errorf("default_model = %q, want %q", c.DefaultModel, tt.wantDefault)
+			}
+			p := c.Providers["openrouter"]
+			if p.MaxRetries == nil || *p.MaxRetries != tt.wantRetries {
+				t.Errorf("max_retries = %v, want %d", p.MaxRetries, tt.wantRetries)
+			}
+			// Other keys of the provider survive a partial override.
+			if p.BaseURL == "" || p.APIKeyEnv != "OPENROUTER_API_KEY" {
+				t.Errorf("provider lost fields: %+v", p)
+			}
+			if c.Models["glm-flash"].ID != tt.wantGLMID {
+				t.Errorf("glm-flash id = %q, want %q", c.Models["glm-flash"].ID, tt.wantGLMID)
+			}
+		})
+	}
+}
+
+func TestInvalid(t *testing.T) {
+	tests := []struct {
+		name, body, wantErr string
+	}{
+		{"syntax", `default_model = `, "parse config"},
+		{"api key in file", "[providers.openrouter]\napi_key = \"sk-x\"\n", "unknown keys"},
+		{"typo", "defualt_model = \"x\"\n", "unknown keys"},
+		{"unknown default", `default_model = "nope"`, "default_model"},
+		{"undefined provider", "[models.x]\nprovider = \"p\"\nid = \"i\"\n", "undefined provider"},
+		{"undefined fallback", "[models.glm-flash]\nprovider = \"openrouter\"\nid = \"i\"\nfallback = [\"zzz\"]\n", "fallback"},
+		{"empty id", "[models.glm-flash]\nprovider = \"openrouter\"\n", "no id"},
+		{"negative retries", "[providers.openrouter]\nmax_retries = -1\n", "max_retries"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := write(t, t.TempDir(), "c.toml", tt.body)
+			_, err := load(p)
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("err = %v, want containing %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestAPIKey(t *testing.T) {
+	p := Provider{APIKeyEnv: "TORNO_TEST_KEY"}
+	t.Setenv("TORNO_TEST_KEY", "")
+	if _, err := p.APIKey(); err == nil {
+		t.Error("want error for unset key")
+	}
+	t.Setenv("TORNO_TEST_KEY", "k")
+	if k, err := p.APIKey(); err != nil || k != "k" {
+		t.Errorf("APIKey = %q, %v", k, err)
+	}
+	if _, err := (Provider{}).APIKey(); err == nil {
+		t.Error("want error for empty api_key_env")
+	}
+}

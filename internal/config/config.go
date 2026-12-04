@@ -1,0 +1,173 @@
+// Package config loads layered TOML configuration: embedded defaults, user file,
+// project file. Flags are applied by the caller on top of the result.
+package config
+
+import (
+	_ "embed"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/BurntSushi/toml"
+)
+
+//go:embed config.example.toml
+var defaults []byte
+
+// Config is the merged configuration.
+type Config struct {
+	DefaultModel string              `toml:"default_model"`
+	Providers    map[string]Provider `toml:"providers"`
+	Models       map[string]Model    `toml:"models"`
+}
+
+// Provider is an OpenAI-compatible endpoint. The API key is read from the
+// environment variable named by APIKeyEnv, never from the file.
+type Provider struct {
+	BaseURL    string `toml:"base_url"`
+	APIKeyEnv  string `toml:"api_key_env"`
+	MaxRetries *int   `toml:"max_retries"` // pointer: 0 (no retries) differs from unset
+}
+
+// Model is a named alias for a provider model id.
+type Model struct {
+	Provider string   `toml:"provider"`
+	ID       string   `toml:"id"`
+	Fallback []string `toml:"fallback"`
+}
+
+// APIKey returns the key from the provider's environment variable.
+func (p Provider) APIKey() (string, error) {
+	if p.APIKeyEnv == "" {
+		return "", errors.New("api_key_env is empty")
+	}
+	k := os.Getenv(p.APIKeyEnv)
+	if k == "" {
+		return "", fmt.Errorf("environment variable %s is not set", p.APIKeyEnv)
+	}
+	return k, nil
+}
+
+// Load merges defaults, ~/.config/torno/config.toml and <projectDir>/.torno/config.toml.
+func Load(projectDir string) (*Config, error) {
+	var paths []string
+	if home, err := os.UserHomeDir(); err == nil {
+		paths = append(paths, filepath.Join(home, ".config", "torno", "config.toml"))
+	}
+	paths = append(paths, filepath.Join(projectDir, ".torno", "config.toml"))
+	return load(paths...)
+}
+
+// load applies defaults, then each existing file in order. Missing files are skipped.
+func load(paths ...string) (*Config, error) {
+	c := &Config{}
+	if err := decode(defaults, c, "embedded defaults"); err != nil {
+		return nil, err
+	}
+	for _, p := range paths {
+		data, err := os.ReadFile(p)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read config %s: %w", p, err)
+		}
+		if err := decode(data, c, p); err != nil {
+			return nil, err
+		}
+	}
+	if err := c.validate(); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+// decode overlays data onto c. Unknown keys (typos, or an api_key) are errors.
+func decode(data []byte, c *Config, name string) error {
+	var l Config
+	md, err := toml.Decode(string(data), &l)
+	if err != nil {
+		return fmt.Errorf("parse config %s: %w", name, err)
+	}
+	if un := md.Undecoded(); len(un) > 0 {
+		keys := make([]string, len(un))
+		for i, k := range un {
+			keys[i] = k.String()
+		}
+		return fmt.Errorf("config %s: unknown keys: %s", name, strings.Join(keys, ", "))
+	}
+	c.merge(l)
+	return nil
+}
+
+// merge overlays l: set scalars win, providers merge per field, models replace whole.
+func (c *Config) merge(l Config) {
+	if l.DefaultModel != "" {
+		c.DefaultModel = l.DefaultModel
+	}
+	for n, lp := range l.Providers {
+		if c.Providers == nil {
+			c.Providers = map[string]Provider{}
+		}
+		p := c.Providers[n]
+		if lp.BaseURL != "" {
+			p.BaseURL = lp.BaseURL
+		}
+		if lp.APIKeyEnv != "" {
+			p.APIKeyEnv = lp.APIKeyEnv
+		}
+		if lp.MaxRetries != nil {
+			p.MaxRetries = lp.MaxRetries
+		}
+		c.Providers[n] = p
+	}
+	for n, m := range l.Models {
+		if c.Models == nil {
+			c.Models = map[string]Model{}
+		}
+		c.Models[n] = m
+	}
+}
+
+func (c *Config) validate() error {
+	if _, ok := c.Models[c.DefaultModel]; !ok {
+		return fmt.Errorf("config: default_model %q is not defined in [models]", c.DefaultModel)
+	}
+	for _, name := range sortedKeys(c.Providers) {
+		p := c.Providers[name]
+		if p.BaseURL == "" || p.APIKeyEnv == "" {
+			return fmt.Errorf("config: provider %q needs base_url and api_key_env", name)
+		}
+		if p.MaxRetries == nil || *p.MaxRetries < 0 {
+			return fmt.Errorf("config: provider %q: max_retries must be >= 0", name)
+		}
+	}
+	for _, name := range sortedKeys(c.Models) {
+		m := c.Models[name]
+		if _, ok := c.Providers[m.Provider]; !ok {
+			return fmt.Errorf("config: model %q uses undefined provider %q", name, m.Provider)
+		}
+		if m.ID == "" {
+			return fmt.Errorf("config: model %q has no id", name)
+		}
+		for _, f := range m.Fallback {
+			if _, ok := c.Models[f]; !ok {
+				return fmt.Errorf("config: model %q: fallback %q is not defined", name, f)
+			}
+		}
+	}
+	return nil
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	ks := make([]string, 0, len(m))
+	for k := range m {
+		ks = append(ks, k)
+	}
+	sort.Strings(ks)
+	return ks
+}

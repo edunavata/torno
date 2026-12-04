@@ -1,0 +1,39 @@
+# torno configuration. This file is also embedded in the binary as the defaults.
+#
+# Layers, later wins: these defaults < ~/.config/torno/config.toml < .torno/config.toml < flags.
+# To customize, copy only the keys you want to change. Maps (providers, models) merge
+# by name; a model you redefine replaces the default entry as a whole.
+# API keys never go in a file: name the environment variable in api_key_env.
+
+default_model = "glm-flash"
+
+[providers.openrouter]
+base_url    = "https://openrouter.ai/api/v1"
+api_key_env = "OPENROUTER_API_KEY"
+max_retries = 5 # on 429, 5xx and network errors
+
+# Free fallback only: never falls back from a free model to a paid one.
+[models.gemma-free]
+provider = "openrouter"
+id       = "google/gemma-4-31b-it:free"
+
+[models.nemotron-free] # NVIDIA logs prompts: no confidential data
+provider = "openrouter"
+id       = "nvidia/nemotron-3.5-super-vl:free"
+
+[models.glm-flash]
+provider = "openrouter"
+id       = "z-ai/glm-5.3-flash"
+fallback = ["deepseek-flash"]
+
+[models.deepseek-flash]
+provider = "openrouter"
+id       = "deepseek/deepseek-v4.1-flash"
+
+[models.mimo-flash]
+provider = "openrouter"
+id       = "xiaomi/mimo-v2.6-flash"
+
+[models.sonnet]
+provider = "openrouter"
+id       = "anthropic/claude-sonnet-5.5"
