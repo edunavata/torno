@@ -10,6 +10,7 @@ import (
 
 	"github.com/edunavata/torno/internal/llm"
 	"github.com/edunavata/torno/internal/llm/backoff"
+	"github.com/edunavata/torno/internal/llm/catalog"
 	"github.com/edunavata/torno/internal/tool"
 )
 
@@ -32,25 +33,33 @@ var errTooManyMalformed = errors.New("agent: too many consecutive malformed tool
 type Config struct {
 	Provider   llm.Provider
 	Tools      *tool.Registry
-	Model      string
+	Model      ModelRef   // primary model
+	Fallbacks  []ModelRef // tried in order when the current model fails; never free to paid
 	System     string
 	SessionID  string // sent to the provider for prompt caching
-	MaxRetries int    // mid-stream retries per model call
+	MaxRetries int    // retries per model call on transient errors and rate limits
 	MaxTurns   int    // model calls per Run; 0 means DefaultMaxTurns
-	// Cost estimates a response cost when the provider reports none; optional.
-	Cost func(llm.Usage) float64
 
 	Before func(ctx context.Context, call llm.ToolCall) (Decision, error)
 	After  func(ctx context.Context, call llm.ToolCall, res tool.Result)
 }
 
+// ModelRef is a model of the fallback chain with its catalog data.
+type ModelRef struct {
+	ID   string
+	Info catalog.Model
+}
+
 // Agent keeps the conversation in memory across Run calls.
 type Agent struct {
-	cfg     Config
-	exec    executor
-	history []llm.Message
-	busy    atomic.Bool
-	backoff func(attempt int) time.Duration
+	cfg      Config
+	exec     executor
+	history  []llm.Message
+	chain    []ModelRef // Config.Model then Config.Fallbacks
+	cur      int        // index in chain; sticky: once switched, the Agent stays
+	busy     atomic.Bool
+	backoff  func(attempt int) time.Duration
+	poolWait time.Duration
 }
 
 // New returns an Agent for cfg.
@@ -59,9 +68,11 @@ func New(cfg Config) *Agent {
 		cfg.MaxTurns = DefaultMaxTurns
 	}
 	return &Agent{
-		cfg:     cfg,
-		exec:    executor{tools: cfg.Tools, before: cfg.Before, after: cfg.After},
-		backoff: backoff.Delay,
+		cfg:      cfg,
+		exec:     executor{tools: cfg.Tools, before: cfg.Before, after: cfg.After},
+		backoff:  backoff.Delay,
+		poolWait: poolRetryWait,
+		chain:    append([]ModelRef{cfg.Model}, cfg.Fallbacks...),
 	}
 }
 
@@ -116,8 +127,8 @@ func (a *Agent) loop(ctx context.Context, input string, emit func(Event)) {
 			end(ReasonError)
 			return
 		}
-		if resp.usage.CostUSD == 0 && a.cfg.Cost != nil {
-			resp.usage.CostUSD = a.cfg.Cost(resp.usage)
+		if resp.usage.CostUSD == 0 {
+			resp.usage.CostUSD = a.model().Info.Cost(resp.usage)
 		}
 		addUsage(&total, resp.usage)
 		emit(UsageUpdate{resp.usage})
@@ -187,3 +198,5 @@ func addUsage(t *llm.Usage, u llm.Usage) {
 	t.ReasoningTokens += u.ReasoningTokens
 	t.CostUSD += u.CostUSD
 }
+
+func (a *Agent) model() ModelRef { return a.chain[a.cur] }

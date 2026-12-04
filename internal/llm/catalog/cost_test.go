@@ -28,3 +28,25 @@ func TestCost(t *testing.T) {
 		})
 	}
 }
+
+func TestParseFree(t *testing.T) {
+	tests := []struct {
+		name, prompt, completion string
+		want                     bool
+	}{
+		{"both zero", "0", "0", true},
+		{"paid", "0.000001", "0.000002", false},
+		{"free prompt, paid completion", "0", "0.000002", false},
+		{"variable price is unknown, not free", "-1", "-1", false},
+		{"missing prices are unknown", "", "", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			raw := `{"data":[{"id":"m","pricing":{"prompt":"` + tt.prompt + `","completion":"` + tt.completion + `"}}]}`
+			got, err := parse([]byte(raw))
+			if err != nil || got["m"].Free != tt.want {
+				t.Fatalf("Free = %v (err %v), want %v", got["m"].Free, err, tt.want)
+			}
+		})
+	}
+}

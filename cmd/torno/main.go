@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strings"
 	"syscall"
 
 	"github.com/edunavata/torno/internal/agent"
@@ -56,7 +55,7 @@ func run() int {
 
 	a, modelID, err := build(ctx, *model, *maxTurns, sessionID)
 	if err != nil {
-		return fail(err)
+		return headless.Fail(os.Stdout, *format, err, *model, sessionID)
 	}
 	return headless.Run(ctx, os.Stdout, *format, a.Run, *prompt, modelID, sessionID)
 }
@@ -79,18 +78,11 @@ func build(ctx context.Context, alias string, maxTurns int, sessionID string) (*
 	if alias == "" {
 		alias = cfg.DefaultModel
 	}
-	m, ok := cfg.Models[alias]
-	if !ok {
-		if !strings.Contains(alias, "/") {
-			return nil, "", fmt.Errorf("unknown model %q (use a config alias or a raw id like vendor/name)", alias)
-		}
-		// Raw provider id: use the default model's provider.
-		m = config.Model{Provider: cfg.Models[cfg.DefaultModel].Provider, ID: alias}
+	provider, ids, err := cfg.Chain(alias)
+	if err != nil {
+		return nil, "", err
 	}
-	p, ok := cfg.Providers[m.Provider]
-	if !ok {
-		return nil, "", fmt.Errorf("model %q: unknown provider %q", alias, m.Provider)
-	}
+	p := cfg.Providers[provider]
 	key, err := p.APIKey()
 	if err != nil {
 		return nil, "", err
@@ -99,19 +91,15 @@ func build(ctx context.Context, alias string, maxTurns int, sessionID string) (*
 	if p.MaxRetries != nil {
 		retries = *p.MaxRetries
 	}
-	client := openai.New(p.BaseURL, key, retries)
+	client := openai.New(p.BaseURL, key)
 
 	cachePath, err := catalog.DefaultPath()
 	if err != nil {
 		return nil, "", err
 	}
-	info, err := catalog.New(client.ListModels, cachePath).Get(ctx, m.ID)
+	chain, err := agent.ResolveModels(ctx, ids, catalog.New(client.ListModels, cachePath).Get)
 	if err != nil {
-		// Without catalog data we cannot verify tool support: fatal.
-		return nil, "", fmt.Errorf("model catalog: %w", err)
-	}
-	if !info.SupportsTools {
-		return nil, "", fmt.Errorf("model %q does not support tools", m.ID)
+		return nil, "", err
 	}
 
 	reg := tool.NewRegistry()
@@ -121,10 +109,9 @@ func build(ctx context.Context, alias string, maxTurns int, sessionID string) (*
 		}
 	}
 	return agent.New(agent.Config{
-		Provider: client, Tools: reg, Model: m.ID, SessionID: sessionID,
-		System: agent.SystemPrompt(cwd, reg), Cost: info.Cost,
-		MaxRetries: retries, MaxTurns: maxTurns,
-	}), m.ID, nil
+		Provider: client, Tools: reg, Model: chain[0], Fallbacks: chain[1:], SessionID: sessionID,
+		System: agent.SystemPrompt(cwd, reg), MaxRetries: retries, MaxTurns: maxTurns,
+	}), chain[0].ID, nil
 }
 
 // setupLogging sends JSON logs to a per-session file and warnings to stderr.

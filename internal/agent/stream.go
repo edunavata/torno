@@ -16,35 +16,56 @@ type response struct {
 	finish string
 }
 
-// call runs one model call. A retryable mid-stream failure discards the partial
-// response and repeats the whole call, up to MaxRetries times.
+// call runs one model call. Failures go through decide: the same call is
+// repeated in full (partial output discarded), or repeated on the next model.
 func (a *Agent) call(ctx context.Context, emit func(Event)) (response, error) {
-	req := llm.Request{
-		Model:     a.cfg.Model,
-		System:    a.cfg.System,
-		SessionID: a.cfg.SessionID,
-		Messages:  append([]llm.Message(nil), a.history...),
-		Tools:     a.cfg.Tools.Specs(),
-		OnRetry: func(attempt int, wait time.Duration, err error) {
-			emit(Retry{Attempt: attempt, Wait: wait, Err: err})
-		},
-	}
-	for try := 1; ; try++ {
-		resp, err := a.consume(ctx, req, emit)
-		if err == nil || ctx.Err() != nil {
+	for attempt := 0; ; {
+		cur := a.model()
+		resp, err := a.consume(ctx, a.request(cur.ID), emit)
+		if err == nil {
+			resp.msg.Model = cur.ID
+			return resp, nil
+		}
+		if ctx.Err() != nil {
 			return resp, err
 		}
 		var se *llm.StreamError
-		if !errors.As(err, &se) || !se.Retryable || try > a.cfg.MaxRetries {
-			return resp, err
+		discarded := errors.As(err, &se) // the failure came after the response started
+		d := a.decide(err, attempt)
+		switch d.action {
+		case actRetry:
+			attempt++
+			emit(Retry{Attempt: attempt, Wait: d.wait, Err: err, Discarded: discarded})
+			select {
+			case <-time.After(d.wait):
+			case <-ctx.Done():
+				return resp, ctx.Err()
+			}
+		case actFallback:
+			a.cur++
+			attempt = 0
+			emit(ModelFallback{From: cur.ID, To: a.model().ID, Reason: err, Discarded: discarded})
+		default:
+			return resp, d.err
 		}
-		wait := a.backoff(try - 1)
-		emit(Retry{Attempt: try, Wait: wait, Err: err, Discarded: true})
-		select {
-		case <-time.After(wait):
-		case <-ctx.Done():
-			return resp, ctx.Err()
+	}
+}
+
+// request builds the model call for model. Reasoning and ProviderData are only
+// valid for the model that produced them, so they are dropped for any other.
+func (a *Agent) request(model string) llm.Request {
+	msgs := append([]llm.Message(nil), a.history...)
+	for i, m := range msgs {
+		if m.Role == llm.RoleAssistant && m.Model != "" && m.Model != model {
+			msgs[i].Reasoning, msgs[i].ProviderData = "", nil
 		}
+	}
+	return llm.Request{
+		Model:     model,
+		System:    a.cfg.System,
+		Messages:  msgs,
+		Tools:     a.cfg.Tools.Specs(),
+		SessionID: a.cfg.SessionID,
 	}
 }
 

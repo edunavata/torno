@@ -43,11 +43,12 @@ type result struct {
 	Subtype    string    `json:"subtype"`
 	IsError    bool      `json:"is_error"`
 	Result     string    `json:"result"`
+	Error      string    `json:"error,omitempty"` // only when IsError
 	NumTurns   int       `json:"num_turns"`
 	DurationMS int64     `json:"duration_ms"`
 	CostUSD    float64   `json:"total_cost_usd"`
 	Usage      llm.Usage `json:"usage"`
-	Model      string    `json:"model"`
+	Model      string    `json:"model"` // the model that answered, after any fallback
 	SessionID  string    `json:"session_id"`
 }
 
@@ -58,13 +59,13 @@ func Run(ctx context.Context, w io.Writer, format string, run RunFunc, prompt, m
 	start := time.Now()
 	ch, err := run(ctx, prompt)
 	if err != nil {
-		slog.Error("start run", "err", err)
-		return ExitError
+		return Fail(w, format, fmt.Errorf("start run: %w", err), model, sessionID)
 	}
 	var (
-		text  strings.Builder
-		turns int
-		end   agent.TurnEnd
+		text   strings.Builder
+		turns  int
+		runErr error
+		end    agent.TurnEnd
 	)
 	for e := range ch {
 		switch e := e.(type) {
@@ -79,8 +80,14 @@ func Run(ctx context.Context, w io.Writer, format string, run RunFunc, prompt, m
 				text.Reset()
 			}
 			slog.Warn("retrying model call", "attempt", e.Attempt, "wait", e.Wait, "err", e.Err)
+		case agent.ModelFallback:
+			if e.Discarded {
+				text.Reset()
+			}
+			model = e.To
+			slog.Warn("model fallback", "from", e.From, "to", e.To, "reason", e.Reason)
 		case agent.Error:
-			slog.Error("agent error", "err", e.Err)
+			runErr = e.Err
 		case agent.TurnEnd:
 			end = e
 		}
@@ -94,17 +101,43 @@ func Run(ctx context.Context, w io.Writer, format string, run RunFunc, prompt, m
 	switch end.Reason {
 	case agent.ReasonMaxTurns:
 		res.Subtype, exit = subMaxTurns, ExitError
-		slog.Error("max turns reached", "turns", turns)
+		res.Error = fmt.Sprintf("max turns reached (%d)", turns)
 	case agent.ReasonCancelled:
 		res.Subtype, exit = subCancelled, ExitCancelled
-		slog.Warn("cancelled")
+		res.Error = "cancelled"
 	case llm.FinishLength: // truncated is not success
 		res.Subtype, exit = subExecution, ExitError
-		slog.Error("respuesta truncada por max tokens")
+		res.Error = "respuesta truncada por max tokens"
 	case agent.ReasonError, "": // "" means the channel closed without TurnEnd
 		res.Subtype, exit = subExecution, ExitError
+		res.Error = "agent stopped without a result"
+		if runErr != nil {
+			res.Error = runErr.Error()
+		}
 	}
 	res.IsError = exit != ExitOK
+	if res.IsError {
+		if exit == ExitCancelled {
+			slog.Warn(res.Error)
+		} else {
+			slog.Error(res.Error)
+		}
+	}
+	return write(w, format, res, exit)
+}
+
+// Fail reports a failure that happened before or outside a run, in the same
+// output schema as Run, and returns the exit code.
+func Fail(w io.Writer, format string, err error, model, sessionID string) int {
+	slog.Error(err.Error())
+	return write(w, format, result{
+		Type: "result", Subtype: subExecution, IsError: true, Error: err.Error(),
+		Model: model, SessionID: sessionID,
+	}, ExitError)
+}
+
+func write(w io.Writer, format string, res result, exit int) int {
+	var err error
 	if format == FormatJSON {
 		err = json.NewEncoder(w).Encode(res)
 	} else if !res.IsError {

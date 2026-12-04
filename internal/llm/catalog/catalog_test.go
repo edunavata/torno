@@ -37,19 +37,19 @@ func TestGet(t *testing.T) {
 		want      Model
 	}{
 		{"no cache fetches and caches", nil, 0, fetchOK, "z-ai/glm-5.3-flash", true, nil, "",
-			Model{200000, 65536, 3e-7, 1.2e-6, 6e-8, true}},
+			Model{200000, 65536, 3e-7, 1.2e-6, 6e-8, true, false}},
 		{"fresh cache skips fetch", raw, time.Hour, fetchFail, "z-ai/glm-5.3-flash", false, nil, "",
-			Model{200000, 65536, 3e-7, 1.2e-6, 6e-8, true}},
+			Model{200000, 65536, 3e-7, 1.2e-6, 6e-8, true, false}},
 		{"stale cache refetches", raw, 25 * time.Hour, fetchOK, "nvidia/no-tools", true, nil, "",
-			Model{ContextWindow: 128000}},
+			Model{ContextWindow: 128000, Free: true}},
 		{"stale cache and fetch fails uses cache", raw, 25 * time.Hour, fetchFail, "nvidia/no-tools", true, nil, "",
-			Model{ContextWindow: 128000}},
+			Model{ContextWindow: 128000, Free: true}},
 		{"stale cache and invalid fetch uses cache", raw, 25 * time.Hour, fetchGarbage, "nvidia/no-tools", true, nil, "",
-			Model{ContextWindow: 128000}},
+			Model{ContextWindow: 128000, Free: true}},
 		{"no cache and fetch fails errors", nil, 0, fetchFail, "x", true, nil, "network down", Model{}},
 		{"no cache and invalid fetch errors", nil, 0, fetchGarbage, "x", true, nil, "invalid model list", Model{}},
 		{"real free model, no cache price", raw, time.Hour, fetchFail, "google/gemma-4-31b-it:free", false, nil, "",
-			Model{ContextWindow: 262144, MaxOutputTokens: 32768, SupportsTools: true}},
+			Model{ContextWindow: 262144, MaxOutputTokens: 32768, SupportsTools: true, Free: true}},
 		{"unknown model", raw, time.Hour, fetchFail, "nope/nope", false, ErrNotFound, "", Model{}},
 	}
 	for _, tt := range tests {

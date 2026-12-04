@@ -11,94 +11,83 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/edunavata/torno/internal/llm"
 )
 
-func newTestClient(url string, retries int) (*Client, *[]time.Duration) {
-	c := New(url, "secret-key", retries)
-	var waits []time.Duration
-	c.sleep = func(_ context.Context, d time.Duration) error { waits = append(waits, d); return nil }
-	return c, &waits
+func serveStatus(t *testing.T, status int, header http.Header, body []byte) (*httptest.Server, *atomic.Int32) {
+	t.Helper()
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		for k, v := range header {
+			w.Header()[k] = v
+		}
+		w.WriteHeader(status)
+		w.Write(body)
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &calls
 }
 
+// The client makes exactly one attempt and classifies the failure: retrying is
+// the agent's job.
 func TestStreamHTTPStatus(t *testing.T) {
 	tests := []struct {
-		name      string
-		status    int
-		header    http.Header
-		wantCalls int32
-		wantWait0 time.Duration // minimum first wait
-		wantErr   string
+		name    string
+		status  int
+		fixture string
+		header  http.Header
+		want    llm.ErrorKind
+		wantErr string
 	}{
-		{"429 retries then gives up", 429, http.Header{"Retry-After": {"7"}}, 3, 7 * time.Second, "giving up after 3 attempts"},
-		{"500 retries", 500, nil, 3, 0, "HTTP 500"},
-		{"502 retries", 502, nil, 3, 0, "HTTP 502"},
-		{"503 retries", 503, nil, 3, 0, "HTTP 503"},
-		{"408 retries", 408, nil, 3, 0, "HTTP 408"},
-		{"400 never", 400, nil, 1, 0, "HTTP 400"},
-		{"401 never", 401, nil, 1, 0, "HTTP 401"},
-		{"402 clear error", 402, nil, 1, 0, "insufficient credits"},
-		{"403 never", 403, nil, 1, 0, "HTTP 403"},
+		{"429 shared pool", 429, "error_429_pool.json", nil, llm.KindPoolSaturated, "google/gemma-4-31b-it:free is temporarily rate-limited"},
+		{"429 own limit", 429, "error_429_own.json", http.Header{"Retry-After": {"7"}}, llm.KindRateLimit, "HTTP 429"},
+		{"402", 402, "error_402.json", nil, llm.KindNoCredits, "insufficient credits"},
+		{"404 no endpoints", 404, "error_404_no_endpoints.json", nil, llm.KindModelUnavailable, "No endpoints found"},
+		{"502", 502, "error_502.json", nil, llm.KindTransient, "DeepInfra"},
+		{"408", 408, "error_502.json", nil, llm.KindTransient, "HTTP 408"},
+		{"401", 401, "error_402.json", nil, llm.KindFatal, "HTTP 401"},
+		{"403", 403, "error_402.json", nil, llm.KindFatal, "HTTP 403"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var calls atomic.Int32
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				calls.Add(1)
-				for k, v := range tt.header {
-					w.Header()[k] = v
-				}
-				w.WriteHeader(tt.status)
-				io.WriteString(w, `{"error":{"message":"boom"}}`)
-			}))
-			defer srv.Close()
-			c, waits := newTestClient(srv.URL, 2)
-			var onRetry int
-			_, err := c.Stream(context.Background(), llm.Request{OnRetry: func(int, time.Duration, error) { onRetry++ }})
-			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
-				t.Fatalf("err = %v, want %q", err, tt.wantErr)
+			body, err := os.ReadFile("testdata/" + tt.fixture)
+			if err != nil {
+				t.Fatal(err)
 			}
-			var ae *APIError
-			if !errors.As(err, &ae) || ae.Status != tt.status {
-				t.Errorf("err not *APIError with status %d: %v", tt.status, err)
+			srv, calls := serveStatus(t, tt.status, tt.header, body)
+			_, err = New(srv.URL, "k").Stream(context.Background(), llm.Request{})
+			var pe *llm.ProviderError
+			if !errors.As(err, &pe) || pe.Kind != tt.want || pe.Status != tt.status {
+				t.Fatalf("err = %#v, want kind %v status %d", err, tt.want, tt.status)
 			}
-			if calls.Load() != tt.wantCalls {
-				t.Errorf("calls = %d, want %d", calls.Load(), tt.wantCalls)
+			if !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("err = %q, want %q", err, tt.wantErr)
 			}
-			if onRetry != len(*waits) || onRetry != int(tt.wantCalls)-1 {
-				t.Errorf("OnRetry = %d, waits = %d, calls = %d", onRetry, len(*waits), tt.wantCalls)
-			}
-			if len(*waits) > 0 && (*waits)[0] < tt.wantWait0 {
-				t.Errorf("first wait %v < %v", (*waits)[0], tt.wantWait0)
+			if calls.Load() != 1 {
+				t.Errorf("calls = %d, want 1 (no retries in the client)", calls.Load())
 			}
 		})
 	}
 }
 
-func TestStreamRecoversAfterRetry(t *testing.T) {
+func TestClientStreamOK(t *testing.T) {
 	sse, err := os.ReadFile("testdata/text.sse")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var calls atomic.Int32
 	var gotBody map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer secret-key" || r.URL.Path != "/chat/completions" {
 			t.Errorf("bad request: %s %v", r.URL.Path, r.Header)
-		}
-		if calls.Add(1) == 1 {
-			w.WriteHeader(503)
-			return
 		}
 		json.NewDecoder(r.Body).Decode(&gotBody)
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Write(sse)
 	}))
 	defer srv.Close()
-	c, _ := newTestClient(srv.URL, 3)
-	s, err := c.Stream(context.Background(), llm.Request{Model: "m", SessionID: "sess", Messages: []llm.Message{{Role: llm.RoleUser, Content: "hi"}}})
+	s, err := New(srv.URL, "secret-key").Stream(context.Background(), llm.Request{Model: "m", SessionID: "sess", Messages: []llm.Message{{Role: llm.RoleUser, Content: "hi"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,32 +103,30 @@ func TestStreamRecoversAfterRetry(t *testing.T) {
 		}
 		text += ch.Text
 	}
-	if text != "Hello" || calls.Load() != 2 {
-		t.Errorf("text = %q, calls = %d", text, calls.Load())
+	if text != "Hello" {
+		t.Errorf("text = %q", text)
 	}
 	if gotBody["model"] != "m" || gotBody["session_id"] != "sess" || gotBody["stream"] != true {
 		t.Errorf("body = %v", gotBody)
 	}
 }
 
-func TestStreamNetworkErrorRetries(t *testing.T) {
+func TestStreamNetworkErrorIsTransient(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	url := srv.URL
 	srv.Close() // connection refused
-	c, waits := newTestClient(url, 2)
-	_, err := c.Stream(context.Background(), llm.Request{})
-	if err == nil || len(*waits) != 2 {
-		t.Fatalf("err = %v, waits = %v", err, *waits)
+	_, err := New(url, "k").Stream(context.Background(), llm.Request{})
+	var pe *llm.ProviderError
+	if !errors.As(err, &pe) || pe.Kind != llm.KindTransient || pe.Status != 0 {
+		t.Fatalf("err = %#v, want transient ProviderError", err)
 	}
 }
 
 func TestStreamContextCancelled(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(500) }))
-	defer srv.Close()
+	srv, _ := serveStatus(t, 500, nil, nil)
 	ctx, cancel := context.WithCancel(context.Background())
-	c := New(srv.URL, "k", 5)
-	c.sleep = func(ctx context.Context, _ time.Duration) error { cancel(); return ctx.Err() }
-	_, err := c.Stream(ctx, llm.Request{})
+	cancel()
+	_, err := New(srv.URL, "k").Stream(ctx, llm.Request{})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)
 	}
@@ -242,7 +229,7 @@ func TestListModels(t *testing.T) {
 				io.WriteString(w, tt.body)
 			}))
 			defer srv.Close()
-			got, err := New(srv.URL, "secret-key", 2).ListModels(context.Background())
+			got, err := New(srv.URL, "secret-key").ListModels(context.Background())
 			if tt.wantErr == "" {
 				if err != nil || string(got) != tt.body {
 					t.Fatalf("got %q, %v", got, err)

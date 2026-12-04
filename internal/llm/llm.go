@@ -5,7 +5,6 @@ package llm
 import (
 	"context"
 	"encoding/json"
-	"time"
 )
 
 // Provider streams a model response for a request.
@@ -28,9 +27,6 @@ type Request struct {
 	Tools     []ToolSpec `json:"tools,omitempty"`
 	SessionID string     `json:"session_id,omitempty"` // for OpenRouter caching
 	MaxTokens int        `json:"max_tokens,omitempty"`
-	// OnRetry, if set, is called before the provider waits to retry a failed
-	// attempt that produced no output. attempt counts retries from 1.
-	OnRetry func(attempt int, wait time.Duration, err error) `json:"-"`
 }
 
 // Chunk is one increment of a streamed response. Tool calls arrive complete.

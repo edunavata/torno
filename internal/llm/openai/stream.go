@@ -96,7 +96,8 @@ func (s *stream) handleLine(line string) {
 	if sc.Error != nil {
 		var code int
 		_ = json.Unmarshal(sc.Error.Code, &code)
-		s.err = &llm.StreamError{Retryable: !neverRetry(code), Err: fmt.Errorf("provider error (code %d): %s", code, sc.Error.Message)}
+		pe := classifyBody(code, sc.Error)
+		s.err = &llm.StreamError{Retryable: pe.Kind != llm.KindFatal, Err: pe}
 		return
 	}
 	if sc.Usage != nil {

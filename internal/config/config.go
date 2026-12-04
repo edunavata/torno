@@ -40,6 +40,28 @@ type Model struct {
 	Fallback []string `toml:"fallback"`
 }
 
+// Chain returns the provider name and the model ids to try, in order: the model
+// name (a config alias, or a raw "vendor/name" id on the default model's
+// provider) followed by its fallbacks. A fallback must use the same provider.
+func (c *Config) Chain(name string) (provider string, ids []string, err error) {
+	m, ok := c.Models[name]
+	if !ok {
+		if !strings.Contains(name, "/") {
+			return "", nil, fmt.Errorf("unknown model %q (use a config alias or a raw id like vendor/name)", name)
+		}
+		return c.Models[c.DefaultModel].Provider, []string{name}, nil
+	}
+	ids = []string{m.ID}
+	for _, f := range m.Fallback {
+		fm := c.Models[f]
+		if fm.Provider != m.Provider {
+			return "", nil, fmt.Errorf("model %q: fallback %q uses provider %q, not %q", name, f, fm.Provider, m.Provider)
+		}
+		ids = append(ids, fm.ID)
+	}
+	return m.Provider, ids, nil
+}
+
 // APIKey returns the key from the provider's environment variable.
 func (p Provider) APIKey() (string, error) {
 	if p.APIKeyEnv == "" {

@@ -24,6 +24,9 @@ type Message struct {
 	// ProviderData is opaque provider-specific state (e.g. OpenRouter reasoning_details),
 	// resent unchanged on later requests.
 	ProviderData json.RawMessage `json:"provider_data,omitempty"`
+	// Model is the model that produced an assistant message. Reasoning and
+	// ProviderData are only valid for that model.
+	Model string `json:"model,omitempty"`
 }
 
 // ToolCall is a complete model request to run a tool.

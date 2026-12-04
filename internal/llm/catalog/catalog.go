@@ -28,6 +28,7 @@ type Model struct {
 	CompletionPrice float64
 	CacheReadPrice  float64
 	SupportsTools   bool
+	Free            bool // prompt and completion prices are both explicitly 0
 }
 
 // Catalog resolves models by id.
@@ -146,6 +147,7 @@ func parse(raw []byte) (map[string]Model, error) {
 			CompletionPrice: price(d.Pricing.Completion),
 			CacheReadPrice:  price(d.Pricing.InputCacheRead),
 			SupportsTools:   slices.Contains(d.SupportedParameters, "tools"),
+			Free:            isZero(d.Pricing.Prompt) && isZero(d.Pricing.Completion),
 		}
 		if d.TopProvider.MaxCompletionTokens != nil {
 			m.MaxOutputTokens = *d.TopProvider.MaxCompletionTokens
@@ -153,6 +155,13 @@ func parse(raw []byte) (map[string]Model, error) {
 		out[d.ID] = m
 	}
 	return out, nil
+}
+
+// isZero is true only for a price that parses to exactly 0: an empty or
+// variable ("-1") price is unknown, not free.
+func isZero(s string) bool {
+	f, err := strconv.ParseFloat(s, 64)
+	return err == nil && f == 0
 }
 
 func price(s string) float64 {

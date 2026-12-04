@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/edunavata/torno/internal/llm"
+	"github.com/edunavata/torno/internal/llm/catalog"
 	"github.com/edunavata/torno/internal/tool"
 )
 
@@ -32,6 +33,7 @@ type fakeProvider struct {
 	scripts [][]step
 	n       int
 	onOpen  func(llm.Request)
+	openErr func(llm.Request) error // if it returns an error, Stream fails with it (script not consumed)
 	reqs    []llm.Request
 }
 
@@ -39,6 +41,11 @@ func (p *fakeProvider) Stream(ctx context.Context, req llm.Request) (llm.Stream,
 	p.reqs = append(p.reqs, req)
 	if p.onOpen != nil {
 		p.onOpen(req)
+	}
+	if p.openErr != nil {
+		if err := p.openErr(req); err != nil {
+			return nil, err
+		}
 	}
 	if p.n >= len(p.scripts) {
 		return nil, errors.New("fake: no script left")
@@ -101,6 +108,7 @@ func newAgent(t *testing.T, p *fakeProvider, cfg Config, tools ...tool.Tool) *Ag
 	cfg.Provider, cfg.Tools = p, reg
 	a := New(cfg)
 	a.backoff = func(int) time.Duration { return 0 }
+	a.poolWait = 0
 	return a
 }
 
@@ -234,22 +242,6 @@ func TestMidStreamRetry(t *testing.T) {
 				t.Errorf("content = %q, want %q (partial must be discarded)", got, tt.wantContent)
 			}
 		})
-	}
-}
-
-func TestOnRetryEmitsRetry(t *testing.T) {
-	p := &fakeProvider{scripts: [][]step{{text("ok")}}}
-	p.onOpen = func(req llm.Request) { req.OnRetry(1, time.Second, errors.New("429")) }
-	a := newAgent(t, p, Config{})
-	evs := drain(t, a, context.Background(), "go")
-	var got Retry
-	for _, e := range evs {
-		if r, ok := e.(Retry); ok {
-			got = r
-		}
-	}
-	if got.Discarded || got.Attempt != 1 || got.Wait != time.Second || got.Err == nil {
-		t.Errorf("Retry = %+v", got)
 	}
 }
 
@@ -492,25 +484,25 @@ func TestCancelReleasesGoroutineWithoutConsumer(t *testing.T) {
 }
 
 func TestCostFallback(t *testing.T) {
+	priced := catalog.Model{PromptPrice: 1, CompletionPrice: 2}
 	tests := []struct {
 		name  string
-		cost  func(llm.Usage) float64
+		info  catalog.Model
 		usage llm.Usage
 		want  float64
 	}{
-		{"provider cost kept", func(llm.Usage) float64 { return 9 }, llm.Usage{CostUSD: 1}, 1},
-		{"missing cost computed", func(llm.Usage) float64 { return 9 }, llm.Usage{}, 9},
-		{"no estimator", nil, llm.Usage{}, 0},
+		{"provider cost kept", priced, llm.Usage{InputTokens: 10, CostUSD: 1}, 1},
+		{"missing cost computed from catalog", priced, llm.Usage{InputTokens: 10, OutputTokens: 5}, 20},
+		{"free model", catalog.Model{Free: true}, llm.Usage{InputTokens: 10}, 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			u := tt.usage
 			p := &fakeProvider{scripts: [][]step{{text("hi"), {chunk: &llm.Chunk{FinishReason: "stop", Usage: &u}}}}}
-			a := newAgent(t, p, Config{Cost: tt.cost})
+			a := newAgent(t, p, Config{Model: ModelRef{ID: "m", Info: tt.info}})
 			evs := drain(t, a, context.Background(), "x")
-			end := evs[len(evs)-1].(TurnEnd)
-			if end.Usage.CostUSD != tt.want {
-				t.Fatalf("cost = %v, want %v", end.Usage.CostUSD, tt.want)
+			if got := endOf(t, evs).Usage.CostUSD; got != tt.want {
+				t.Fatalf("cost = %v, want %v", got, tt.want)
 			}
 		})
 	}

@@ -1,0 +1,68 @@
+package agent
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/edunavata/torno/internal/llm/catalog"
+)
+
+func TestResolveModels(t *testing.T) {
+	cat := map[string]catalog.Model{
+		"ok1":    {SupportsTools: true},
+		"ok2":    {SupportsTools: true, Free: true},
+		"notool": {},
+	}
+	get := func(_ context.Context, id string) (catalog.Model, error) {
+		if m, ok := cat[id]; ok {
+			return m, nil
+		}
+		return catalog.Model{}, catalog.ErrNotFound
+	}
+	tests := []struct {
+		name    string
+		ids     []string
+		want    []string
+		wantErr string
+	}{
+		{"all valid", []string{"ok1", "ok2"}, []string{"ok1", "ok2"}, ""},
+		{"invalid ones skipped", []string{"gone", "ok1", "notool", "ok2"}, []string{"ok1", "ok2"}, ""},
+		{"primary invalid, fallback used", []string{"notool", "ok2"}, []string{"ok2"}, ""},
+		{"none left", []string{"gone", "notool"}, nil, "no usable model"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := ResolveModels(context.Background(), tt.ids, get)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var ids []string
+			for _, m := range got {
+				ids = append(ids, m.ID)
+			}
+			if strings.Join(ids, ",") != strings.Join(tt.want, ",") {
+				t.Fatalf("ids = %v, want %v", ids, tt.want)
+			}
+			if got[len(got)-1].ID == "ok2" && !got[len(got)-1].Info.Free {
+				t.Error("catalog info must be carried")
+			}
+		})
+	}
+}
+
+func TestResolveModelsCatalogDownIsFatal(t *testing.T) {
+	get := func(context.Context, string) (catalog.Model, error) {
+		return catalog.Model{}, errors.New("network down")
+	}
+	if _, err := ResolveModels(context.Background(), []string{"a", "b"}, get); err == nil || !strings.Contains(err.Error(), "network down") {
+		t.Fatalf("err = %v", err)
+	}
+}

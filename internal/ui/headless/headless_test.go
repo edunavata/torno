@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sort"
+	"strings"
 	"testing"
 
 	"github.com/edunavata/torno/internal/agent"
@@ -83,7 +85,7 @@ func TestRun(t *testing.T) {
 			run: events(),
 		},
 		{
-			name: "run fails to start", format: FormatJSON, wantExit: ExitError,
+			name: "run fails to start still emits the schema", format: FormatJSON, wantExit: ExitError, wantSub: "error_during_execution",
 			run: func(context.Context, string) (<-chan agent.Event, error) { return nil, agent.ErrBusy },
 		},
 	}
@@ -127,6 +129,69 @@ func TestRunJSONUsageAndTurns(t *testing.T) {
 		t.Fatal(err)
 	}
 	if r.NumTurns != 2 || r.Usage.InputTokens != 7 || r.CostUSD != 0.25 {
+		t.Fatalf("result = %+v", r)
+	}
+}
+
+func TestRunModelFallbackAndErrorField(t *testing.T) {
+	boom := errors.New("HTTP 429: Provider returned error [provider=Google AI Studio limit_source=upstream_provider_shared_pool]")
+	tests := []struct {
+		name      string
+		run       RunFunc
+		wantModel string
+		wantText  string
+		wantErr   string
+	}{
+		{"model that answered is reported", events(agent.TextDelta{Text: "a"}, agent.ModelFallback{From: "m", To: "m2", Discarded: true},
+			agent.TextDelta{Text: "b"}, agent.TurnEnd{Reason: "stop"}), "m2", "b", ""},
+		{"error text reaches the json", events(agent.Error{Err: boom}, agent.TurnEnd{Reason: agent.ReasonError}), "m", "", boom.Error()},
+		{"truncated message", events(agent.TurnEnd{Reason: "length"}), "m", "", "respuesta truncada por max tokens"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			Run(context.Background(), &buf, FormatJSON, tt.run, "p", "m", "sid")
+			var r result
+			if err := json.Unmarshal(buf.Bytes(), &r); err != nil {
+				t.Fatal(err)
+			}
+			if r.Model != tt.wantModel || r.Result != tt.wantText || r.Error != tt.wantErr {
+				t.Fatalf("result = %+v", r)
+			}
+			if tt.wantErr == "" && strings.Contains(buf.String(), `"error"`) {
+				t.Errorf("error key must be absent on success: %s", buf.String())
+			}
+		})
+	}
+}
+
+// Every failure path emits the same keys as success, so a harness can parse them all.
+func TestFailSameSchema(t *testing.T) {
+	keys := func(b []byte) []string {
+		var m map[string]json.RawMessage
+		if err := json.Unmarshal(b, &m); err != nil {
+			t.Fatal(err)
+		}
+		var ks []string
+		for k := range m {
+			if k != "error" {
+				ks = append(ks, k)
+			}
+		}
+		sort.Strings(ks)
+		return ks
+	}
+	var ok, fail bytes.Buffer
+	Run(context.Background(), &ok, FormatJSON, events(agent.TurnEnd{Reason: "stop"}), "p", "m", "sid")
+	if code := Fail(&fail, FormatJSON, errors.New("no usable model"), "m", "sid"); code != ExitError {
+		t.Fatalf("exit = %d", code)
+	}
+	if a, b := strings.Join(keys(ok.Bytes()), ","), strings.Join(keys(fail.Bytes()), ","); a != b {
+		t.Fatalf("keys differ:\n ok:   %s\n fail: %s", a, b)
+	}
+	var r result
+	json.Unmarshal(fail.Bytes(), &r)
+	if !r.IsError || r.Subtype != "error_during_execution" || r.Error != "no usable model" || r.Type != "result" {
 		t.Fatalf("result = %+v", r)
 	}
 }

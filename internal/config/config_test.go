@@ -122,3 +122,40 @@ func TestAPIKey(t *testing.T) {
 		t.Error("want error for empty api_key_env")
 	}
 }
+
+func TestChain(t *testing.T) {
+	c, err := load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Providers["other"] = Provider{}
+	c.Models["alien"] = Model{Provider: "other", ID: "x/y"}
+	c.Models["bad"] = Model{Provider: "openrouter", ID: "i", Fallback: []string{"alien"}}
+	tests := []struct {
+		name     string
+		in       string
+		wantProv string
+		want     string
+		wantErr  string
+	}{
+		{"alias with fallbacks", "gemma-free", "openrouter", "google/gemma-4-31b-it:free,nvidia/nemotron-3.5-super-vl:free,google/gemma-4-26b-a4b-it:free", ""},
+		{"alias without fallbacks", "nemotron-free", "openrouter", "nvidia/nemotron-3.5-super-vl:free", ""},
+		{"raw id uses the default provider", "vendor/name", "openrouter", "vendor/name", ""},
+		{"unknown alias", "nope", "", "", "unknown model"},
+		{"fallback on another provider", "bad", "", "", "provider"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			prov, ids, err := c.Chain(tt.in)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil || prov != tt.wantProv || strings.Join(ids, ",") != tt.want {
+				t.Fatalf("got %q %v %v, want %q %q", prov, ids, err, tt.wantProv, tt.want)
+			}
+		})
+	}
+}

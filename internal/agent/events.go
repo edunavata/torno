@@ -40,6 +40,14 @@ type (
 		Err       error
 		Discarded bool
 	}
+	// ModelFallback means the current model failed for Reason and the Agent
+	// switched to To for the rest of the session. If Discarded, drop every
+	// delta received since the last TurnStart, Retry or ModelFallback.
+	ModelFallback struct {
+		From, To  string
+		Reason    error
+		Discarded bool
+	}
 	// UsageUpdate is the usage of one finished model call.
 	UsageUpdate struct{ Usage llm.Usage }
 	// TurnEnd closes a Run; it is always the last event. Usage is the sum over the Run.
@@ -57,6 +65,7 @@ func (ReasoningDelta) isEvent() {}
 func (ToolCallStart) isEvent()  {}
 func (ToolResult) isEvent()     {}
 func (Retry) isEvent()          {}
+func (ModelFallback) isEvent()  {}
 func (UsageUpdate) isEvent()    {}
 func (TurnEnd) isEvent()        {}
 func (Error) isEvent()          {}

@@ -16,6 +16,11 @@ max_retries = 5 # on 429, 5xx and network errors
 [models.gemma-free]
 provider = "openrouter"
 id       = "google/gemma-4-31b-it:free"
+fallback = ["nemotron-free", "gemma-26b-free"]
+
+[models.gemma-26b-free]
+provider = "openrouter"
+id       = "google/gemma-4-26b-a4b-it:free"
 
 [models.nemotron-free] # NVIDIA logs prompts: no confidential data
 provider = "openrouter"
