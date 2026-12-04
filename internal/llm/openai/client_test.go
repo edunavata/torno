@@ -145,20 +145,6 @@ func TestStreamContextCancelled(t *testing.T) {
 	}
 }
 
-func TestBackoff(t *testing.T) {
-	for attempt := range 10 {
-		for range 50 {
-			d := backoff(attempt)
-			if d <= 0 || d > backoffMax {
-				t.Fatalf("attempt %d: %v out of range", attempt, d)
-			}
-		}
-	}
-	if d := backoff(0); d < backoffBase/2 || d > backoffBase {
-		t.Errorf("attempt 0: %v", d)
-	}
-}
-
 // reasoning and reasoning_details go back to the API exactly as stored.
 func TestBuildRequestResendsReasoning(t *testing.T) {
 	details := json.RawMessage(`[{"type":"reasoning.encrypted","data":"abc","index":1}]`)

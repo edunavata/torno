@@ -151,7 +151,7 @@ Run and permission replies flow down; events flow up. Nothing below the boundary
 
 ### Turn flow
 
-1. The consumer calls `agent.Run(ctx, message)` and receives an event channel.
+1. The consumer calls `agent.Run(ctx, message)` and receives an event channel (or `ErrBusy`).
 2. The agent builds the request: fixed system prompt, AGENTS.md, history, and tool definitions, always in the same order so prompt caching hits.
 3. The provider streams chunks; the agent re-emits them as `TextDelta` and assembles complete tool calls.
 4. For each tool call, the agent consults `permission`. If the answer is "ask", it emits `PermissionRequest` with a reply channel and waits; in `-p` mode the answer is "deny" unless a rule allows it.
@@ -216,7 +216,7 @@ type Event interface{ isEvent() }
 // PermissionRequest{Call, Reply chan<- Decision}, Retry, ModelFallback,
 // Compacted, UsageUpdate, TurnEnd, Error
 
-func (a *Agent) Run(ctx context.Context, input string) <-chan Event
+func (a *Agent) Run(ctx context.Context, input string) (<-chan Event, error) // ErrBusy if a Run is in progress
 ```
 
 Why this shape:

@@ -10,18 +10,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"math/rand/v2"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/edunavata/torno/internal/llm"
-)
-
-const (
-	backoffBase = time.Second
-	backoffMax  = 30 * time.Second
+	"github.com/edunavata/torno/internal/llm/backoff"
 )
 
 // APIError is a non-2xx HTTP response.
@@ -89,7 +84,7 @@ func (c *Client) Stream(ctx context.Context, req llm.Request) (llm.Stream, error
 		if attempt >= c.maxRetries {
 			return nil, fmt.Errorf("giving up after %d attempts: %w", attempt+1, err)
 		}
-		wait := max(backoff(attempt), retryAfter)
+		wait := max(backoff.Delay(attempt), retryAfter)
 		slog.Warn("llm request failed, retrying", "attempt", attempt+1, "wait", wait, "err", err)
 		if req.OnRetry != nil {
 			req.OnRetry(attempt+1, wait, err)
@@ -118,15 +113,6 @@ func retryableStatus(s int) bool {
 // neverRetry reports codes that cannot succeed by repeating the request.
 func neverRetry(code int) bool {
 	return code == 400 || code == 401 || code == 402 || code == 403
-}
-
-// backoff is exponential from backoffBase, capped at backoffMax, with equal jitter.
-func backoff(attempt int) time.Duration {
-	d := backoffMax
-	if attempt < 6 {
-		d = min(backoffBase<<attempt, backoffMax)
-	}
-	return d/2 + rand.N(d/2+1)
 }
 
 // parseRetryAfter accepts delta-seconds or an HTTP date; anything else is 0.

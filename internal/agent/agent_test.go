@@ -1,0 +1,492 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/edunavata/torno/internal/llm"
+	"github.com/edunavata/torno/internal/tool"
+)
+
+// step is one Next() outcome; block waits for ctx cancellation.
+type step struct {
+	chunk *llm.Chunk
+	err   error
+	block bool
+}
+
+func text(s string) step { return step{chunk: &llm.Chunk{Text: s}} }
+func fin(r string) step  { return step{chunk: &llm.Chunk{FinishReason: r}} }
+func call(id, name, in string) step {
+	return step{chunk: &llm.Chunk{ToolCall: &llm.ToolCall{ID: id, Name: name, Input: json.RawMessage(in)}}}
+}
+
+// fakeProvider replays one script per Stream call.
+type fakeProvider struct {
+	scripts [][]step
+	n       int
+	onOpen  func(llm.Request)
+	reqs    []llm.Request
+}
+
+func (p *fakeProvider) Stream(ctx context.Context, req llm.Request) (llm.Stream, error) {
+	p.reqs = append(p.reqs, req)
+	if p.onOpen != nil {
+		p.onOpen(req)
+	}
+	if p.n >= len(p.scripts) {
+		return nil, errors.New("fake: no script left")
+	}
+	s := &fakeStream{ctx: ctx, steps: p.scripts[p.n]}
+	p.n++
+	return s, nil
+}
+
+type fakeStream struct {
+	ctx   context.Context
+	steps []step
+}
+
+func (s *fakeStream) Close() error { return nil }
+func (s *fakeStream) Next() (llm.Chunk, error) {
+	if len(s.steps) == 0 {
+		return llm.Chunk{}, io.EOF
+	}
+	st := s.steps[0]
+	s.steps = s.steps[1:]
+	if st.block {
+		<-s.ctx.Done()
+		return llm.Chunk{}, s.ctx.Err()
+	}
+	if st.err != nil {
+		return llm.Chunk{}, st.err
+	}
+	return *st.chunk, nil
+}
+
+type fakeTool struct {
+	name string
+	run  func(ctx context.Context, in json.RawMessage) (tool.Result, error)
+	ran  int
+}
+
+func (f *fakeTool) Spec() llm.ToolSpec                   { return llm.ToolSpec{Name: f.name} }
+func (f *fakeTool) ReadOnly() bool                       { return true }
+func (f *fakeTool) PermissionKey(json.RawMessage) string { return "" }
+func (f *fakeTool) Run(ctx context.Context, in json.RawMessage) (tool.Result, error) {
+	f.ran++
+	return f.run(ctx, in)
+}
+
+func okTool(name string) *fakeTool {
+	return &fakeTool{name: name, run: func(context.Context, json.RawMessage) (tool.Result, error) {
+		return tool.Result{Content: "ok"}, nil
+	}}
+}
+
+func newAgent(t *testing.T, p *fakeProvider, cfg Config, tools ...tool.Tool) *Agent {
+	t.Helper()
+	reg := tool.NewRegistry()
+	for _, tl := range tools {
+		if err := reg.Register(tl); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg.Provider, cfg.Tools = p, reg
+	a := New(cfg)
+	a.backoff = func(int) time.Duration { return 0 }
+	return a
+}
+
+func drain(t *testing.T, a *Agent, ctx context.Context, input string) []Event {
+	t.Helper()
+	ch, err := a.Run(ctx, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var evs []Event
+	for e := range ch {
+		evs = append(evs, e)
+	}
+	return evs
+}
+
+func endOf(t *testing.T, evs []Event) TurnEnd {
+	t.Helper()
+	te, ok := evs[len(evs)-1].(TurnEnd)
+	if !ok {
+		t.Fatalf("last event = %T, want TurnEnd", evs[len(evs)-1])
+	}
+	return te
+}
+
+func count[T Event](evs []Event) (n int) {
+	for _, e := range evs {
+		if _, ok := e.(T); ok {
+			n++
+		}
+	}
+	return
+}
+
+// validHistory fails if some assistant tool call has no following tool result.
+func validHistory(t *testing.T, h []llm.Message) {
+	t.Helper()
+	for i, m := range h {
+		for _, c := range m.ToolCalls {
+			found := false
+			for _, r := range h[i+1:] {
+				if r.Role == llm.RoleTool && r.ToolCallID == c.ID {
+					found = true
+				}
+			}
+			if !found {
+				t.Errorf("tool call %s has no result; history: %+v", c.ID, h)
+			}
+		}
+	}
+}
+
+func TestLoopBasics(t *testing.T) {
+	tests := []struct {
+		name       string
+		scripts    [][]step
+		maxTurns   int
+		wantReason string
+		wantHist   int // messages after Run
+		wantRan    int
+	}{
+		{"text only", [][]step{{text("hi"), fin("stop")}}, 0, "stop", 2, 0},
+		{"length passes through", [][]step{{text("hi"), fin("length")}}, 0, "length", 2, 0},
+		{"tool then answer", [][]step{
+			{call("c1", "echo", `{}`), fin("tool_calls")},
+			{text("done"), fin("stop")},
+		}, 0, "stop", 4, 1},
+		{"max turns", [][]step{
+			{call("c1", "echo", `{}`)},
+			{call("c2", "echo", `{}`)},
+		}, 2, "max_turns", 5, 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			echo := okTool("echo")
+			a := newAgent(t, &fakeProvider{scripts: tt.scripts}, Config{MaxTurns: tt.maxTurns}, echo)
+			evs := drain(t, a, context.Background(), "go")
+			if r := endOf(t, evs).Reason; r != tt.wantReason {
+				t.Errorf("reason = %q, want %q", r, tt.wantReason)
+			}
+			if len(a.history) != tt.wantHist || echo.ran != tt.wantRan {
+				t.Errorf("history = %d, ran = %d; want %d, %d", len(a.history), echo.ran, tt.wantHist, tt.wantRan)
+			}
+			if _, ok := evs[0].(TurnStart); !ok {
+				t.Errorf("first event = %T", evs[0])
+			}
+			validHistory(t, a.history)
+		})
+	}
+}
+
+func TestMidStreamRetry(t *testing.T) {
+	boom := &llm.StreamError{Retryable: true, Err: errors.New("boom")}
+	fatal := &llm.StreamError{Retryable: false, Err: errors.New("fatal")}
+	tests := []struct {
+		name        string
+		scripts     [][]step
+		maxRetries  int
+		wantReason  string
+		wantRetries int
+		wantContent string
+	}{
+		{"retry then ok", [][]step{{text("par"), {err: boom}}, {text("full"), fin("stop")}}, 3, "stop", 1, "full"},
+		{"exhausted", [][]step{{{err: boom}}, {{err: boom}}, {{err: boom}}}, 2, "error", 2, ""},
+		{"no retries allowed", [][]step{{{err: boom}}}, 0, "error", 0, ""},
+		{"not retryable", [][]step{{text("x"), {err: fatal}}}, 5, "error", 0, ""},
+		{"plain error", [][]step{{{err: errors.New("bad json")}}}, 5, "error", 0, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			a := newAgent(t, &fakeProvider{scripts: tt.scripts}, Config{MaxRetries: tt.maxRetries})
+			evs := drain(t, a, context.Background(), "go")
+			if r := endOf(t, evs).Reason; r != tt.wantReason {
+				t.Errorf("reason = %q, want %q", r, tt.wantReason)
+			}
+			for _, e := range evs {
+				if r, ok := e.(Retry); ok && !r.Discarded {
+					t.Errorf("mid-stream Retry must set Discarded")
+				}
+			}
+			if n := count[Retry](evs); n != tt.wantRetries {
+				t.Errorf("Retry events = %d, want %d", n, tt.wantRetries)
+			}
+			if tt.wantReason == "error" {
+				if count[Error](evs) != 1 {
+					t.Errorf("want one Error event")
+				}
+				return
+			}
+			if got := a.history[len(a.history)-1].Content; got != tt.wantContent {
+				t.Errorf("content = %q, want %q (partial must be discarded)", got, tt.wantContent)
+			}
+		})
+	}
+}
+
+func TestOnRetryEmitsRetry(t *testing.T) {
+	p := &fakeProvider{scripts: [][]step{{text("ok")}}}
+	p.onOpen = func(req llm.Request) { req.OnRetry(1, time.Second, errors.New("429")) }
+	a := newAgent(t, p, Config{})
+	evs := drain(t, a, context.Background(), "go")
+	var got Retry
+	for _, e := range evs {
+		if r, ok := e.(Retry); ok {
+			got = r
+		}
+	}
+	if got.Discarded || got.Attempt != 1 || got.Wait != time.Second || got.Err == nil {
+		t.Errorf("Retry = %+v", got)
+	}
+}
+
+func TestProviderDataConcatenated(t *testing.T) {
+	pd := func(s string) step { return step{chunk: &llm.Chunk{ProviderData: json.RawMessage(s)}} }
+	tests := []struct {
+		name  string
+		steps []step
+		want  string
+	}{
+		{"arrays", []step{pd(`[{"a":1}]`), pd(`[{"b":2},{"c":3}]`)}, `[{"a":1},{"b":2},{"c":3}]`},
+		{"non-array wrapped", []step{pd(`{"a":1}`)}, `[{"a":1}]`},
+		{"none", []step{text("x")}, ``},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			a := newAgent(t, &fakeProvider{scripts: [][]step{tt.steps}}, Config{})
+			drain(t, a, context.Background(), "go")
+			if got := string(a.history[1].ProviderData); got != tt.want {
+				t.Errorf("ProviderData = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestMalformed(t *testing.T) {
+	bad := func(id string) step {
+		return step{chunk: &llm.Chunk{ToolCall: &llm.ToolCall{ID: id, Name: "echo", Input: json.RawMessage(`"{oops"`), Malformed: true}}}
+	}
+	tests := []struct {
+		name       string
+		scripts    [][]step
+		wantReason string
+		wantErr    bool
+	}{
+		{"one then recovers", [][]step{{bad("c1")}, {text("sorry")}}, "stop", false},
+		{"three in a row", [][]step{{bad("c1"), bad("c2"), bad("c3"), call("c4", "echo", `{}`)}}, "error", true},
+		{"good call resets counter", [][]step{
+			{bad("c1"), bad("c2"), call("c3", "echo", `{}`), bad("c4"), bad("c5")},
+			{text("end")},
+		}, "stop", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			echo := okTool("echo")
+			a := newAgent(t, &fakeProvider{scripts: tt.scripts}, Config{}, echo)
+			evs := drain(t, a, context.Background(), "go")
+			if r := endOf(t, evs).Reason; r != tt.wantReason {
+				t.Errorf("reason = %q, want %q", r, tt.wantReason)
+			}
+			if got := count[Error](evs) == 1; got != tt.wantErr {
+				t.Errorf("Error event = %v, want %v", got, tt.wantErr)
+			}
+			validHistory(t, a.history)
+			for _, e := range evs {
+				if r, ok := e.(ToolResult); ok && r.Call.Malformed && !r.Result.IsError {
+					t.Errorf("malformed call %s got non-error result", r.Call.ID)
+				}
+			}
+			wantRan := 0
+			if tt.name == "good call resets counter" {
+				wantRan = 1
+			}
+			if echo.ran != wantRan {
+				t.Errorf("tool ran %d times, want %d (malformed must not run)", echo.ran, wantRan)
+			}
+		})
+	}
+}
+
+func TestExecutorHooks(t *testing.T) {
+	boom := errors.New("hook broke")
+	tests := []struct {
+		name      string
+		before    func(context.Context, llm.ToolCall) (Decision, error)
+		wantRan   int
+		wantAfter int
+		wantInRes string
+	}{
+		{"nil hooks allow", nil, 1, 0, "ok"},
+		{"allow", func(context.Context, llm.ToolCall) (Decision, error) { return Decision{}, nil }, 1, 1, "ok"},
+		{"deny", func(context.Context, llm.ToolCall) (Decision, error) {
+			return Decision{Deny: true, Reason: "nope"}, nil
+		}, 0, 0, "nope"},
+		{"before error", func(context.Context, llm.ToolCall) (Decision, error) { return Decision{}, boom }, 0, 0, "hook broke"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			echo := okTool("echo")
+			after := 0
+			cfg := Config{Before: tt.before}
+			if tt.name != "nil hooks allow" {
+				cfg.After = func(context.Context, llm.ToolCall, tool.Result) { after++ }
+			}
+			p := &fakeProvider{scripts: [][]step{{call("c1", "echo", `{}`)}, {text("end")}}}
+			a := newAgent(t, p, cfg, echo)
+			drain(t, a, context.Background(), "go")
+			if echo.ran != tt.wantRan || after != tt.wantAfter {
+				t.Errorf("ran = %d, after = %d; want %d, %d", echo.ran, after, tt.wantRan, tt.wantAfter)
+			}
+			if got := a.history[2].Content; !strings.Contains(got, tt.wantInRes) {
+				t.Errorf("result = %q, want it to contain %q", got, tt.wantInRes)
+			}
+		})
+	}
+}
+
+func TestToolFailuresReachModel(t *testing.T) {
+	failing := &fakeTool{name: "bad", run: func(context.Context, json.RawMessage) (tool.Result, error) {
+		return tool.Result{}, errors.New("disk on fire")
+	}}
+	p := &fakeProvider{scripts: [][]step{
+		{call("c1", "bad", `{}`), call("c2", "ghost", `{}`)},
+		{text("end")},
+	}}
+	a := newAgent(t, p, Config{}, failing)
+	evs := drain(t, a, context.Background(), "go")
+	if r := endOf(t, evs).Reason; r != "stop" {
+		t.Fatalf("reason = %q", r)
+	}
+	if !strings.Contains(a.history[2].Content, "disk on fire") || !strings.Contains(a.history[3].Content, "unknown tool") {
+		t.Errorf("history = %+v", a.history)
+	}
+}
+
+func TestCancelMidStream(t *testing.T) {
+	p := &fakeProvider{scripts: [][]step{{text("partial"), {block: true}}}}
+	a := newAgent(t, p, Config{})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ch, err := a.Run(ctx, "go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var evs []Event
+	for e := range ch {
+		evs = append(evs, e)
+		if _, ok := e.(TextDelta); ok {
+			cancel()
+		}
+	}
+	if r := endOf(t, evs).Reason; r != ReasonCancelled {
+		t.Errorf("reason = %q", r)
+	}
+	if count[Error](evs) != 0 {
+		t.Errorf("cancellation must not emit Error")
+	}
+	if len(a.history) != 1 {
+		t.Errorf("partial assistant message kept: %+v", a.history)
+	}
+	// agent is reusable and history stays valid
+	p.scripts = append(p.scripts, []step{text("again")})
+	if r := endOf(t, drain(t, a, context.Background(), "next")).Reason; r != "stop" {
+		t.Errorf("rerun reason = %q", r)
+	}
+}
+
+func TestCancelMidTool(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	slow := &fakeTool{name: "slow", run: func(ctx context.Context, _ json.RawMessage) (tool.Result, error) {
+		cancel()
+		<-ctx.Done()
+		return tool.Result{Content: "late"}, ctx.Err()
+	}}
+	next := okTool("next")
+	p := &fakeProvider{scripts: [][]step{{call("c1", "slow", `{}`), call("c2", "next", `{}`)}}}
+	a := newAgent(t, p, Config{}, slow, next)
+	evs := drain(t, a, ctx, "go")
+	if r := endOf(t, evs).Reason; r != ReasonCancelled {
+		t.Errorf("reason = %q", r)
+	}
+	if next.ran != 0 {
+		t.Errorf("second tool ran after cancel")
+	}
+	if n := count[ToolResult](evs); n != 2 {
+		t.Errorf("ToolResult events = %d, want 2", n)
+	}
+	validHistory(t, a.history)
+	for _, m := range a.history[2:] {
+		if m.Content != "cancelled by user" {
+			t.Errorf("tool msg = %q", m.Content)
+		}
+	}
+}
+
+func TestBusy(t *testing.T) {
+	p := &fakeProvider{scripts: [][]step{{{block: true}}}}
+	a := newAgent(t, p, Config{})
+	ctx, cancel := context.WithCancel(context.Background())
+	ch, err := a.Run(ctx, "go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Run(context.Background(), "again"); !errors.Is(err, ErrBusy) {
+		t.Errorf("err = %v, want ErrBusy", err)
+	}
+	cancel()
+	for range ch {
+	}
+	p.scripts = append(p.scripts, []step{text("ok")})
+	if _, err := a.Run(context.Background(), "after"); err != nil {
+		t.Errorf("Run after finish: %v", err)
+	}
+}
+
+func TestUsageSummed(t *testing.T) {
+	u := func(in int, c float64) step {
+		return step{chunk: &llm.Chunk{Usage: &llm.Usage{InputTokens: in, CostUSD: c}}}
+	}
+	p := &fakeProvider{scripts: [][]step{{call("c1", "echo", `{}`), u(10, 0.5)}, {u(20, 0.25)}}}
+	a := newAgent(t, p, Config{}, okTool("echo"))
+	evs := drain(t, a, context.Background(), "go")
+	want := llm.Usage{InputTokens: 30, CostUSD: 0.75}
+	if got := endOf(t, evs).Usage; !reflect.DeepEqual(got, want) {
+		t.Errorf("usage = %+v, want %+v", got, want)
+	}
+}
+
+// A consumer that stops reading must not leak the goroutine once ctx is cancelled.
+func TestCancelReleasesGoroutineWithoutConsumer(t *testing.T) {
+	p := &fakeProvider{scripts: [][]step{{text("a"), text("b"), text("c"), {block: true}}}}
+	a := newAgent(t, p, Config{})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ch, err := a.Run(ctx, "go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-ch // TurnStart; the goroutine now blocks sending the next event
+	cancel()
+	deadline := time.After(5 * time.Second)
+	for a.busy.Load() {
+		select {
+		case <-deadline:
+			t.Fatal("goroutine still running after cancel with no consumer")
+		case <-time.After(time.Millisecond):
+		}
+	}
+}
