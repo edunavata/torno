@@ -1,0 +1,8 @@
+data: {"choices":[{"delta":{"reasoning":"think ","reasoning_details":[{"type":"reasoning.text","text":"think ","index":0}]}}]}
+
+data: {"choices":[{"delta":{"reasoning":"more","reasoning_details":[{"type":"reasoning.encrypted","data":"abc","index":1}]}}]}
+
+data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"length"}]}
+
+data: [DONE]
+

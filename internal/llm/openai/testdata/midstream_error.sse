@@ -1,0 +1,4 @@
+data: {"choices":[{"delta":{"content":"par"}}]}
+
+data: {"error":{"code":502,"message":"upstream died"},"choices":[{"delta":{"content":""},"finish_reason":"error"}]}
+

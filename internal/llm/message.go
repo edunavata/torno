@@ -31,6 +31,9 @@ type ToolCall struct {
 	ID    string          `json:"id"`
 	Name  string          `json:"name"`
 	Input json.RawMessage `json:"input"`
+	// Malformed is set when the model's arguments were not valid JSON; Input then
+	// holds them as a JSON string.
+	Malformed bool `json:"malformed,omitempty"`
 }
 
 // ToolSpec describes a tool to the model.

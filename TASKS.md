@@ -8,8 +8,8 @@ Tool: CC = Claude Code (Sonnet), OC = OpenCode (free), Chat = claude.ai (Opus).
 
 ## H1. Provider and read-only loop (docs/design.md §4)
 - [x] T1 internal/config: layered TOML and config.example.toml (OC)
-- [ ] T2 internal/llm: types and Provider and Stream interfaces (CC)
-- [ ] T3 internal/llm/openai: SSE client, retries, usage, and cost (CC, after T2)
+- [x] T2 internal/llm: types and Provider and Stream interfaces (CC)
+- [x] T3 internal/llm/openai: SSE client, retries, usage, and cost (CC, after T2)
 - [ ] T4 internal/llm/catalog: model catalog with 24h cache (OC, after T2)
 - [ ] T5 internal/tool and builtin: Tool, Registry, truncation; read, glob, grep (OC)
 - [ ] T6 internal/agent: loop, events, cancellation (CC, after T2 and T5)
