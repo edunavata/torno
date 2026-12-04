@@ -1,0 +1,3 @@
+#!/bin/sh
+# Run the same checks as CI before each push.
+exec make check

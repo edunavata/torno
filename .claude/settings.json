@@ -1,0 +1,15 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(make check)",
+      "Bash(make fmt)",
+      "Bash(go test *)",
+      "Bash(go build *)",
+      "Bash(go vet *)"
+    ],
+    "deny": [
+      "Bash(git push *)",
+      "Read(./.env)"
+    ]
+  }
+}

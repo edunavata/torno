@@ -1,0 +1,462 @@
+# Coding Agent in Go: State of the Art and Core Architecture
+
+Dec 4, 2026 · @Edu
+
+v0 is a headless Go core that speaks Chat Completions with OpenRouter and emits events that the TUI and evaluation harness will later consume. It is built in three milestones, followed by sandboxing, evaluation, and the TUI. Almost all decisions follow what Claude Code, Codex, OpenCode, and Crush already do; where they differ, the rationale is explained in section 1.
+
+## Decision summary
+
+| Piece | Decision | Primary reference |
+| --- | --- | --- |
+| Loop | Custom loop with streaming, `context` cancellation, and typed events | Crush, Claude Code |
+| Provider | Custom Chat Completions client behind `Provider`; retries and fallback in core | OpenRouter |
+| v0 tools | read, edit, write, bash, glob, grep, with truncated output | Claude Code |
+| Editing | Exact text replacement with unique match | Claude Code, OpenCode, Crush |
+| Context | Compaction at 80% with structured summary | OpenCode, Goose, Claude Code |
+| Instructions | AGENTS.md from repo root down to current directory | AAIF standard, Codex |
+| Sessions | Append-only JSONL, resumable | Claude Code, Codex |
+| Undo | Copy each file before editing; `/rewind` with the TUI | Claude Code |
+| Permissions | Modes and allow/ask/deny rules; protected paths | Claude Code, Codex |
+| Sandbox | Bubblewrap and Seatbelt, in the milestone after v0 | Claude Code, Codex |
+| Configuration | Layered TOML; API keys only via environment variable | Codex |
+| TUI | Bubble Tea v2 | Crush |
+| Platforms | Linux and macOS; Windows via WSL2 | Claude Code |
+
+## 1. State of the art by piece
+
+Reference agents agree on almost everything that matters for a core: a custom loop with streaming, around six basic tools, exact-replacement editing, threshold-based compaction, sessions saved to disk, and allow/ask/deny permission rules. Where they differ, I state the difference and choose. The reviewed agents are [Claude Code](https://code.claude.com/docs/en/tools-reference), [Codex CLI](https://learn.chatgpt.com/docs/agent-approvals-security.md), [OpenCode](https://opencode.ai/docs/compaction.md), [Crush](https://deepwiki.com/charmbracelet/crush) (the most relevant for you: it is written in Go), [Goose](https://mintlify.com/block/goose/concepts/architecture), [Aider](https://aider.chat/docs/more/edit-formats.html), and [Pi](https://lucumr.pocoo.org/2026/1/31/pi.md), a minimalist agent that has become a reference for doing a lot with very little.
+
+### Agent loop
+
+All of them use the same loop: send history and tools to the model, receive the streaming response, execute tool calls, append results, and repeat until the model responds without requesting tools. Crush implements this in Go in `internal/agent` (a `Coordinator` and a `SessionAgent`), and the TUI receives updates through a `pubsub.Broker`. That separation between core and TUI via events is exactly what you want.
+
+- **Cancellation:** OpenRouter cancels generation and stops billing if the streaming connection is closed, except with some providers such as Google, Groq, or Bedrock ([streaming](https://openrouter.ai/docs/api/reference/streaming)). Therefore, cancelling means cancelling the HTTP request with `context.Context`.
+- **Headless mode:** Claude Code has `claude -p` with text or line-delimited JSON output, and Codex has `codex exec --json`. Both are used for automation and evaluations.
+
+**Adopted:** custom loop (not an agent library such as `charm.land/fantasy`, which Crush uses, because the loop is precisely what you want to control), with streaming and `context` cancellation.
+
+### Minimal tools
+
+Your proposed list matches Claude Code's core: Read, Edit, Write, Bash, Glob, and Grep ([tools reference](https://code.claude.com/docs/en/tools-reference)). Pi shows that read, write, edit, and bash are enough to get work done, but glob and grep prevent the model from improvising fragile `find` commands.
+
+| Tool | Reference behavior (Claude Code) | For v0 |
+| --- | --- | --- |
+| read | Returns numbered lines, with `offset` and `limit` for large files | Same, max 2,000 lines per read |
+| edit | `old_string` must appear exactly once; otherwise error or `replace_all` | Same, plus require reading the file first |
+| write | Creates or overwrites; requires reading an existing file first | Same |
+| bash | Default timeout 2 min and max 10 min; inline output up to ~30,000 chars and the rest to a file | Same, keeping head and tail of output |
+| glob | Sorted by modification time, max 100 results with truncation notice | Same |
+| grep | Uses ripgrep and returns its syntax errors to the model | ripgrep if installed; otherwise a Go search |
+
+### Edit format
+
+There are three schools here. Claude Code, OpenCode, and Crush use **exact text replacement** as a tool. Codex uses `apply_patch`, a patch format tuned for OpenAI models. Aider uses search-and-replace blocks inside text because it predates tool calling, and chooses the format depending on the model ([Aider edit formats](https://aider.chat/docs/more/edit-formats.html)).
+
+**Adopted:** exact replacement, which is the de facto standard for agents with tool calling and works best across varied models. `apply_patch` remains a possible additional tool.
+
+### Context management
+
+All of them compact at a threshold, summarizing older conversation and keeping recent turns:
+
+- **Goose:** compacts at 75% of the window.
+- **OpenCode:** compacts when reaching the window minus a 15% buffer (minimum 16k tokens). Keeps about 15,000 recent tokens alongside the summary. If the provider rejects the request as too long, it compacts and retries once ([compaction](https://opencode.ai/docs/compaction.md)).
+- **Claude Code:** after compacting, re-injects CLAUDE.md/AGENTS.md from disk and re-reads up to five recent files ([context window](https://code.claude.com/docs/en/context-window)).
+
+The summary follows a fixed structure (goal, decisions, work done and remaining, relevant files) so another agent can continue.
+
+### Project instructions
+
+`AGENTS.md` is the standard. OpenAI and Anthropic donated it to the Linux Foundation in December 2025, under the Agentic AI Foundation ([AAIF](https://agentic-ai.readthedocs.io/en/latest/Standards/agents-md/)). The rule is that the file closest to the code being edited takes precedence, and the user's message overrides any AGENTS.md ([monorepo guide](https://www.mintlify.com/agentsmd/agents.md/guides/monorepos)). Codex concatenates AGENTS.md files from the repo root down to the current directory ([Codex AGENTS.md](https://developers.openai.com/codex/guides/agents-md)). Claude Code has read AGENTS.md since September 2026 when no CLAUDE.md is present ([DevOps.com](https://devops.com/claude-code-adds-agents-md-fallback-cutting-instruction-file-sprawl/)).
+
+**Adopted:** global user AGENTS.md plus AGENTS.md files from the repo root down to the current directory, with `CLAUDE.md` as a configurable fallback name.
+
+### Sessions
+
+There are two options in use:
+
+- **JSONL, one line per event:** Claude Code, Codex (in `~/.codex/sessions/`, with a separate SQLite file only as an index), and Pi ([Codex sessions](https://codex.danielvaughan.com/2026/04/11/codex-cli-session-lifecycle-resume-fork-rollouts)).
+- **SQLite:** Crush (with `modernc.org/sqlite`, CGO-free), Goose, and OpenCode.
+
+**Adopted:** append-only JSONL. It is human-readable, survives an abrupt crash (at most the last line is lost), serves as a debug trace, and feeds evaluations with no extra tooling. A SQLite index is only needed once there are hundreds of sessions.
+
+### Undoing changes
+
+Claude Code creates a checkpoint per user message, saves copies of files before its edit tools touch them, persists it with the session, and offers `/rewind` to restore code, conversation, or both. It does not track changes made via bash: for that it relies on git ([checkpointing](https://code.claude.com/docs/en/checkpointing.md)). Aider, by contrast, makes a git commit per change. We follow the Claude Code model.
+
+### Permissions
+
+The two mature models are Claude Code's and Codex's, and they combine well:
+
+- **Claude Code:** modes `default` (prompts before editing or executing), `acceptEdits` (edits without prompting), `plan` (read-only), `dontAsk` (denies what would prompt, for scripts), and `bypassPermissions` ([modes](https://code.claude.com/docs/en/permission-modes)). On top sit `allow`, `ask`, and `deny` rules in the form `Bash(go test *)` or `Edit(src/**)`. Evaluated in order deny, ask, allow; first match wins. In compound commands (`&&`, `;`, `|`), every subcommand must be allowed. There is a built-in list of read-only commands that do not prompt ([permissions](https://code.claude.com/docs/en/permissions)).
+- **Codex:** separates approval policy (`on-request`, `never`) from the sandbox (`read-only`, `workspace-write`, `danger-full-access`). With `workspace-write`, networking is disabled and `.git` and `.codex` are read-only.
+
+**Adopted:** Claude Code's modes and rules, plus Codex's protected paths (`.git` and the agent's own config).
+
+### Providers, errors, and cost
+
+- **OpenRouter errors:** before streaming starts they arrive as HTTP 429, 502, or 503; mid-stream they arrive as a final chunk with `error` and `finish_reason: "error"`, with HTTP 200. Lines starting with `:` are keep-alives and must be ignored ([streaming](https://openrouter.ai/docs/api/reference/streaming)).
+- **Fallback:** OpenRouter accepts a `models` array, but if a free model fails and the next one is paid, it bills the paid one ([fallbacks](https://openrouter.ai/docs/guides/routing/model-fallbacks)). On a $13 budget, core should decide fallback and log it.
+- **Tool support:** OpenRouter already routes only to providers supporting `tools`; `provider.require_parameters: true` enforces it strictly for all parameters ([provider selection](https://openrouter.ai/docs/guides/routing/provider-selection.md)).
+- **Cost:** every response includes `usage.cost` in credits, `cached_tokens`, and `cache_write_tokens` without needing to opt in ([usage accounting](https://openrouter.ai/docs/guides/administration/usage-accounting)).
+- **Caching:** with `session_id`, OpenRouter sticks to the same provider from the first request for 60 minutes of inactivity. DeepSeek, Z.ai, and Gemini cache automatically; Anthropic requires `cache_control` ([prompt caching](https://openrouter.ai/docs/guides/features/prompt-caching)).
+
+### TUI library
+
+The Go standard is **Bubble Tea** with Lip Gloss and Bubbles from Charm. v2 of all three shipped on February 23, 2026, with a much faster renderer, and Crush uses it in production ([Charm announcement](https://charm.land/blog/v2/)).
+
+### Chosen models (verified December 4, 2026)
+
+All are currently available on OpenRouter. Prices per million tokens.
+
+| Model | OpenRouter slug | Input | Output | Context | Note |
+| --- | --- | --- | --- | --- | --- |
+| [Gemma 4 31B](https://openrouter.ai/google/gemma-4-31b-it%3Afree?view=api) | `google/gemma-4-31b-it:free` | free | free | 262K | Native tool calling; Google AI Studio only |
+| [Nemotron 3.5 Super VL](https://openrouter.ai/nvidia/nemotron-3.5-super-vl:free) | `nvidia/nemotron-3.5-super-vl:free` | free | free | 1M | NVIDIA logs prompts: do not send confidential data |
+| [GLM 5.3 Flash](https://openrouter.ai/compare/xiaomi/mimo-v2.6-flash/z-ai/glm-5.3-flash/deepseek/deepseek-v4.1-flash) | `z-ai/glm-5.3-flash` | $0.036 | $0.082 | 1M | Price recently increased |
+| DeepSeek V4.1 Flash | `deepseek/deepseek-v4.1-flash` | $0.050 | $0.200 | 1M | Automatic caching |
+| MiMo-V2.6-Flash | `xiaomi/mimo-v2.6-flash` | $0.10 | $0.28 | 1M |  |
+| [Claude Sonnet 5.5](https://openrouter.ai/anthropic/claude-sonnet-5.5/llms.txt) | `anthropic/claude-sonnet-5.5` | $2 | $10 |  | Requires `cache_control` for caching |
+
+Nemotron's page does not confirm tool support; we must check `supported_parameters` in OpenRouter's model catalog before using it.
+
+## 2. Proposed architecture
+
+The core is a Go library that knows nothing about terminals: it receives a user message, runs the loop, and emits typed events over a channel. The TUI, `-p` mode, and the evaluation harness are three distinct consumers of those same events. This is the separation Crush uses (`internal/agent` plus a `pubsub.Broker` to `internal/ui`).
+
+```text
+   TUI        -p (headless)       eval
+     \             |              /
+      ======  Run ↓   events ↑  ======
+                   agent
+   llm · tool · permission · session · compact · instructions · config
+```
+
+Run and permission replies flow down; events flow up. Nothing below the boundary imports the TUI.
+
+### Components and responsibilities
+
+| Component | Responsibility | Does not do |
+| --- | --- | --- |
+| `agent` | Turn loop: call model, execute tools, decide when to stop or compact, emit events | Draw anything, speak HTTP |
+| `llm` | Common types (message, tool call, usage) and `Provider` interface | Know which provider is behind it |
+| `llm/openai` | Chat Completions client with SSE, retries, and OpenRouter extras | Agent logic |
+| `llm/catalog` | Per-model metadata: context window, prices, tool support | Call the model |
+| `tool` | `Tool` interface and registry; built-in tools in `tool/builtin` | Decide permissions |
+| `permission` | Modes, allow/ask/deny rules, compound command parsing, protected paths | Execute anything |
+| `session` | Save and resume JSONL sessions; file backups for undo | Decide what to save |
+| `compact` | Measure context and summarize conversation near the limit |  |
+| `instructions` | Find and load AGENTS.md |  |
+| `config` | Load layered configuration: user, project, flags |  |
+| `ui/headless`, `ui/tui` | Consume events and, in the TUI, respond to permission requests | Contain agent logic |
+
+### Turn flow
+
+1. The consumer calls `agent.Run(ctx, message)` and receives an event channel.
+2. The agent builds the request: fixed system prompt, AGENTS.md, history, and tool definitions, always in the same order so prompt caching hits.
+3. The provider streams chunks; the agent re-emits them as `TextDelta` and assembles complete tool calls.
+4. For each tool call, the agent consults `permission`. If the answer is "ask", it emits `PermissionRequest` with a reply channel and waits; in `-p` mode the answer is "deny" unless a rule allows it.
+5. It runs the tool, truncates huge output, emits `ToolResult`, and appends it to history.
+6. Each new message is appended to the session JSONL as soon as it exists, not at the end of the turn.
+7. It repeats until the model responds without tools, the step limit is reached, or it is cancelled. Emits `TurnEnd` with tokens and cost.
+
+If cancelled mid-turn, tool calls without a result receive a synthetic one ("cancelled by user"). That keeps the history valid for the API, which requires a response for every tool call.
+
+### Main interfaces in Go
+
+These are contracts, not final code. What matters is where each boundary is drawn.
+
+```go
+// llm: what the core needs from any provider.
+type Provider interface {
+    Stream(ctx context.Context, req Request) (Stream, error)
+}
+
+type Stream interface {
+    Next() (Chunk, error) // io.EOF when finished
+    Close() error
+}
+
+type Request struct {
+    Model     string
+    System    string
+    Messages  []Message
+    Tools     []ToolSpec
+    SessionID string        // for OpenRouter caching
+    MaxTokens int
+}
+
+type Usage struct {
+    InputTokens, OutputTokens, CachedTokens, CacheWriteTokens, ReasoningTokens int
+    CostUSD float64 // usage.cost from OpenRouter; if missing, computed from catalog
+}
+
+// tool: everything the model can call.
+// An MCP server or subagent will later be another implementation of this.
+type Tool interface {
+    Spec() llm.ToolSpec                       // name, description, JSON Schema
+    ReadOnly() bool                           // permissions and, in the future, parallelism
+    PermissionKey(input json.RawMessage) string // what rules match against: command, path
+    Run(ctx context.Context, input json.RawMessage) (Result, error)
+}
+
+type Result struct {
+    Content string // what the model sees, already truncated
+    IsError bool   // the model sees the error and can self-correct
+    Display any    // extra UI data, such as a diff
+}
+
+// permission: one question, three answers.
+type Checker interface {
+    Check(call ToolCall) Decision // Allow, Ask, or Deny, with reason
+}
+
+// agent: what the TUI, -p mode, and evaluation harness see.
+type Event interface{ isEvent() }
+// TurnStart, TextDelta, ReasoningDelta, ToolCallStart, ToolResult,
+// PermissionRequest{Call, Reply chan<- Decision}, Retry, ModelFallback,
+// Compacted, UsageUpdate, TurnEnd, Error
+
+func (a *Agent) Run(ctx context.Context, input string) <-chan Event
+```
+
+Why this shape:
+
+- **`Stream` with `Next()`** instead of a callback: the loop controls the pace and cancellation is simply cancelling `ctx`.
+- **`ReadOnly()` and `PermissionKey()` on each tool:** the permission engine does not need to know each tool, and a future MCP tool only needs to answer those two questions.
+- **Tool errors return to the model as a result (`IsError`)**, rather than breaking the loop. That lets it self-correct, which is what all reference agents do.
+- **`PermissionRequest` carries a reply channel:** the core does not know whether a human in the TUI, a rule, or the evaluation harness answers.
+
+### Provider robustness
+
+- **Retries:** on 429, 5xx, and network errors, with exponential backoff and jitter, respecting `Retry-After`. Configurable maximum, e.g., 5. If an error arrives mid-stream, the partial response is discarded and retried in full; `Retry` is emitted so the user sees it.
+- **Model fallback:** ordered list in config. After exhausting retries, switch to the next model and emit `ModelFallback`. Never fall back from a free model to a paid one unless config explicitly allows it.
+- **Malformed tool calls:** if arguments are not valid JSON or fail the schema, return an error result explaining the failure. After three consecutive failures in the same turn, stop with a clear error. If a tool call arrives without an id, generate one.
+- **Models without tools:** check the catalog (`supported_parameters`) at startup and reject the model with a clear message instead of failing mid-session.
+- **Context too long:** if the provider rejects it, compact and retry once, like OpenCode.
+
+### Custom HTTP client
+
+I recommend a custom Chat Completions client (~400 lines) instead of the official `openai-go` SDK. The reason is that what makes the agent robust lives right there: tolerating quirky chunks from different providers, ignoring keep-alive lines, reading `usage.cost`, and sending `session_id`, `provider`, or `cache_control`. With the SDK all of that would have to be stuffed into extra fields. Since it sits behind `Provider`, we can change our minds without touching the core.
+
+### Context and caching
+
+- **Measurement:** use actual `prompt_tokens` from the last response plus an estimate (characters divided by 4) for anything added afterward. No per-model tokenizer is needed.
+- **Compaction:** at 80% of the model window (configurable). Summarizes with a structured prompt, keeps about 15,000 recent tokens, and re-injects AGENTS.md. Before summarizing, old tool outputs are trimmed, which is cheapest. Manual `/compact` from the start.
+- **Caching:** `session_id` equal to the session id, stable prefix (no date or time in the system prompt), and automatic `cache_control` when the model is Anthropic.
+
+### Configuration
+
+Layered TOML: `~/.config/torno/config.toml`, then project `.torno/config.toml`, then flags. Codex uses TOML; Claude Code and Crush use JSON. I choose TOML because it is written by hand and supports comments. API keys never go into the file: the environment variable name is specified instead.
+
+```toml
+default_model = "glm-flash"
+
+[providers.openrouter]
+base_url = "https://openrouter.ai/api/v1"
+api_key_env = "OPENROUTER_API_KEY"
+
+[models.glm-flash]
+provider = "openrouter"
+id = "z-ai/glm-5.3-flash"
+fallback = ["deepseek-flash"]
+
+[permissions]
+mode = "default"
+allow = ["Bash(go test *)", "Bash(go build *)"]
+deny  = ["Bash(git push *)"]
+```
+
+### Observability
+
+- **Structured logging** with `log/slog` in JSON, in `~/.local/state/torno/logs/`, one per session. `debug` level with `--debug`.
+- **Optional HTTP dump** of each request and response with the API key scrubbed. This is what helps most when debugging a misbehaving model.
+- **The JSONL session** is itself a full trace: every message, tool call, result, retry, fallback, and cost.
+- **OpenTelemetry** is left for later.
+
+### Repository structure
+
+```text
+torno/
+├── cmd/torno/           main: flags, picks TUI or -p
+├── internal/
+│   ├── agent/           loop, events, turn
+│   ├── llm/             types and Provider
+│   │   ├── openai/      Chat Completions + SSE + OpenRouter
+│   │   └── catalog/     window, prices, tool support
+│   ├── tool/            Tool, Registry, output truncation
+│   │   └── builtin/     read, edit, write, bash, glob, grep
+│   ├── permission/      modes, rules, command parsing
+│   ├── session/         JSONL, resume, undo backups
+│   ├── compact/         measurement and summary
+│   ├── instructions/    AGENTS.md
+│   ├── config/
+│   └── ui/
+│       ├── headless/    text, json, stream-json
+│       └── tui/         Bubble Tea v2
+├── eval/
+│   ├── tasks/           one folder per task
+│   └── cmd/torno-eval/
+├── testdata/            recorded provider responses
+├── AGENTS.md
+└── CLAUDE.md            imports AGENTS.md
+```
+
+Compound commands are parsed with `mvdan.cc/sh/v3/syntax`, the pure-Go shell parser that Crush also uses. It splits `a && b | c` into subcommands to check each one against the rules, like Claude Code does.
+
+### What is expensive to change later
+
+There are three things locked down in H1 because changing them later forces data migration or touching the whole codebase:
+
+- **Custom internal message format**, not Chat Completions'. It must support text, tool calls, reasoning, and an opaque per-provider field, such as Anthropic reasoning signatures. That way a future native adapter loses no information.
+- **Versioned session JSONL:** each line carries `"v": 1` and a `type`, so old sessions can still be read as the format grows.
+- **Events and `Tool`** as specified above. They are the contract with the TUI, MCP, and subagents.
+
+The HTTP client, configuration format, and TUI can be changed later at low cost.
+
+### Permissions in v0
+
+- **Modes:** `default` (prompts before editing and before non-read-only bash), `acceptEdits` (edits without prompting, bash still prompts), `plan` (read-only), and `bypass` (everything allowed, for containers only). These are Claude Code's with the same meanings.
+- **Rules:** `allow`, `ask`, and `deny` lists in config, of the form `Tool(pattern)`. Evaluation order: deny, then ask, then allow. A deny from any config layer beats an allow from another.
+- **Compound bash:** every subcommand must be allowed; one matching a deny or ask is enough for it to apply.
+- **Built-in read-only:** `ls`, `cat`, `pwd`, `git status`, `git diff`, `git log`, and similar commands do not prompt.
+- **Protected paths:** writing to `.git/` or `.torno/` always prompts, as in Codex.
+- **Outside working directory:** reading or writing outside always prompts.
+- **`-p` mode:** anything that would prompt is denied, unless allowed by rules or `--allow`. The model receives the denial reason as the tool result. This is Claude Code's `dontAsk`.
+
+These rules are not a security boundary: a command can bypass them (for example, with `sh -c`). Claude Code warns about this in its documentation. The real boundary will be the OS sandbox.
+
+### Headless mode and evaluation
+
+`torno -p "task"` prints the final answer and exits with code 0, or non-zero on error. With `--output-format json`, it prints a final object with result, tokens, cost, model, and session id; with `stream-json`, one event per line. These are the same formats as `claude -p`. Other flags: `--model`, `--max-turns`, `--permission-mode`, `--allow`, `--resume <id>`, `--continue`.
+
+The evaluation harness is a separate program that only uses that mode:
+
+- **One task is one folder:** `repo/` with starting code, `prompt.md` with the task prompt, and `verify.sh`, which exits 0 if the task is done properly (usually `go test` on hidden tests).
+- **Execution:** for each task and model, copy `repo/` to a temp directory, launch `torno -p --output-format json` with a turn and dollar budget, and then run `verify.sh`.
+- **Result:** one JSONL line per run with pass or fail, turns, tokens, cached tokens, cost, duration, and session path. A summary table per model.
+
+Follows Terminal-Bench and the Aider benchmark: real task, automatic verification, no LLM judge. Start with 5 to 10 small tasks.
+
+## 3. Scope: what goes into v0
+
+Your initial list is confirmed in full, with four additions that reference agents treat as basic: rule-based permissions, undo backups, large output truncation, and per-model tool-support checks. "Planned" means the interface already exists in v0 and the new piece plugs in without touching the core.
+
+### Mandatory in v0
+
+| Piece | Why it is mandatory |
+| --- | --- |
+| Loop with streaming and mid-turn cancellation | It is the core. Without clean cancellation, history breaks and the session cannot be resumed |
+| Chat Completions provider with retries, fallback, and tool-call errors | Free and cheap models fail often (429, malformed tools). Without this the agent is unusable on your budget |
+| Model catalog (window, prices, tool support) | Compaction needs the window and cost needs prices when `usage.cost` is missing |
+| `read`, `edit`, `write`, `bash`, `glob`, `grep` tools with truncated output | Claude Code's minimal set; one huge untruncated output fills context in a single step |
+| Permissions: modes, allow/ask/deny rules, protected paths | From day one the agent runs bash on your machine |
+| Instructions from AGENTS.md | AAIF standard, minimal cost |
+| Resumable JSONL sessions | Explicit requirement, and also the trace for debugging and evaluation |
+| File backups before editing | Cheap if done when designing `session`; adding it later forces format migration |
+| Automatic compaction and `/compact` | With 262K models and long sessions you hit the limit |
+| Tokens and cost per turn and session, with `session_id` caching | $13 budget |
+| Layered TOML configuration | Explicit requirement |
+| `slog` logs and optional HTTP dump | Without them you cannot debug a misbehaving model |
+| `-p` mode with text, json, and stream-json output | Basis for the evaluation harness and end-to-end tests |
+| Tests with a fake provider replaying recorded responses | Lets you test the loop without spending credits or depending on the network |
+
+### Planned: interface ready, unimplemented
+
+| Piece | Where it fits | Why not in v0 |
+| --- | --- | --- |
+| OS sandbox (Seatbelt and bubblewrap) | `Shell` interface that executes bash commands; the sandbox wraps it | Milestone immediately after core; only affects how the process is launched |
+| MCP client | Each remote tool is just another `Tool` in the registry | The registry already treats all tools identically |
+| Subagents | A `Tool` that creates another `Agent` with its own registry and context | `Agent` is already reusable because it does not depend on UI |
+| Hooks (before and after each tool) | A single point in the tool runner, right after `permission` | Needs config design; the hook point already exists |
+| Skills | Files listed in the system prompt and loaded with a tool | Depends on the system prompt being stable |
+| Native Anthropic adapter | Another `Provider` implementation | Chat Completions via OpenRouter covers Sonnet |
+| Parallel read-only tools | `ReadOnly()` is already on the interface | Sequential is easier to debug; small gain |
+| Native Windows | `Shell` interface and `filepath` paths | Costs a whole milestone; WSL2 covers the case |
+
+### Later
+
+| Piece | Why wait |
+| --- | --- |
+| Sandbox networking with domain allowlist | Needs a proxy outside the sandbox; that is the hard part of isolation |
+| `apply_patch` tool | Only helps OpenAI models, which are not on your list |
+| SQLite session index | Only needed with hundreds of sessions |
+| Web search and fetch | Useful, but not part of the core |
+| LSP and post-edit diagnostics | Crush has it; improves quality but adds lots of code |
+| OpenTelemetry | Logs and JSONL are enough for a personal project |
+| Session forking and conversation `/rewind` | File backups are already there; the UI comes with the TUI |
+| Auto mode with classifier | Requires a second model and heavy evaluation |
+
+## 4. Milestone roadmap
+
+Six milestones up to the TUI, each with a verifiable "done" criterion. The first three form the headless v0; none starts until the previous one passes its tests.
+
+1. **H1. Provider and read-only loop.** TOML config, model catalog, Chat Completions client with SSE, retries, and cost. Loop with `read`, `glob`, and `grep` tools. `-p` mode with text and json output. `slog` logs.
+   - Done when: `torno -p "what does this repo do?"` answers with a free model and displays tokens and cost; loop tests pass with a fake provider; Ctrl+C stops streaming without corrupting history.
+2. **H2. Writing, bash, and permissions.** `edit`, `write`, and `bash` tools with timeout and truncation. Full permission engine with compound command parsing. JSONL sessions with `--resume` and `--continue`. File backups before editing. AGENTS.md.
+   - Done when: the agent fixes a broken test in a sample repo in `-p` mode with `--allow "Bash(go test *)"`; a deny blocks `git push` even after `&&`; an interrupted session resumes cleanly.
+3. **H3. Robustness.** Model fallback, malformed tool calls, context too long, automatic compaction and `/compact`, caching with `session_id` and `cache_control`, `stream-json` output, HTTP dump.
+   - Done when: recorded-response tests exist for 429, mid-stream error, invalid JSON arguments, and exceeded context; a long session compacts automatically and keeps working. **v0 ends here.**
+4. **H4. OS sandbox, step A.** `Shell` implementation with bubblewrap on Linux and Seatbelt on macOS: writes allowed only in the working directory and `/tmp`, networking enabled or disabled.
+   - Done when: a command writing to `~` fails inside the sandbox, and one using the network fails when networking is disabled.
+5. **H5. Evaluation harness.** `torno-eval` with 5 to 10 tasks, running against several models and producing a results table with cost.
+   - Done when: a full run against the two free models and one cheap model costs under $0.50 and produces the table.
+6. **H6. TUI.** Bubble Tea v2: markdown conversation, collapsible tool calls, permission dialog, status bar with model, used context, and cost, Esc cancellation, and code `/rewind`.
+   - Done when: everything `-p` can do works from the TUI, and the TUI imports nothing from `agent` except events and `Run`.
+
+After that, in whatever order is most useful: MCP client, subagents, hooks, skills, and sandbox networking with a domain allowlist.
+
+I put the sandbox before evaluation because you asked to have it early and it is a small, isolated piece. If you prefer measuring models sooner, H4 and H5 can be swapped at no cost: neither depends on the other.
+
+## 5. Instructions for coding agents
+
+Conventions are in `AGENTS.md` and tasks, each with its prompt, are in `TASKS.md`.
+
+## Sources
+
+Pages consulted on December 4, 2026.
+
+**Claude Code**
+
+- [Tools reference](https://code.claude.com/docs/en/tools-reference)
+- [Permission modes](https://code.claude.com/docs/en/permission-modes)
+- [Configure permissions](https://code.claude.com/docs/en/permissions)
+- [Context window and compaction](https://code.claude.com/docs/en/context-window)
+- [Checkpointing](https://code.claude.com/docs/en/checkpointing.md)
+- [Sandboxing](https://code.claude.com/docs/en/sandboxing.md)
+- [Claude Code reads AGENTS.md (DevOps.com)](https://devops.com/claude-code-adds-agents-md-fallback-cutting-instruction-file-sprawl/)
+
+**Codex CLI**
+
+- [Agent approvals & security](https://learn.chatgpt.com/docs/agent-approvals-security.md)
+- [Sandboxing](https://learn.chatgpt.com/docs/sandboxing.md)
+- [Custom instructions with AGENTS.md](https://developers.openai.com/codex/guides/agents-md)
+- [Session lifecycle and JSONL rollouts](https://codex.danielvaughan.com/2026/04/11/codex-cli-session-lifecycle-resume-fork-rollouts)
+
+**Other agents**
+
+- [OpenCode: compaction](https://opencode.ai/docs/compaction.md)
+- [Crush: architecture (DeepWiki)](https://deepwiki.com/charmbracelet/crush)
+- [Goose: architecture](https://mintlify.com/block/goose/concepts/architecture)
+- [Aider: edit formats](https://aider.chat/docs/more/edit-formats.html)
+- [Pi (Armin Ronacher)](https://lucumr.pocoo.org/2026/1/31/pi.md)
+- [Fantasy, Charm agent library](https://docsearch.algolia.com/mcp/docs/repo/charmbracelet/fantasy)
+
+**Standards and libraries**
+
+- [AGENTS.md and the Agentic AI Foundation](https://agentic-ai.readthedocs.io/en/latest/Standards/agents-md/)
+- [AGENTS.md in monorepos](https://www.mintlify.com/agentsmd/agents.md/guides/monorepos)
+- [Bubble Tea, Lip Gloss, and Bubbles v2](https://charm.land/blog/v2/)
+- [openai-go](https://github.com/openai/openai-go)
+- [Go 1.27](https://go.dev/doc/go1.27)
+
+**OpenRouter**
+
+- [Prompt caching and sticky routing](https://openrouter.ai/docs/guides/features/prompt-caching)
+- [Usage accounting](https://openrouter.ai/docs/guides/administration/usage-accounting)
+- [Model fallbacks](https://openrouter.ai/docs/guides/routing/model-fallbacks)
+- [Provider selection](https://openrouter.ai/docs/guides/routing/provider-selection.md)
+- [Streaming and errors](https://openrouter.ai/docs/api/reference/streaming)
+- [Gemma 4 31B (free)](https://openrouter.ai/google/gemma-4-31b-it%3Afree?view=api)
+- [Nemotron 3.5 Super VL (free)](https://openrouter.ai/nvidia/nemotron-3.5-super-vl:free)
+- [Comparison: MiMo-V2.6-Flash, GLM 5.3 Flash, DeepSeek V4.1 Flash](https://openrouter.ai/compare/xiaomi/mimo-v2.6-flash/z-ai/glm-5.3-flash/deepseek/deepseek-v4.1-flash)
+- [Claude Sonnet 5.5](https://openrouter.ai/anthropic/claude-sonnet-5.5/llms.txt)
