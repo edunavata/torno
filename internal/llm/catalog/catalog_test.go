@@ -1,0 +1,108 @@
+package catalog
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func fixture(t *testing.T) []byte {
+	t.Helper()
+	b, err := os.ReadFile("testdata/models.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func TestGet(t *testing.T) {
+	raw := fixture(t)
+	fetchOK := func(context.Context) ([]byte, error) { return raw, nil }
+	fetchFail := func(context.Context) ([]byte, error) { return nil, errors.New("network down") }
+	fetchGarbage := func(context.Context) ([]byte, error) { return []byte("<html>"), nil }
+
+	tests := []struct {
+		name      string
+		cache     []byte        // initial cache content, nil for none
+		age       time.Duration // cache age
+		fetch     func(context.Context) ([]byte, error)
+		id        string
+		wantFetch bool
+		wantErr   error
+		wantErrS  string
+		want      Model
+	}{
+		{"no cache fetches and caches", nil, 0, fetchOK, "z-ai/glm-5.3-flash", true, nil, "",
+			Model{200000, 65536, 3e-7, 1.2e-6, 6e-8, true}},
+		{"fresh cache skips fetch", raw, time.Hour, fetchFail, "z-ai/glm-5.3-flash", false, nil, "",
+			Model{200000, 65536, 3e-7, 1.2e-6, 6e-8, true}},
+		{"stale cache refetches", raw, 25 * time.Hour, fetchOK, "nvidia/no-tools", true, nil, "",
+			Model{ContextWindow: 128000}},
+		{"stale cache and fetch fails uses cache", raw, 25 * time.Hour, fetchFail, "nvidia/no-tools", true, nil, "",
+			Model{ContextWindow: 128000}},
+		{"stale cache and invalid fetch uses cache", raw, 25 * time.Hour, fetchGarbage, "nvidia/no-tools", true, nil, "",
+			Model{ContextWindow: 128000}},
+		{"no cache and fetch fails errors", nil, 0, fetchFail, "x", true, nil, "network down", Model{}},
+		{"no cache and invalid fetch errors", nil, 0, fetchGarbage, "x", true, nil, "invalid model list", Model{}},
+		{"real free model, no cache price", raw, time.Hour, fetchFail, "google/gemma-4-31b-it:free", false, nil, "",
+			Model{ContextWindow: 262144, MaxOutputTokens: 32768, SupportsTools: true}},
+		{"unknown model", raw, time.Hour, fetchFail, "nope/nope", false, ErrNotFound, "", Model{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "sub", "models.json")
+			c := New(nil, path)
+			if tt.cache != nil {
+				if err := writeAtomic(path, tt.cache); err != nil {
+					t.Fatal(err)
+				}
+				mt := time.Now().Add(-tt.age)
+				if err := os.Chtimes(path, mt, mt); err != nil {
+					t.Fatal(err)
+				}
+			}
+			fetched := false
+			c.fetch = func(ctx context.Context) ([]byte, error) {
+				fetched = true
+				return tt.fetch(ctx)
+			}
+			got, err := c.Get(context.Background(), tt.id)
+			if fetched != tt.wantFetch {
+				t.Errorf("fetched = %v, want %v", fetched, tt.wantFetch)
+			}
+			switch {
+			case tt.wantErr != nil:
+				if !errors.Is(err, tt.wantErr) {
+					t.Fatalf("err = %v, want %v", err, tt.wantErr)
+				}
+			case tt.wantErrS != "":
+				if err == nil || !strings.Contains(err.Error(), tt.wantErrS) {
+					t.Fatalf("err = %v, want %q", err, tt.wantErrS)
+				}
+			default:
+				if err != nil || got != tt.want {
+					t.Fatalf("got %+v, %v; want %+v", got, err, tt.want)
+				}
+			}
+		})
+	}
+}
+
+func TestGetWritesCache(t *testing.T) {
+	raw := fixture(t)
+	path := filepath.Join(t.TempDir(), "models.json")
+	c := New(func(context.Context) ([]byte, error) { return raw, nil }, path)
+	if _, err := c.Get(context.Background(), "nvidia/no-tools"); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(path); err != nil || string(b) != string(raw) {
+		t.Fatalf("cache not written: %v", err)
+	}
+	if m, _ := filepath.Glob(filepath.Join(filepath.Dir(path), ".models-*.tmp")); len(m) != 0 {
+		t.Errorf("temp files left: %v", m)
+	}
+}

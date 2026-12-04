@@ -165,3 +165,26 @@ func sleep(ctx context.Context, d time.Duration) error {
 		return errors.Join(ctx.Err())
 	}
 }
+
+// ListModels returns the raw body of GET /models. It does not retry: the
+// catalog falls back to its cache on failure.
+func (c *Client) ListModels(ctx context.Context) ([]byte, error) {
+	r, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/models", nil)
+	if err != nil {
+		return nil, fmt.Errorf("list models: %w", err)
+	}
+	r.Header.Set("Authorization", "Bearer "+c.apiKey)
+	resp, err := c.http.Do(r)
+	if err != nil {
+		return nil, fmt.Errorf("list models: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, readAPIError(resp)
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("list models: reading body: %w", err)
+	}
+	return b, nil
+}

@@ -232,3 +232,43 @@ func TestBuildRequestMalformedToolCallResendsOriginal(t *testing.T) {
 		t.Errorf("body = %s", b)
 	}
 }
+
+func TestListModels(t *testing.T) {
+	tests := []struct {
+		name    string
+		status  int
+		body    string
+		wantErr string
+	}{
+		{"ok", 200, `{"data":[]}`, ""},
+		{"401", 401, `{"error":{"message":"bad key"}}`, "HTTP 401: bad key"},
+		{"500 not retried", 500, `oops`, "HTTP 500"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var calls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if r.URL.Path != "/models" || r.Header.Get("Authorization") != "Bearer secret-key" {
+					t.Errorf("bad request: %s %v", r.URL.Path, r.Header)
+				}
+				w.WriteHeader(tt.status)
+				io.WriteString(w, tt.body)
+			}))
+			defer srv.Close()
+			got, err := New(srv.URL, "secret-key", 2).ListModels(context.Background())
+			if tt.wantErr == "" {
+				if err != nil || string(got) != tt.body {
+					t.Fatalf("got %q, %v", got, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("err = %v, want %q", err, tt.wantErr)
+			}
+			if calls.Load() != 1 {
+				t.Errorf("calls = %d, want 1", calls.Load())
+			}
+		})
+	}
+}

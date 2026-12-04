@@ -1,0 +1,164 @@
+// Package catalog provides per-model metadata (context window, prices, tool
+// support) from the provider's model list, cached on disk for 24 hours.
+package catalog
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"time"
+)
+
+const ttl = 24 * time.Hour
+
+// ErrNotFound means the model id is not in the catalog.
+var ErrNotFound = errors.New("model not found in catalog")
+
+// Model is the metadata of one model. Prices are USD per token.
+type Model struct {
+	ContextWindow   int
+	MaxOutputTokens int // 0 if unknown
+	PromptPrice     float64
+	CompletionPrice float64
+	CacheReadPrice  float64
+	SupportsTools   bool
+}
+
+// Catalog resolves models by id.
+type Catalog struct {
+	fetch func(ctx context.Context) ([]byte, error)
+	path  string
+	now   func() time.Time // replaced in tests
+}
+
+// New returns a Catalog that fetches the raw model list with fetch and caches
+// it at path.
+func New(fetch func(ctx context.Context) ([]byte, error), path string) *Catalog {
+	return &Catalog{fetch: fetch, path: path, now: time.Now}
+}
+
+// DefaultPath is the cache file location under the user cache directory.
+func DefaultPath() (string, error) {
+	dir, err := os.UserCacheDir()
+	if err != nil {
+		return "", fmt.Errorf("cache dir: %w", err)
+	}
+	return filepath.Join(dir, "torno", "models.json"), nil
+}
+
+// Get returns the metadata for id, or ErrNotFound. A fresh cache is used
+// as is; otherwise the list is fetched. If the fetch fails, a stale cache is
+// used with a warning; with no cache the fetch error is returned.
+func (c *Catalog) Get(ctx context.Context, id string) (Model, error) {
+	raw, err := c.load(ctx)
+	if err != nil {
+		return Model{}, err
+	}
+	models, err := parse(raw)
+	if err != nil {
+		return Model{}, err
+	}
+	m, ok := models[id]
+	if !ok {
+		return Model{}, fmt.Errorf("%q: %w", id, ErrNotFound)
+	}
+	return m, nil
+}
+
+func (c *Catalog) load(ctx context.Context) ([]byte, error) {
+	cached, readErr := os.ReadFile(c.path)
+	if readErr == nil {
+		if fi, err := os.Stat(c.path); err == nil && c.now().Sub(fi.ModTime()) < ttl {
+			if _, perr := parse(cached); perr == nil {
+				return cached, nil
+			}
+		}
+	}
+	raw, err := c.fetch(ctx)
+	if err == nil {
+		if _, err = parse(raw); err == nil {
+			if werr := writeAtomic(c.path, raw); werr != nil {
+				slog.Warn("catalog: cannot write cache", "err", werr)
+			}
+			return raw, nil
+		}
+		err = fmt.Errorf("invalid model list: %w", err)
+	}
+	if readErr != nil {
+		return nil, fmt.Errorf("fetching model catalog: %w", err)
+	}
+	slog.Warn("catalog: using stale cache", "err", err)
+	return cached, nil
+}
+
+func writeAtomic(path string, data []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), ".models-*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name()) // no-op after a successful rename
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), path)
+}
+
+type wireList struct {
+	Data []struct {
+		ID            string `json:"id"`
+		ContextLength int    `json:"context_length"`
+		Pricing       struct {
+			Prompt         string `json:"prompt"`
+			Completion     string `json:"completion"`
+			InputCacheRead string `json:"input_cache_read"`
+		} `json:"pricing"`
+		TopProvider struct {
+			MaxCompletionTokens *int `json:"max_completion_tokens"`
+		} `json:"top_provider"`
+		SupportedParameters []string `json:"supported_parameters"`
+	} `json:"data"`
+}
+
+func parse(raw []byte) (map[string]Model, error) {
+	var l wireList
+	if err := json.Unmarshal(raw, &l); err != nil {
+		return nil, fmt.Errorf("parsing model list: %w", err)
+	}
+	out := make(map[string]Model, len(l.Data))
+	for _, d := range l.Data {
+		m := Model{
+			ContextWindow: d.ContextLength,
+			// Unparseable or empty prices are 0 (free or unknown).
+			PromptPrice:     price(d.Pricing.Prompt),
+			CompletionPrice: price(d.Pricing.Completion),
+			CacheReadPrice:  price(d.Pricing.InputCacheRead),
+			SupportsTools:   slices.Contains(d.SupportedParameters, "tools"),
+		}
+		if d.TopProvider.MaxCompletionTokens != nil {
+			m.MaxOutputTokens = *d.TopProvider.MaxCompletionTokens
+		}
+		out[d.ID] = m
+	}
+	return out, nil
+}
+
+func price(s string) float64 {
+	f, err := strconv.ParseFloat(s, 64)
+	if err != nil || f < 0 { // OpenRouter uses "-1" for variable-priced routers
+		return 0
+	}
+	return f
+}
