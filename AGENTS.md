@@ -20,6 +20,7 @@ Tasks in TASKS.md. Do only the task you are asked to do.
 - With OK: commit, push, `gh run watch`. If CI is green: rebase on main if needed.
 - Close a task only with `scripts/close-task.sh <branch> <worktree>`, run from the main checkout.
 - Mark the task [x] in TASKS.md in the task's own commit.
+- Commit messages follow Conventional Commits: type(scope): summary (feat, fix, refactor, test, docs, chore).
 - Force-push is forbidden on main. On your own task branch, after a rebase, use --force-with-lease.
 - Never rewrite main, never merge with red CI.
 - The pre-push hook (`make check`) stays on.
