@@ -2,6 +2,7 @@ package eval
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -151,6 +152,47 @@ func TestRunRepoIsAGitRepo(t *testing.T) {
 	}
 	if !headRE.MatchString(got[1]) {
 		t.Errorf("HEAD = %q, want a commit hash", got[1])
+	}
+}
+
+// TestRunRemovesOnlyItsCopy checks that a run deletes the temp copy it made and
+// nothing else: the scenario directory and its repo/ are still there afterwards.
+func TestRunRemovesOnlyItsCopy(t *testing.T) {
+	requireTools(t)
+	root := t.TempDir()
+	sc := writeScenario(t, root, "dedupe-slice")
+	_, repoLog, _ := logPaths(t)
+	bin := fakeTorno(t, stream(passStream)+"exit 0\n")
+
+	// Markers the run must not touch: one inside the scenario repository, one
+	// next to the scenario directory. The run works on a copy of the first.
+	repoMarker := filepath.Join(sc.Dir, "repo", "marker.txt")
+	writeFile(t, repoMarker, "keep me\n")
+	rootMarker := filepath.Join(root, "marker.txt")
+	writeFile(t, rootMarker, "keep me too\n")
+
+	// A symlink in repo/ is copied as a regular file, so cleaning up the copy
+	// cannot follow it out of the temp directory.
+	target := filepath.Join(root, "target.txt")
+	writeFile(t, target, "keep me as well\n")
+	if err := os.Symlink(target, filepath.Join(sc.Dir, "repo", "link.txt")); err != nil {
+		t.Skipf("symlinks are not supported here: %v", err)
+	}
+
+	rs := Run(context.Background(), sc, Options{Torno: bin, Models: []string{"coder"}})
+	if len(rs) != 1 || !rs[0].Pass {
+		t.Fatalf("Run = %+v, want one passing result", rs)
+	}
+
+	// The copy torno ran in is gone.
+	dir := readLines(t, repoLog)[0]
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the temp copy %s is still there: %v", dir, err)
+	}
+	for _, path := range []string{repoMarker, rootMarker, target} {
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("the run deleted %s: %v", path, err)
+		}
 	}
 }
 

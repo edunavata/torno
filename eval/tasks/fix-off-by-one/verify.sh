@@ -8,6 +8,21 @@ package paging
 
 import "testing"
 
+func sameInts(a, b []int) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// TestPage checks the pages of a fixed slice. Every case gets its own copy of
+// the items, so an implementation that modifies them cannot change the data of
+// the cases that follow.
 func TestPage(t *testing.T) {
 	items := []int{1, 2, 3, 4, 5, 6, 7}
 	tests := []struct {
@@ -30,7 +45,8 @@ func TestPage(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := Page(items, tt.page, tt.size)
+			in := append([]int(nil), items...)
+			got := Page(in, tt.page, tt.size)
 			if len(got) != len(tt.want) {
 				t.Fatalf("Page(items, %d, %d) = %v, want %v", tt.page, tt.size, got, tt.want)
 			}
@@ -38,6 +54,9 @@ func TestPage(t *testing.T) {
 				if got[i] != tt.want[i] {
 					t.Fatalf("Page(items, %d, %d) = %v, want %v", tt.page, tt.size, got, tt.want)
 				}
+			}
+			if !sameInts(in, items) {
+				t.Fatalf("Page modified items: %v, want %v", in, items)
 			}
 		})
 	}
@@ -57,13 +76,8 @@ func TestPageKeepsItems(t *testing.T) {
 	want := []int{1, 2, 3, 4, 5}
 	Page(items, 1, 2)
 	Page(items, 3, 2)
-	if len(items) != len(want) {
-		t.Fatalf("items changed length: %v", items)
-	}
-	for i := range want {
-		if items[i] != want[i] {
-			t.Fatalf("items changed: %v, want %v", items, want)
-		}
+	if !sameInts(items, want) {
+		t.Fatalf("items changed: %v, want %v", items, want)
 	}
 }
 EOF
