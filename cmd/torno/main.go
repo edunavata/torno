@@ -14,6 +14,7 @@ import (
 
 	"github.com/edunavata/torno/internal/agent"
 	"github.com/edunavata/torno/internal/config"
+	"github.com/edunavata/torno/internal/id"
 	"github.com/edunavata/torno/internal/instructions"
 	"github.com/edunavata/torno/internal/llm/catalog"
 	"github.com/edunavata/torno/internal/llm/openai"
@@ -40,10 +41,7 @@ func run() int {
 		return 2
 	}
 
-	sessionID, err := newUUID()
-	if err != nil {
-		return fail(err)
-	}
+	sessionID := id.New()
 	closeLog, err := setupLogging(sessionID, *debug)
 	if err != nil {
 		return fail(err)
