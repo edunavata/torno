@@ -17,10 +17,7 @@ Tasks in TASKS.md. Do only the task you are asked to do.
 - Starting task Tn: `git pull --ff-only` on main, then a worktree `../torno-tn` on branch `tn-<slug>`.
 - Work only in that worktree. When done: `make check`, summary, proposed commit, then WAIT for OK.
 - With OK: commit, push, `gh run watch`. If CI is green: rebase on main if needed.
-- Closing is ONE chain joined with `&&`, never `;`, in this order: `git merge --ff-only tn-<slug>`,
-  `git push origin main`, check `origin/main` == the branch (`git rev-parse`), and only then
-  `git push origin --delete tn-<slug>`, `git worktree remove ../torno-tn`, `git branch -d tn-<slug>`.
-  If main has local changes, stop and ask.
+- Close a task only with `scripts/close-task.sh <branch> <worktree>`, run from the main checkout.
 - Never force-push, never rewrite main, never merge with red CI.
 - The pre-push hook (`make check`) stays on.
 
