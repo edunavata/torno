@@ -37,6 +37,7 @@ type Verbose struct {
 	color bool // wrap the lines in ANSI colors; only for a TTY
 	kind  string
 	buf   strings.Builder
+	names map[string]string // tool call id to name, filled by ToolCallStart
 }
 
 // NewVerbose returns a verbose event log writing to w. color must be set only
@@ -58,14 +59,29 @@ func (v *Verbose) event(ev agent.Event) {
 		v.delta("reasoning", e.Text)
 	case agent.ToolCallStart:
 		v.flush()
+		if e.Call.ID != "" && e.Call.Name != "" {
+			if v.names == nil {
+				v.names = make(map[string]string)
+			}
+			v.names[e.Call.ID] = e.Call.Name
+		}
 		v.line(colorCyan, "▸ tool %s %s", e.Call.Name, callText(e.Call))
 	case agent.ToolResult:
 		v.flush()
+		name := v.toolName(e.Call)
 		if e.Result.IsError {
-			v.line(colorRed, "✗ tool %s", clip(e.Result.Content))
+			if name == "" {
+				v.line(colorRed, "✗ tool %s", clip(e.Result.Content))
+				return
+			}
+			v.line(colorRed, "✗ tool %s: %s", name, clip(e.Result.Content))
 			return
 		}
-		v.line(colorGreen, "✓ tool")
+		if name == "" {
+			v.line(colorGreen, "✓ tool")
+			return
+		}
+		v.line(colorGreen, "✓ tool %s", name)
 	case agent.PermissionRequest:
 		// Nobody can approve in -p mode, so the request is always answered with a
 		// denial; this line is that denial as it happens.
@@ -102,6 +118,15 @@ func (v *Verbose) event(ev agent.Event) {
 		// but the text collected so far still belongs to a line of its own.
 		v.flush()
 	}
+}
+
+// toolName is the name of the tool a result belongs to: the name carried by the
+// result's own call, or the one recorded for its id at the start line.
+func (v *Verbose) toolName(c llm.ToolCall) string {
+	if c.Name != "" {
+		return c.Name
+	}
+	return v.names[c.ID]
 }
 
 // flush prints the collected text or reasoning block, if any.

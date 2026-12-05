@@ -146,13 +146,38 @@ func TestVerboseTruncates(t *testing.T) {
 	}
 	for _, want := range []string{
 		"▸ tool bash " + cut,
-		"✗ tool " + cut,
+		"✗ tool bash: " + cut,
 		"retry 2 in 0s: " + cut,
 		"fallback a -> b ($2.00 -> $0.20 per 1M): " + cut,
 		"compacted 1000 -> 200 tokens",
 		"error: " + cut,
 		"usage in=1 out=0 cached=0 cost=$0.0012",
 	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("stderr = %q, want %q", got, want)
+		}
+	}
+}
+
+// TestVerboseResultLineHasToolName checks that the ✓ and ✗ result lines carry
+// the tool name, taken from the result's own call or, when that carries none,
+// from the name recorded for the call id at the start line.
+func TestVerboseResultLineHasToolName(t *testing.T) {
+	var stderr bytes.Buffer
+	run := events(
+		agent.ToolCallStart{Call: llm.ToolCall{ID: "1", Name: "bash"}},
+		agent.ToolResult{Call: llm.ToolCall{ID: "1", Name: "bash"}, Result: tool.Result{Content: "ok"}},
+		agent.ToolCallStart{Call: llm.ToolCall{ID: "2", Name: "read"}},
+		agent.ToolResult{Call: llm.ToolCall{ID: "2"}, Result: tool.Result{Content: "boom", IsError: true}},
+		agent.TurnEnd{Reason: "stop"},
+	)
+	if code := Run(context.Background(), &bytes.Buffer{}, nil, FormatText, NewVerbose(&stderr, false),
+		run, "p", "m", "sid", "sp"); code != ExitOK {
+		t.Fatalf("exit = %d, want %d", code, ExitOK)
+	}
+
+	got := stderr.String()
+	for _, want := range []string{"✓ tool bash", "✗ tool read: boom"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("stderr = %q, want %q", got, want)
 		}

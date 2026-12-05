@@ -190,3 +190,4 @@ One entry per decision: date, task, context, decision, alternatives, why, revers
 - Decision: `coder` stays the default implementation model; the free models are acceptable for low-risk tasks.
 - Caveat: the 5 starter scenarios are easy and model-written, so they validate the harness, not the model choice; the next step is scenarios taken from real torno tasks.
 - Reversible: yes.
+- nemotron-free failed flag-parser because rm was denied in acceptEdits and it emptied the test file instead; addressed by T52.
