@@ -1,0 +1,59 @@
+# Decisions
+
+One entry per decision: date, task, context, decision, alternatives, why, reversibility. "(Edu)" marks decisions Edu took.
+
+## D-001 2026-12-05 T22: project config layer is restricted (Edu)
+- Context: a cloned repo's `.torno/config.toml` could change the provider URL and API key variable, set bypass mode and add allow rules.
+- Decision: the project layer may only add deny/ask rules and model aliases on providers already defined; `providers.*`, `permissions.allow` and `mode = "bypass"` are load errors. A `trusted_projects` list in the user config will come later.
+- Alternatives: trust the project file (Claude Code style prompt on first use); ignore the project file entirely.
+- Why: opening a repo must never leak keys or widen permissions.
+- Reversible: yes, `trusted_projects` relaxes it per project.
+
+## D-002 2026-12-05 T22: project mode limited to default or plan; no alias redefinition
+- Context: D-001 left open which modes and aliases the project layer may set.
+- Decision: `mode` may be "default" or "plan" only; `acceptEdits` is an error. Redefining an alias already defined by the defaults or user config is an error.
+- Alternatives: allow acceptEdits (it only skips prompts for edits); allow redefinition (project-specific model choice).
+- Why: most conservative option. acceptEdits lets an untrusted repo turn off edit prompts; redefining an alias can silently point it at a paid model.
+- Reversible: yes, both can be relaxed under `trusted_projects`.
+
+## D-003 2026-12-05 T27: dynamic write redirect asks in bypass mode
+- Context: protected paths ask even in bypass, but `> "$D/x"` has an unknown target.
+- Decision: in bypass, a write redirect whose target is not a literal asks.
+- Alternatives: allow it (bypass means bypass).
+- Why: the target could be `.git/hooks`; protected paths are meant to hold in every mode.
+- Reversible: yes.
+
+## D-004 2026-12-05 T21: input redirects are decided as reads even under a Bash allow rule
+- Context: `cat < /etc/passwd` was allowed because input redirects were not checked.
+- Decision: every `<`/`<>` target goes through the same decision as the read tool (deny rules, outside working directory asks), and the strongest answer wins, so `Bash(go test *)` does not allow `go test < /etc/passwd`.
+- Alternatives: check only read-only subcommands, as for path arguments.
+- Why: mirrors write redirects (decided as writes since T20a); an allow rule names a command, not the files it reads.
+- Reversible: yes.
+
+## D-005 2026-12-05 T23: Bash deny and ask rules match every word suffix
+- Context: wrappers (`exec`, `timeout 5`, `nice -n 5`, `builtin command`) hid `git push` from `Bash(git push *)`.
+- Decision: deny and ask rules also match each suffix of the command words; allow rules match the full command only.
+- Alternatives: a list of known wrappers with their option syntax.
+- Why: generic and fails closed. Accepted cost: `echo git push` is denied too.
+- Reversible: yes.
+
+## D-006 2026-12-05 T23: path rules on symlink-resolved paths
+- Context: `src/x -> ~/.bashrc` inherited `Edit(src/**)`.
+- Decision: deny/ask match the given or the resolved path; allow must match the resolved path. Relative rules are normalized against both the root and its resolved form, so a root under a symlink (macOS /tmp) keeps working.
+- Alternatives: refuse symlinks in path tools.
+- Why: same as Claude Code; a link must not carry an allow outside its tree.
+- Reversible: yes.
+
+## D-007 2026-12-05 T28: OS sandbox brought forward (Edu)
+- Context: permission rules are best effort (design.md "Permissions in v0").
+- Decision: H4's bash sandbox (bubblewrap/Seatbelt) is done right after the H2b hardening, before evaluation and TUI.
+- Alternatives: keep the milestone order H3, H4.
+- Why: the sandbox is the real boundary; the rules only reduce prompts.
+- Reversible: order only.
+
+## D-008 2026-12-05 scripts: torno text work uses Nemotron, never bypass (Edu)
+- Context: `openrouter/free` routes each call to a different model; bypass would let `doc-edit.sh` run any command.
+- Decision: `commit-msg.sh` and `doc-edit.sh` use their default `nvidia/nemotron-3.5-super-vl:free`. `doc-edit.sh` runs in acceptEdits with `--allow "Bash(cd *)"`, never in bypass.
+- Alternatives: `openrouter/free` (no fixed model, results not comparable); bypass (no sandbox until T28; the script only undoes worktree files).
+- Why: a fixed model makes the scoreboard meaningful; `cd` changes nothing and models chain `cd X && grep` constantly.
+- Reversible: yes. Revisit bypass after T28.

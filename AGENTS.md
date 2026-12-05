@@ -23,6 +23,8 @@ Tasks in TASKS.md. Do only the task you are asked to do.
 - Force-push is forbidden on main. On your own task branch, after a rebase, use --force-with-lease.
 - Never rewrite main, never merge with red CI.
 - The pre-push hook (`make check`) stays on.
+- In parallel batches the orchestrator marks tasks [x] in one chore commit per wave instead of in each task commit.
+- Implementers ask the orchestrator, not Edu. The orchestrator decides technical questions by engineering standard and the most conservative security option, logs each decision in docs/decisions.md, and escalates to Edu only important technical or strategic decisions.
 
 ## Commands
 - Everything, same as CI: `make check` (gofmt, vet, build, test -race)
