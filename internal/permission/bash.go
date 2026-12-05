@@ -1,6 +1,7 @@
 package permission
 
 import (
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -8,7 +9,7 @@ import (
 )
 
 // The bash tool is checked per subcommand. Limits, by design: commands that run
-// other commands from a string (sh -c, eval, xargs, env) are not looked into and
+// other commands from a string (sh -c, eval, xargs) are not looked into and
 // ask; a VAR=x prefix is ignored when matching rules but removes read-only status
 // (LD_PRELOAD=x ls must not pass). These rules are not a security
 // boundary: the OS sandbox is.
@@ -18,9 +19,11 @@ const bashTool = "bash"
 const dynamic = "\x00"
 
 type subcommand struct {
-	text     string // command words as written, without VAR=x prefixes or redirections
+	text     string // normalized command words for rule matching
+	rawText  string // unquoted command keeping binary path, when binary has '/'
 	readOnly bool
 	args     []string // literal arguments after the command name, for path checks
+	writes   []string // destinations of write redirections; dynamic if unresolvable
 }
 
 // subcommands lists every command in cmd, including those nested in
@@ -38,27 +41,25 @@ func subcommands(cmd string) []subcommand {
 		if !ok {
 			return true
 		}
-		writes := slices.ContainsFunc(st.Redirs, writesFile)
+		writes := writeTargets(st.Redirs)
 		switch c := st.Cmd.(type) {
 		case *syntax.CallExpr:
 			if len(c.Args) == 0 { // bare assignments: X=1 changes the environment of what follows
-				out = append(out, subcommand{text: stmtText(pr, st, cmd)})
+				out = append(out, subcommand{text: stmtText(pr, st, cmd), writes: writes})
 				break
 			}
-			var b strings.Builder
-			if err := pr.Print(&b, &syntax.CallExpr{Args: c.Args}); err != nil {
-				out = append(out, subcommand{text: cmd})
-				break
-			}
+			words := wordTexts(pr, c.Args)
+			text, rawText := normalizeCommand(words)
 			lits := literals(c.Args)
-			out = append(out, subcommand{strings.TrimSpace(b.String()), !writes && len(c.Assigns) == 0 && readOnlyCmd(lits), lits[1:]})
+			ro := len(writes) == 0 && len(c.Assigns) == 0 && readOnlyCmd(lits)
+			out = append(out, subcommand{text, rawText, ro, lits[1:], writes})
 		case nil, *syntax.BinaryCmd, *syntax.Subshell, *syntax.Block:
 			// containers: their inner statements are visited on their own
-			if writes {
-				out = append(out, subcommand{text: "<redirect>"})
+			if len(writes) > 0 {
+				out = append(out, subcommand{text: "<redirect>", writes: writes})
 			}
 		default: // export, declare, let, loops, ...: never read-only
-			out = append(out, subcommand{text: stmtText(pr, st, cmd)})
+			out = append(out, subcommand{text: stmtText(pr, st, cmd), writes: writes})
 		}
 		return true
 	})
@@ -77,17 +78,183 @@ func stmtText(pr *syntax.Printer, st *syntax.Stmt, fallback string) string {
 	return strings.TrimSpace(b.String())
 }
 
-// writesFile reports whether r may write a file. 2>&1 and >/dev/null do not.
-func writesFile(r *syntax.Redirect) bool {
+// writeTargets returns the destination of every redirection in rs that may write
+// a file, using dynamic when the target is not a literal. 2>&1 and >/dev/null
+// are ignored.
+func writeTargets(rs []*syntax.Redirect) []string {
+	var out []string
+	for _, r := range rs {
+		if t, ok := writeTarget(r); ok {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func writeTarget(r *syntax.Redirect) (string, bool) {
 	switch r.Op {
 	case syntax.RdrOut, syntax.AppOut, syntax.ClbOut, syntax.RdrInOut, syntax.RdrAll, syntax.AppAll, syntax.DplOut:
 		target, ok := literal(r.Word)
 		if r.Op == syntax.DplOut && ok && (target == "-" || strings.Trim(target, "0123456789") == "") {
-			return false
+			return "", false
 		}
-		return !ok || target != "/dev/null"
+		if ok && target == "/dev/null" {
+			return "", false
+		}
+		if !ok {
+			return dynamic, true
+		}
+		return target, true
 	}
-	return false
+	return "", false
+}
+
+func wordTexts(pr *syntax.Printer, words []*syntax.Word) []string {
+	out := make([]string, len(words))
+	var b strings.Builder
+	for i, w := range words {
+		if s, ok := literal(w); ok {
+			out[i] = s
+			continue
+		}
+		b.Reset()
+		if err := pr.Print(&b, w); err != nil {
+			out[i] = dynamic
+		} else {
+			out[i] = b.String()
+		}
+	}
+	return out
+}
+
+// normalizeCommand strips command/env wrappers, the binary directory, and git
+// global options for rule matching. If the command binary had a directory
+// component, rawText keeps the path-qualified form so path-specific rules
+// (e.g. Bash(src/run *)) still match.
+func normalizeCommand(words []string) (text, rawText string) {
+	for len(words) > 0 {
+		switch baseCmd(words[0]) {
+		case "command":
+			rest, ok := stripCommand(words[1:])
+			if !ok || len(rest) == 0 {
+				return strings.Join(words, " "), ""
+			}
+			words = rest
+		case "env":
+			rest := stripEnv(words[1:])
+			if len(rest) == 0 {
+				return strings.Join(words, " "), ""
+			}
+			words = rest
+		default:
+			goto unwrapped
+		}
+	}
+unwrapped:
+	if len(words) == 0 {
+		return "", ""
+	}
+	if strings.Contains(words[0], "/") {
+		if base := baseCmd(words[0]); base != words[0] {
+			rawText = strings.Join(words, " ")
+			words = slices.Clone(words)
+			words[0] = base
+		}
+	}
+	if words[0] == "git" {
+		words = stripGitFlags(words)
+	}
+	return strings.Join(words, " "), rawText
+}
+
+func baseCmd(w string) string {
+	if !strings.Contains(w, "/") {
+		return w
+	}
+	b := filepath.Base(w)
+	if b == "" || b == "." || b == ".." || b == "/" {
+		return w
+	}
+	return b
+}
+
+func stripCommand(args []string) ([]string, bool) {
+	for i, a := range args {
+		switch {
+		case a == "--":
+			return args[i+1:], true
+		case a == "-p":
+			continue
+		case strings.HasPrefix(a, "-") && len(a) > 1:
+			if strings.ContainsAny(a[1:], "vV") {
+				return nil, false
+			}
+			if strings.Trim(a[1:], "p") == "" {
+				continue
+			}
+			return args[i:], true
+		default:
+			return args[i:], true
+		}
+	}
+	return nil, false
+}
+
+func stripEnv(args []string) []string {
+	optsDone := false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if !optsDone {
+			switch {
+			case a == "--":
+				optsDone = true
+				continue
+			case a == "-i" || a == "--ignore-environment" || a == "-0" || a == "--null" || a == "-v" || a == "--debug":
+				continue
+			case a == "-u" || a == "--unset" || a == "-C" || a == "--chdir" || a == "-S" || a == "--split-string" || a == "-a" || a == "--argv0":
+				if i+1 >= len(args) {
+					return nil
+				}
+				i++
+				continue
+			case strings.HasPrefix(a, "--unset=") ||
+				strings.HasPrefix(a, "--chdir=") ||
+				strings.HasPrefix(a, "--split-string=") ||
+				strings.HasPrefix(a, "--argv0=") ||
+				(len(a) > 2 && strings.HasPrefix(a, "-") && (a[1] == 'u' || a[1] == 'C' || a[1] == 'S')):
+				continue
+			case strings.HasPrefix(a, "-") && len(a) > 1:
+				return args[i:]
+			}
+		}
+		if k, _, ok := strings.Cut(a, "="); ok && k != "" && !strings.Contains(k, "/") {
+			continue
+		}
+		return args[i:]
+	}
+	return nil
+}
+
+func stripGitFlags(words []string) []string {
+	out := []string{words[0]}
+	for i := 1; i < len(words); {
+		w := words[i]
+		switch {
+		case w == "-C" || w == "-c" || w == "--git-dir" || w == "--work-tree":
+			if i+1 >= len(words) {
+				return append(out, words[i:]...)
+			}
+			i += 2
+		case w == "--no-pager" ||
+			strings.HasPrefix(w, "--git-dir=") ||
+			strings.HasPrefix(w, "--work-tree=") ||
+			(len(w) > 2 && (strings.HasPrefix(w, "-C") || strings.HasPrefix(w, "-c"))):
+			i++
+		default:
+			return append(out, words[i:]...)
+		}
+	}
+	return out
 }
 
 func literals(words []*syntax.Word) []string {
@@ -136,8 +303,15 @@ var findWrites = []string{"-exec", "-execdir", "-ok", "-okdir", "-delete", "-fpr
 // readOnlyCmd reports whether args (command name first) cannot change anything.
 // Everything not listed is not read-only.
 func readOnlyCmd(args []string) bool {
-	if slices.Contains(args, dynamic) { // $VAR, $(...), `...`: unknowable
-		return false
+	for _, a := range args {
+		if a == dynamic || strings.Contains(a, "{") || isOtherTilde(a) { // $VAR, $(...), `...`, braces, ~user: unknowable
+			return false
+		}
+		if strings.HasPrefix(a, "--") {
+			if _, val, ok := strings.Cut(a, "="); ok && isOtherTilde(val) {
+				return false
+			}
+		}
 	}
 	name, rest := args[0], args[1:]
 	switch name {
@@ -184,4 +358,8 @@ func hasPrefix(args []string, prefixes ...string) bool {
 	return slices.ContainsFunc(args, func(a string) bool {
 		return slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(a, p) })
 	})
+}
+
+func isOtherTilde(a string) bool {
+	return strings.HasPrefix(a, "~") && a != "~" && !strings.HasPrefix(a, "~/")
 }

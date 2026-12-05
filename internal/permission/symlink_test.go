@@ -26,9 +26,19 @@ func mustLink(t *testing.T, target, link string) {
 func TestCheckSymlinks(t *testing.T) {
 	cwd, outside := t.TempDir(), t.TempDir()
 	mustWrite(t, filepath.Join(cwd, ".git", "HEAD"))
+	mustWrite(t, filepath.Join(cwd, "AGENTS.md"))
+	mustWrite(t, filepath.Join(cwd, "CLAUDE.md"))
+	mustWrite(t, filepath.Join(cwd, ".envrc"))
+	mustWrite(t, filepath.Join(cwd, ".github", "workflows", "ci.yml"))
+	mustWrite(t, filepath.Join(cwd, ".vscode", "settings.json"))
 	mustWrite(t, filepath.Join(cwd, "ok.txt"))
 	mustWrite(t, filepath.Join(outside, "secret"))
 	mustLink(t, filepath.Join(cwd, ".git"), filepath.Join(cwd, "link-git"))
+	mustLink(t, filepath.Join(cwd, "AGENTS.md"), filepath.Join(cwd, "link-agents"))
+	mustLink(t, filepath.Join(cwd, "CLAUDE.md"), filepath.Join(cwd, "link-claude"))
+	mustLink(t, filepath.Join(cwd, ".envrc"), filepath.Join(cwd, "link-envrc"))
+	mustLink(t, filepath.Join(cwd, ".github", "workflows"), filepath.Join(cwd, "link-wf"))
+	mustLink(t, filepath.Join(cwd, ".vscode"), filepath.Join(cwd, "link-vscode"))
 	mustLink(t, outside, filepath.Join(cwd, "out"))
 	mustLink(t, "ok.txt", filepath.Join(cwd, "link-ok"))
 	mustLink(t, filepath.Join(cwd, ".git", "newfile"), filepath.Join(cwd, "dangling"))
@@ -44,6 +54,12 @@ func TestCheckSymlinks(t *testing.T) {
 		{"new file, missing parent dir", "edit", "sub/new.go", Allow},
 		{"link to a file inside", "edit", "link-ok", Allow},
 		{"write through link to .git", "write", "link-git/HEAD", Ask},
+		{"write through link to AGENTS.md", "write", "link-agents", Ask},
+		{"read through link to AGENTS.md is fine", "read", "link-agents", Allow},
+		{"write through link to CLAUDE.md", "edit", "link-claude", Ask},
+		{"write through link to .envrc", "write", "link-envrc", Ask},
+		{"write through link to .github/workflows", "write", "link-wf/ci.yml", Ask},
+		{"write through link to .vscode", "write", "link-vscode/settings.json", Ask},
 		{"new file through link to .git", "write", "link-git/new", Ask},
 		{"dangling link into .git", "write", "dangling", Ask},
 		{"read through link to outside", "read", "out/secret", Ask},
@@ -110,8 +126,10 @@ func TestBashReadOnlyThroughSymlink(t *testing.T) {
 	t.Setenv("HOME", home)
 	mustWrite(t, filepath.Join(home, ".ssh", "id"))
 	mustWrite(t, filepath.Join(cwd, "ok.txt"))
+	mustWrite(t, filepath.Join(cwd, "AGENTS.md"))
 	mustLink(t, filepath.Join(home, ".ssh"), filepath.Join(cwd, "keys"))
 	mustLink(t, home, filepath.Join(cwd, "home"))
+	mustLink(t, filepath.Join(cwd, "AGENTS.md"), filepath.Join(cwd, "link-agents"))
 	deny := Rules{Deny: []string{"Read(~/.ssh/**)"}}
 	tests := []struct {
 		name  string
@@ -121,7 +139,10 @@ func TestBashReadOnlyThroughSymlink(t *testing.T) {
 	}{
 		{"link to ~/.ssh with deny", []Rules{deny}, "cat keys/id", Deny},
 		{"link to ~ with deny", []Rules{deny}, "cat home/.ssh/id", Deny},
+		{"glob hitting link to ~/.ssh with deny", []Rules{deny}, "cat k*/id", Deny},
 		{"link to ~/.ssh without deny asks", nil, "cat keys/id", Ask},
+		{"glob hitting link to ~/.ssh asks", nil, "cat k*/id", Ask},
+		{"redirect through link to AGENTS.md asks", []Rules{{Allow: []string{"Bash(echo *)"}}}, "echo x > link-agents", Ask},
 		{"plain file inside", []Rules{deny}, "cat ok.txt", Allow},
 	}
 	for _, tc := range tests {

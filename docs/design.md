@@ -325,7 +325,7 @@ The HTTP client, configuration format, and TUI can be changed later at low cost.
 - **Outside working directory:** reading or writing outside always prompts.
 - **`-p` mode:** anything that would prompt is denied, unless allowed by rules or `--allow`. The model receives the denial reason as the tool result. This is Claude Code's `dontAsk`.
 
-These rules are not a security boundary: a command can bypass them (for example, with `sh -c`). Claude Code warns about this in its documentation. The real boundary will be the OS sandbox.
+These rules are not a security boundary: `Bash` and `Read` `deny` rules are best effort — a command can bypass `Bash` rules (for example, with `sh -c`, scripts, or indirection), recursive `grep`/`glob` calls do not filter individual matched files against `Read` deny rules, and allowing `Bash(go test *)` is equivalent to allowing arbitrary code execution in the workspace. Claude Code warns about this in its documentation. The real boundary is the OS sandbox (H4).
 
 ### Headless mode and evaluation
 

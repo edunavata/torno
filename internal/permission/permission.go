@@ -104,10 +104,14 @@ func (r rule) match(name, key string) bool {
 }
 
 // wildcard matches s against p where "*" (or "**") matches any run of
-// characters, separators and spaces included.
+// characters, separators and spaces included. Patterns ending in " *" also
+// match the prefix before " *" with no trailing arguments.
 func wildcard(p, s string) bool {
 	for strings.Contains(p, "**") {
 		p = strings.ReplaceAll(p, "**", "*")
+	}
+	if strings.HasSuffix(p, " *") && wildcard(strings.TrimSuffix(p, " *"), s) {
+		return true
 	}
 	pi, si := 0, 0
 	star, mark := -1, 0
@@ -184,38 +188,75 @@ func (c *Checker) Check(call llm.ToolCall) Decision {
 	}
 	out := Decision{Kind: Allow}
 	for _, s := range subcommands(key) {
-		d := c.decide(call.Name, s.text, s.readOnly)
+		d := c.decideBash(s)
 		if s.readOnly {
 			d = c.checkPaths(d, s.args)
 		}
 		if d.Kind > out.Kind || out.Reason == "" {
 			out = d
 		}
+		for _, w := range s.writes {
+			wd := c.decideWrite(w)
+			if wd.Kind > out.Kind || out.Reason == "" {
+				out = wd
+			}
+		}
 	}
 	return out
+}
+
+func (c *Checker) decideBash(s subcommand) Decision {
+	if s.rawText != "" {
+		return c.decideKeys(bashTool, s.readOnly, s.text, s.rawText)
+	}
+	return c.decideKeys(bashTool, s.readOnly, s.text)
+}
+
+func (c *Checker) decideWrite(w string) Decision {
+	if w == dynamic {
+		d := c.decide("write", "", false)
+		if d.Kind < Ask && c.mode != ModeBypass {
+			return Decision{Ask, "redirect target cannot be resolved"}
+		}
+		return d
+	}
+	home, _ := os.UserHomeDir()
+	target, ok, reason := c.resolveArgPath(w, home)
+	if !ok {
+		d := c.decide("write", "", false)
+		if d.Kind < Ask && c.mode != ModeBypass {
+			return Decision{Ask, reason}
+		}
+		return d
+	}
+	return c.decide("write", target, false)
 }
 
 // decide order: deny rules, plan mode, protected paths (ask, even in bypass),
 // bypass, ask rules, allow rules, outside working directory (ask), then the
 // mode default.
 func (c *Checker) decide(name, key string, readOnly bool) Decision {
-	if r, ok := first(c.den, name, key); ok {
+	return c.decideKeys(name, readOnly, key)
+}
+
+func (c *Checker) decideKeys(name string, readOnly bool, keys ...string) Decision {
+	if r, ok := first(c.den, name, keys...); ok {
 		return Decision{Deny, "denied by rule " + r.src}
 	}
 	if c.mode == ModePlan && !readOnly {
 		return Decision{Deny, "plan mode is read-only"}
 	}
-	inside, protected := c.where(name, key)
+	inside, protected := c.where(name, keys[0])
 	if protected {
 		return Decision{Ask, "writes to a protected path"}
 	}
 	if c.mode == ModeBypass {
 		return Decision{Allow, "bypass mode"}
 	}
-	if r, ok := first(c.ask, name, key); ok {
+	if r, ok := first(c.ask, name, keys...); ok {
 		return Decision{Ask, "ask rule " + r.src}
 	}
-	if r, ok := first(c.allow, name, key); ok {
+	if r, ok := first(c.allow, name, keys...); ok {
 		return Decision{Allow, "allowed by rule " + r.src}
 	}
 	if !inside {
@@ -230,19 +271,21 @@ func (c *Checker) decide(name, key string, readOnly bool) Decision {
 	return Decision{Ask, "no rule allows this call"}
 }
 
-func first(rs []rule, name, key string) (rule, bool) {
+func first(rs []rule, name string, keys ...string) (rule, bool) {
 	for _, r := range rs {
-		if r.match(name, key) {
-			return r, true
+		for _, k := range keys {
+			if r.match(name, k) {
+				return r, true
+			}
 		}
 	}
 	return rule{}, false
 }
 
 var (
-	pathTools      = []string{"read", "glob", "grep", "edit", "write"} // PermissionKey is a path
-	writeTools     = []string{"edit", "write"}
-	protectedNames = []string{".git", ".torno", ".claude"}
+	pathTools         = []string{"read", "glob", "grep", "edit", "write"} // PermissionKey is a path
+	writeTools        = []string{"edit", "write"}
+	protectedSegments = []string{".git", ".torno", ".claude", "AGENTS.md", "CLAUDE.md", ".envrc", ".github/workflows", ".vscode"}
 )
 
 func isPathTool(name string) bool {
@@ -253,30 +296,133 @@ func isPathTool(name string) bool {
 // arguments read as paths (relative ones against the working directory): a deny
 // rule for read on any of them, or on where its symlinks lead, denies; a plain
 // read-only allow becomes ask if that real path is outside the working directory.
-// Rules and bypass mode that decided d are left alone.
+// --opt=value arguments check their value as a path. Rules and bypass mode that
+// decided d are left alone.
 func (c *Checker) checkPaths(d Decision, args []string) Decision {
 	home, _ := os.UserHomeDir()
 	for _, a := range args {
-		switch {
-		case a == "" || strings.HasPrefix(a, "-"):
-			continue
-		case a == "~" || strings.HasPrefix(a, "~/"):
-			if home == "" {
+		if strings.HasPrefix(a, "--") {
+			_, val, ok := strings.Cut(a, "=")
+			if !ok || val == "" {
 				continue
 			}
-			a = filepath.Join(home, a[1:])
-		case !filepath.IsAbs(a):
-			a = filepath.Join(c.root, a)
+			a = val
+		} else if a == "" || strings.HasPrefix(a, "-") {
+			continue
 		}
-		real := realPath(filepath.Clean(a), 0)
-		for _, p := range []string{filepath.Clean(a), real} {
-			if r, ok := first(c.den, "read", p); ok {
-				return Decision{Deny, "denied by rule " + r.src}
+		if globEscapes(a) {
+			d = askIfReadOnly(d, "glob path cannot be resolved inside the working directory")
+			continue
+		}
+		p, ok, reason := c.resolveArgPath(a, home)
+		if !ok {
+			d = askIfReadOnly(d, reason)
+			continue
+		}
+		if hasGlob(p) {
+			d = c.checkGlobPath(d, p)
+		} else {
+			d = c.checkResolvedPath(d, filepath.Clean(p))
+		}
+		if d.Kind == Deny {
+			return d
+		}
+	}
+	return d
+}
+
+func (c *Checker) resolveArgPath(a, home string) (string, bool, string) {
+	switch {
+	case a == "~" || strings.HasPrefix(a, "~/"):
+		if home == "" {
+			return "", false, "cannot resolve home directory"
+		}
+		return filepath.Join(home, a[1:]), true, ""
+	case isOtherTilde(a):
+		return "", false, "path is outside the working directory"
+	case !filepath.IsAbs(a):
+		return filepath.Join(c.root, a), true, ""
+	}
+	return a, true, ""
+}
+
+func hasGlob(s string) bool {
+	return strings.ContainsAny(s, "*?[")
+}
+
+func globEscapes(p string) bool {
+	seenGlob := false
+	for _, seg := range strings.Split(filepath.ToSlash(p), "/") {
+		if seg == ".." && seenGlob {
+			return true
+		}
+		if hasGlob(seg) {
+			seenGlob = true
+		}
+	}
+	return false
+}
+
+func (c *Checker) checkGlobPath(d Decision, p string) Decision {
+	clean := filepath.Clean(p)
+	matches, err := filepath.Glob(clean)
+	if err != nil {
+		d = c.checkResolvedPath(d, clean)
+		if d.Kind == Deny {
+			return d
+		}
+		return askIfReadOnly(d, "glob pattern cannot be resolved")
+	}
+	if len(matches) == 0 {
+		if d = c.checkGlobPrefixes(d, clean); d.Kind == Deny {
+			return d
+		}
+		return c.checkResolvedPath(d, clean)
+	}
+	for _, m := range matches {
+		if d = c.checkResolvedPath(d, m); d.Kind == Deny {
+			return d
+		}
+	}
+	return d
+}
+
+func (c *Checker) checkGlobPrefixes(d Decision, clean string) Decision {
+	for cur := filepath.Dir(clean); hasGlob(cur); {
+		matches, err := filepath.Glob(cur)
+		if err != nil {
+			return askIfReadOnly(d, "glob pattern cannot be resolved")
+		}
+		for _, m := range matches {
+			if d = c.checkResolvedPath(d, m); d.Kind == Deny {
+				return d
 			}
 		}
-		if inside, _ := relTo(c.realRoot, real); !inside && d.Kind == Allow && d.Reason == "read-only" {
-			d = Decision{Kind: Ask, Reason: "path is outside the working directory"}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
 		}
+		cur = parent
+	}
+	return d
+}
+
+func (c *Checker) checkResolvedPath(d Decision, p string) Decision {
+	real := realPath(p, 0)
+	for _, candidate := range []string{p, real} {
+		if r, ok := first(c.den, "read", candidate); ok {
+			return Decision{Deny, "denied by rule " + r.src}
+		}
+	}
+	if inside, _ := relTo(c.realRoot, real); !inside {
+		return askIfReadOnly(d, "path is outside the working directory")
+	}
+	return d
+}
+
+func askIfReadOnly(d Decision, reason string) Decision {
+	if d.Kind == Allow && d.Reason == "read-only" {
+		return Decision{Kind: Ask, Reason: reason}
 	}
 	return d
 }
@@ -297,14 +443,17 @@ func (c *Checker) where(name, key string) (inside, protected bool) {
 }
 
 // relTo reports whether path is inside root and whether a path segment below
-// root (or, outside root, anywhere) is a protected name.
+// root (or, outside root, anywhere) is a protected name or segment.
 func relTo(root, path string) (inside, protected bool) {
 	segs := filepath.ToSlash(path)
 	rel, err := filepath.Rel(root, path)
 	if inside = err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)); inside {
 		segs = filepath.ToSlash(rel)
 	}
-	protected = slices.ContainsFunc(strings.Split(segs, "/"), func(s string) bool { return slices.Contains(protectedNames, s) })
+	padded := "/" + strings.Trim(segs, "/") + "/"
+	protected = slices.ContainsFunc(protectedSegments, func(p string) bool {
+		return strings.Contains(padded, "/"+p+"/")
+	})
 	return inside, protected
 }
 

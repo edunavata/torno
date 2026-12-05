@@ -18,6 +18,8 @@ func jsonPath(path string) (string, error) {
 func TestCheckBash(t *testing.T) {
 	denyPush := []Rules{{Deny: []string{"Bash(git push *)"}}}
 	allowTest := []Rules{{Allow: []string{"Bash(go test *)"}}}
+	allowEcho := []Rules{{Allow: []string{"Bash(echo *)"}}}
+	allowGitDenyPush := []Rules{{Allow: []string{"Bash(git *)"}, Deny: []string{"Bash(git push *)"}}}
 	tests := []struct {
 		name   string
 		mode   Mode
@@ -40,18 +42,38 @@ func TestCheckBash(t *testing.T) {
 		{"deny with redirect", ModeDefault, denyPush, "git push o > out", Deny},
 		// all subcommands must be allowed
 		{"allow rule", ModeDefault, allowTest, "go test ./...", Allow},
+		{"allow rule no args", ModeDefault, allowTest, "go test", Allow},
+		{"allow rule does not match go testx", ModeDefault, allowTest, "go testx", Ask},
 		{"allow rule with VAR prefix", ModeDefault, allowTest, "FOO=x go test ./...", Allow},
 		{"allow + read-only", ModeDefault, allowTest, "go test ./... && git status", Allow},
 		{"allow + unknown asks", ModeDefault, allowTest, "go test ./... && rm -rf x", Ask},
 		{"VAR prefix removes read-only", ModeDefault, nil, "LD_PRELOAD=x ls", Ask},
 		{"VAR prefix does not make rm read-only", ModeDefault, nil, "FOO=x rm a", Ask},
 		{"ask rule beats read-only", ModeDefault, []Rules{{Ask: []string{"Bash(git log *)"}}}, "git log -1", Ask},
-		// dynamic arguments remove read-only; globs do not
+		// bash rule normalization
+		{"git -C push denied", ModeDefault, allowGitDenyPush, "git -C . push", Deny},
+		{"quoted git push denied", ModeDefault, allowGitDenyPush, `"git" push`, Deny},
+		{"path git push denied", ModeDefault, allowGitDenyPush, "/usr/bin/git push", Deny},
+		{"command git push denied", ModeDefault, allowGitDenyPush, "command git push", Deny},
+		{"env VAR git push denied", ModeDefault, allowGitDenyPush, "env FOO=1 git push", Deny},
+		{"git global flags push denied", ModeDefault, allowGitDenyPush, "git -c k=v --no-pager --git-dir=/tmp/g --work-tree=. push", Deny},
+		{"git --git-dir= push denied", ModeDefault, allowGitDenyPush, "git --git-dir=.git push", Deny},
+		{"git -C status allowed by rule", ModeDefault, allowGitDenyPush, "git -C . status", Allow},
+		{"command -v not stripped", ModeDefault, []Rules{{Allow: []string{"Bash(git *)"}}}, "command -v git", Ask},
+		// dynamic arguments, braces, ~user, unresolvable globs, --opt=path
 		{"echo $X asks", ModeDefault, nil, "echo $X", Ask},
 		{"echo quoted $X asks", ModeDefault, nil, `echo "a $X"`, Ask},
 		{"echo $(..) asks", ModeDefault, nil, "echo $(pwd)", Ask},
 		{"echo backticks asks", ModeDefault, nil, "echo `pwd`", Ask},
 		{"ls glob allowed", ModeDefault, nil, "ls *.go", Allow},
+		{"cat brace expansion asks", ModeDefault, nil, "cat {/etc/passwd,x}", Ask},
+		{"cat other user tilde asks", ModeDefault, nil, "cat ~edu/.ssh/x", Ask},
+		{"grep --file outside asks", ModeDefault, nil, "grep --file=/etc/x y", Ask},
+		{"grep --file outside denied", ModeDefault, []Rules{{Deny: []string{"Read(/etc/**)"}}}, "grep --file=/etc/x y", Deny},
+		{"grep --file inside allowed", ModeDefault, nil, "grep --file=ok.txt y", Allow},
+		{"grep --file ~user asks", ModeDefault, nil, "grep --file=~edu/.ssh/x y", Ask},
+		{"glob then dotdot asks", ModeDefault, nil, "cat */../*", Ask},
+		{"bad glob asks", ModeDefault, nil, "cat [", Ask},
 		// statements that are not plain commands are never read-only
 		{"export then ls", ModeDefault, nil, "export PATH=.:$PATH; ls", Ask},
 		{"declare then ls", ModeDefault, nil, "declare -x A=1; ls", Ask},
@@ -102,6 +124,14 @@ func TestCheckBash(t *testing.T) {
 		{"redirect to /dev/null", ModeDefault, nil, "ls 2>/dev/null", Allow},
 		{"fd dup", ModeDefault, nil, "ls 2>&1", Allow},
 		{"input redirect", ModeDefault, nil, "wc -l < a", Allow},
+		{"allow echo + redirect to protected asks", ModeDefault, allowEcho, "echo x > .torno/config.toml", Ask},
+		{"allow echo + append to protected asks", ModeAcceptEdits, allowEcho, "echo x >> .torno/config.toml", Ask},
+		{"allow echo + redirect outside asks", ModeAcceptEdits, allowEcho, "echo x > /etc/passwd", Ask},
+		{"allow echo + redirect dynamic asks", ModeAcceptEdits, allowEcho, "echo x > $OUT", Ask},
+		{"allow echo + redirect inside acceptEdits allowed", ModeAcceptEdits, allowEcho, "echo x > out.txt", Allow},
+		{"allow echo + redirect to /dev/null allowed", ModeDefault, allowEcho, "echo x > /dev/null", Allow},
+		{"allow echo + deny Write wins", ModeDefault, []Rules{{Allow: []string{"Bash(echo *)"}, Deny: []string{"Write(.env)"}}}, "echo x > .env", Deny},
+		{"allow echo + subshell redirect to protected asks", ModeAcceptEdits, allowEcho, "(echo x) > .torno/config.toml", Ask},
 		// limits and failures
 		{"sh -c not looked into", ModeDefault, nil, `sh -c "git push"`, Ask},
 		{"parse error", ModeDefault, nil, "echo (", Ask},
