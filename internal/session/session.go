@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/edunavata/torno/internal/compact"
 	"github.com/edunavata/torno/internal/id"
 	"github.com/edunavata/torno/internal/llm"
 )
@@ -27,8 +28,9 @@ const Version = 1
 
 // Line types.
 const (
-	TypeMeta    = "meta"
-	TypeMessage = "message" // Data is an llm.Message
+	TypeMeta       = "meta"
+	TypeMessage    = "message"    // Data is an llm.Message
+	TypeCompaction = "compaction" // Data is a Compaction
 )
 
 // Line is one JSONL record. ParentID links it to the line it follows.
@@ -47,6 +49,13 @@ type Meta struct {
 	Model  string `json:"model"`
 	CWD    string `json:"cwd"`
 	Branch string `json:"branch,omitempty"`
+}
+
+// Compaction is the data of a compaction line: the summary that replaces the
+// history before it, and the ID of the first message line kept whole.
+type Compaction struct {
+	Summary   string `json:"summary"`
+	KeepsFrom string `json:"keeps_from"`
 }
 
 // Dir returns the per-project session directory under root for cwd.
@@ -131,6 +140,13 @@ func (w *Writer) Append(typ string, v any) (Line, error) {
 	return l, nil
 }
 
+// AppendCompaction writes a compaction line and returns its line ID. It has the
+// same durability and chaining as Append.
+func (w *Writer) AppendCompaction(c Compaction) (string, error) {
+	l, err := w.Append(TypeCompaction, c)
+	return l.ID, err
+}
+
 // Close closes the file and releases the lock.
 func (w *Writer) Close() error { return w.f.Close() }
 
@@ -190,8 +206,51 @@ func (r Recorder) Append(typ string, v any) (string, error) {
 	return l.ID, err
 }
 
-// Messages returns the conversation stored in lines.
+// Messages returns the conversation stored in lines. When the file has a
+// compaction line, the last one wins: the result is the summary as a user
+// message followed by the messages whose line comes at or after KeepsFrom, and
+// everything before that line is dropped. Without a compaction line the whole
+// history is returned.
 func Messages(lines []Line) ([]llm.Message, error) {
+	i := lastCompaction(lines)
+	if i < 0 {
+		return decodeMessages(lines)
+	}
+	var c Compaction
+	if err := json.Unmarshal(lines[i].Data, &c); err != nil {
+		return nil, fmt.Errorf("decode compaction line %s: %w", lines[i].ID, err)
+	}
+	j := -1
+	if c.KeepsFrom != "" {
+		for k := range lines {
+			if lines[k].ID == c.KeepsFrom {
+				j = k
+				break
+			}
+		}
+	}
+	if j < 0 {
+		return nil, fmt.Errorf("compaction line %s: keeps_from %q not found", lines[i].ID, c.KeepsFrom)
+	}
+	recent, err := decodeMessages(lines[j:])
+	if err != nil {
+		return nil, err
+	}
+	return compact.Replace(c.Summary, recent), nil
+}
+
+// lastCompaction returns the index of the newest compaction line, or -1.
+func lastCompaction(lines []Line) int {
+	for i := len(lines) - 1; i >= 0; i-- {
+		if lines[i].Type == TypeCompaction {
+			return i
+		}
+	}
+	return -1
+}
+
+// decodeMessages returns the messages of the message lines in lines, in order.
+func decodeMessages(lines []Line) ([]llm.Message, error) {
 	var msgs []llm.Message
 	for _, l := range lines {
 		if l.Type != TypeMessage {
