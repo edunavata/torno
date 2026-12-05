@@ -18,8 +18,10 @@ const (
 )
 
 type (
-	// TurnStart opens a Run.
-	TurnStart struct{}
+	// TurnStart opens a Run and is always its first event. Checkpoint is the
+	// ID of the user message's record; empty without a Recorder or if the
+	// Run failed before the message was recorded.
+	TurnStart struct{ Checkpoint string }
 	// TextDelta is a piece of assistant text.
 	TextDelta struct{ Text string }
 	// ReasoningDelta is a piece of model reasoning.
@@ -40,7 +42,7 @@ type (
 	}
 	// Retry means the current model call failed and will be repeated after Wait.
 	// If Discarded (mid-stream failure), drop every delta received since the
-	// last TurnStart or Retry. Otherwise the attempt produced no output.
+	// last TurnStart, ToolResult, Retry or ModelFallback. Otherwise the attempt produced no output.
 	Retry struct {
 		Attempt   int
 		Wait      time.Duration
@@ -49,7 +51,7 @@ type (
 	}
 	// ModelFallback means the current model failed for Reason and the Agent
 	// switched to To for the rest of the session. If Discarded, drop every
-	// delta received since the last TurnStart, Retry or ModelFallback.
+	// delta received since the last TurnStart, ToolResult, Retry or ModelFallback.
 	ModelFallback struct {
 		From, To  string
 		Reason    error

@@ -21,6 +21,8 @@ type Message struct {
 	Reasoning  string     `json:"reasoning,omitempty"`
 	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`   // assistant messages
 	ToolCallID string     `json:"tool_call_id,omitempty"` // tool messages
+	// IsError marks a tool message that reports a failure. It is not sent to the provider.
+	IsError bool `json:"is_error,omitempty"`
 	// ProviderData is opaque provider-specific state (e.g. OpenRouter reasoning_details),
 	// resent unchanged on later requests.
 	ProviderData json.RawMessage `json:"provider_data,omitempty"`

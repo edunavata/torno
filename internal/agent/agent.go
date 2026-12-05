@@ -134,7 +134,6 @@ func (a *Agent) Run(ctx context.Context, input string) (<-chan Event, error) {
 }
 
 func (a *Agent) loop(ctx context.Context, input string, emit func(Event)) {
-	emit(TurnStart{})
 	var total llm.Usage
 	end := func(reason string) {
 		// A turn cut short must not leave the user message unanswered: the next
@@ -151,10 +150,12 @@ func (a *Agent) loop(ctx context.Context, input string, emit func(Event)) {
 		}
 	}
 	if err != nil {
+		emit(TurnStart{})
 		emit(Error{err})
 		end(ReasonError)
 		return
 	}
+	emit(TurnStart{Checkpoint: cp})
 	if cp != "" {
 		ctx = checkpoint.WithID(ctx, cp)
 	}
@@ -203,7 +204,8 @@ func (a *Agent) runTools(ctx context.Context, calls []llm.ToolCall, malformed *i
 		}
 		emit(ToolCallStart{c})
 		res, bad := a.exec.run(ctx, c, emit)
-		if ctx.Err() != nil {
+		// An error result already says why it failed, usually the cancellation itself.
+		if ctx.Err() != nil && !res.IsError {
 			res.Content += "\n(run cancelled afterwards)"
 		}
 		if err := a.addResult(c, res, emit); err != nil {
@@ -237,7 +239,7 @@ func (a *Agent) fill(calls []llm.ToolCall, msg string, emit func(Event)) {
 }
 
 func (a *Agent) addResult(c llm.ToolCall, res tool.Result, emit func(Event)) error {
-	_, err := a.add(llm.Message{Role: llm.RoleTool, ToolCallID: c.ID, Content: res.Content})
+	_, err := a.add(llm.Message{Role: llm.RoleTool, ToolCallID: c.ID, Content: res.Content, IsError: res.IsError})
 	if emit != nil {
 		emit(ToolResult{Call: c, Result: res})
 	}

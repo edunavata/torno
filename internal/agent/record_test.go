@@ -123,6 +123,55 @@ func TestRecordFailure(t *testing.T) {
 	}
 }
 
+func TestTurnStartCheckpoint(t *testing.T) {
+	tests := []struct {
+		name string
+		cfg  Config
+		want string
+	}{
+		{"recorder", Config{Recorder: &fakeRecorder{}}, "L1"},
+		{"no recorder", Config{}, ""},
+		{"recording fails", Config{Recorder: &fakeRecorder{failAt: 1}}, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := &fakeProvider{scripts: [][]step{{text("x")}}}
+			evs := drain(t, newAgent(t, p, tt.cfg), context.Background(), "go")
+			ts, ok := evs[0].(TurnStart)
+			if !ok || ts.Checkpoint != tt.want {
+				t.Errorf("first event = %#v, want TurnStart{%q}", evs[0], tt.want)
+			}
+			if count[TurnStart](evs) != 1 {
+				t.Errorf("TurnStart events = %d", count[TurnStart](evs))
+			}
+		})
+	}
+}
+
+func TestToolResultIsError(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	failing := &fakeTool{name: "bad", run: func(ctx context.Context, _ json.RawMessage) (tool.Result, error) {
+		cancel()
+		return tool.Result{Content: "context canceled", IsError: true}, nil
+	}}
+	next := okTool("next")
+	p := &fakeProvider{scripts: [][]step{{call("c1", "bad", `{}`), call("c2", "next", `{}`)}}}
+	a := newAgent(t, p, Config{}, failing, next)
+	drain(t, a, ctx, "go")
+	if h := a.history; len(h) != 4 || !h[2].IsError || h[2].Content != "context canceled" || !h[3].IsError {
+		t.Errorf("history = %+v", h)
+	}
+
+	// A successful result is not marked.
+	p = &fakeProvider{scripts: [][]step{{call("c1", "echo", `{}`)}, {text("x")}}}
+	a = newAgent(t, p, Config{}, okTool("echo"))
+	drain(t, a, context.Background(), "go")
+	if a.history[2].IsError {
+		t.Errorf("ok result marked as error: %+v", a.history[2])
+	}
+}
+
 func TestHistorySeed(t *testing.T) {
 	seed := []llm.Message{{Role: llm.RoleUser, Content: "old"}, {Role: llm.RoleAssistant, Content: "reply"}}
 	p := &fakeProvider{scripts: [][]step{{text("new")}}}

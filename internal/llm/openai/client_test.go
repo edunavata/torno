@@ -172,6 +172,18 @@ func TestBuildRequestResendsReasoning(t *testing.T) {
 	}
 }
 
+func TestBuildRequestOmitsIsError(t *testing.T) {
+	b, err := buildRequest(llm.Request{Messages: []llm.Message{
+		{Role: llm.RoleTool, Content: "boom", ToolCallID: "c1", IsError: true},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "is_error") {
+		t.Errorf("is_error sent to the provider: %s", b)
+	}
+}
+
 func TestBuildRequestSessionID(t *testing.T) {
 	tests := []struct {
 		name, id string
