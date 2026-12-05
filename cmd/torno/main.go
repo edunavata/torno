@@ -110,7 +110,11 @@ func build(ctx context.Context, alias string, maxTurns int, sessionID string) (*
 	}
 
 	reg := tool.NewRegistry()
-	for _, t := range []tool.Tool{builtin.NewRead(cwd), builtin.NewGlob(cwd), builtin.NewGrep(cwd)} {
+	files := builtin.NewFileState() // per agent, so reads never leak across sessions
+	for _, t := range []tool.Tool{
+		builtin.NewRead(cwd, files), builtin.NewGlob(cwd), builtin.NewGrep(cwd),
+		builtin.NewEdit(cwd, files, nil), builtin.NewWrite(cwd, files, nil), // nil Snapshotter until sessions exist
+	} {
 		if err := reg.Register(t); err != nil {
 			return nil, "", err
 		}

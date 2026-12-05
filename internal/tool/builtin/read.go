@@ -3,6 +3,7 @@ package builtin
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -21,10 +22,14 @@ const (
 )
 
 // Read returns numbered lines of a text file.
-type Read struct{ root string }
+type Read struct {
+	root  string
+	state *FileState
+}
 
-// NewRead returns a read tool resolving relative paths against root.
-func NewRead(root string) *Read { return &Read{root: root} }
+// NewRead returns a read tool resolving relative paths against root. Every file
+// it reads is recorded in state (may be nil) so edit and write can detect changes.
+func NewRead(root string, state *FileState) *Read { return &Read{root: root, state: state} }
 
 type readInput struct {
 	Path   string `json:"path"`
@@ -75,7 +80,8 @@ func (r *Read) Run(ctx context.Context, input json.RawMessage) (tool.Result, err
 	}
 	var b strings.Builder
 	total, shown := 0, 0
-	br := bufio.NewReader(f)
+	h := sha256.New()
+	br := bufio.NewReader(io.TeeReader(f, h)) // the loop below reads to EOF
 	for {
 		line, rerr := br.ReadString('\n')
 		if line != "" || rerr == nil {
@@ -101,6 +107,7 @@ func (r *Read) Run(ctx context.Context, input json.RawMessage) (tool.Result, err
 			break
 		}
 	}
+	r.state.record(realFile(file), h.Sum(nil))
 	if total == 0 {
 		return tool.Result{Content: "(empty file)"}, nil
 	}

@@ -54,7 +54,7 @@ func TestRead(t *testing.T) {
 	}
 	os.WriteFile(filepath.Join(root, "big.txt"), []byte(big.String()), 0o644)
 	os.WriteFile(filepath.Join(root, "empty.txt"), nil, 0o644)
-	r := NewRead(root)
+	r := NewRead(root, nil)
 	tests := []struct {
 		name, in, contains string
 		isErr              bool
@@ -87,8 +87,8 @@ func TestPermissionKey(t *testing.T) {
 		in   string
 		want string
 	}{
-		{"read rel", NewRead(root), `{"path":"a/../b.go"}`, "/work/b.go"},
-		{"read abs", NewRead(root), `{"path":"/etc/passwd"}`, "/etc/passwd"},
+		{"read rel", NewRead(root, nil), `{"path":"a/../b.go"}`, "/work/b.go"},
+		{"read abs", NewRead(root, nil), `{"path":"/etc/passwd"}`, "/etc/passwd"},
 		{"glob default", NewGlob(root), `{"pattern":"*"}`, "/work"},
 		{"glob path", NewGlob(root), `{"pattern":"*","path":"sub/"}`, "/work/sub"},
 		{"grep outside", NewGrep(root), `{"pattern":"x","path":"../x"}`, "/x"},
@@ -218,7 +218,7 @@ func TestCanceled(t *testing.T) {
 	root := fixture(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	for _, tl := range []tool.Tool{NewRead(root), NewGlob(root), &Grep{root: root}} {
+	for _, tl := range []tool.Tool{NewRead(root, nil), NewGlob(root), &Grep{root: root}} {
 		if _, err := tl.Run(ctx, json.RawMessage(`{"path":"a.go","pattern":"a"}`)); err == nil {
 			t.Errorf("%s: want ctx error", tl.Spec().Name)
 		}
@@ -256,7 +256,7 @@ func TestReadLarge(t *testing.T) {
 	f.Close()
 	line := strings.Repeat("x", 99) + "\n"
 	os.WriteFile(big, []byte(strings.Repeat(line, (maxUnboundedRead/100)+10)), 0o644)
-	r := NewRead(root)
+	r := NewRead(root, nil)
 	if res := run(t, r, `{"path":"big.txt"}`); !res.IsError || !strings.Contains(res.Content, "offset/limit") {
 		t.Errorf("no offset: got %+v", res)
 	}
