@@ -11,7 +11,15 @@ Tasks in TASKS.md. Do only the task you are asked to do.
 2. Do not invent design: if something is not in docs/design.md or the task, stop and ask.
 3. No "just in case" abstractions. Only the interfaces from the design.
 4. No future milestones, not even sketched out.
-5. Never push. Commit only if asked.
+5. Git: follow the Git workflow section.
+
+## Git workflow
+- Starting task Tn: `git pull --ff-only` on main, then a worktree `../torno-tn` on branch `tn-<slug>`.
+- Work only in that worktree. When done: `make check`, summary, proposed commit, then WAIT for OK.
+- With OK: commit, push, `gh run watch`. If CI is green: rebase on main if needed,
+  `git merge --ff-only` into main, push main, remove worktree and branch.
+- Never force-push, never rewrite main, never merge with red CI.
+- The pre-push hook (`make check`) stays on.
 
 ## Commands
 - Everything, same as CI: `make check` (gofmt, vet, build, test -race)

@@ -8,6 +8,7 @@
   "tool_output": { "max_lines": 500, "max_bytes": 20000 },
   "watcher": { "ignore": ["bin/**"] },
   "permissions": [
-    { "action": "shell", "resource": "git push *", "effect": "deny" }
+    { "action": "shell", "resource": "git push *--force*", "effect": "ask" },
+    { "action": "shell", "resource": "git push *-f*", "effect": "ask" }
   ]
 }
