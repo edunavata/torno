@@ -89,7 +89,8 @@ func Run(ctx context.Context, w, summary io.Writer, format string, run RunFunc, 
 				text.Reset()
 			}
 			model = e.To
-			slog.Warn("model fallback", "from", e.From, "to", e.To, "reason", e.Reason)
+			slog.Warn("model fallback", "from", e.From, "to", e.To,
+				"from_price_per_1m", e.FromPrice, "to_price_per_1m", e.ToPrice, "reason", e.Reason)
 		case agent.Error:
 			runErr = e.Err
 		case agent.TurnEnd:

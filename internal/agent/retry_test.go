@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -120,6 +121,40 @@ func TestPaidFallbackRun(t *testing.T) {
 		if !allow && (got != "a,a" || endOf(t, evs).Reason == "stop") {
 			t.Errorf("deny: calls %s, end %+v", got, endOf(t, evs))
 		}
+	}
+}
+
+func TestFallbackEventCarriesPrices(t *testing.T) {
+	tests := []struct {
+		name             string
+		from, to         float64 // catalog completion prices, USD per token
+		wantFrom, wantTo float64 // USD per 1M output tokens
+	}{
+		{"free to paid", 0, 0.2e-6, 0, 0.2},
+		{"paid to cheaper", 2e-6, 0.2e-6, 2, 0.2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			primary := ModelRef{ID: "a", Info: catalog.Model{CompletionPrice: tt.from}}
+			next := ModelRef{ID: "b", Info: catalog.Model{CompletionPrice: tt.to}}
+			p := &fakeProvider{
+				scripts: [][]step{{text("two"), fin("stop")}},
+				openErr: failModel("a", perr(llm.KindPoolSaturated, 0)),
+			}
+			a := newAgent(t, p, Config{Model: primary, Fallbacks: []ModelRef{next}, MaxRetries: 5, AllowPaidFallback: true})
+			evs := drain(t, a, context.Background(), "go")
+
+			var fb ModelFallback
+			for _, e := range evs {
+				if f, ok := e.(ModelFallback); ok {
+					fb = f
+				}
+			}
+			if fb.From != "a" || fb.To != "b" ||
+				math.Abs(fb.FromPrice-tt.wantFrom) > 1e-9 || math.Abs(fb.ToPrice-tt.wantTo) > 1e-9 {
+				t.Fatalf("ModelFallback = %+v, want from %v and to %v per 1M", fb, tt.wantFrom, tt.wantTo)
+			}
+		})
 	}
 }
 

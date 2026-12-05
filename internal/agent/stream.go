@@ -52,7 +52,12 @@ func (a *Agent) call(ctx context.Context, emit func(Event)) (resp response, err 
 		case actFallback:
 			a.cur++
 			attempt = 0
-			emit(ModelFallback{From: cur.ID, To: a.model().ID, Reason: err, Discarded: discarded})
+			to := a.model()
+			emit(ModelFallback{
+				From: cur.ID, To: to.ID,
+				FromPrice: cur.Info.CompletionPrice * 1e6, ToPrice: to.Info.CompletionPrice * 1e6,
+				Reason: err, Discarded: discarded,
+			})
 		default:
 			return resp, d.err
 		}

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"sort"
 	"strings"
 	"testing"
@@ -163,6 +164,29 @@ func TestRunModelFallbackAndErrorField(t *testing.T) {
 				t.Errorf("error key must be absent on success: %s", buf.String())
 			}
 		})
+	}
+}
+
+// The fallback log line carries the catalog prices, in USD per 1M output tokens.
+func TestRunModelFallbackLogsPrices(t *testing.T) {
+	var logbuf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logbuf, nil)))
+	defer slog.SetDefault(prev)
+
+	var out bytes.Buffer
+	code := Run(context.Background(), &out, nil, FormatText,
+		events(agent.ModelFallback{From: "a", To: "b", FromPrice: 0, ToPrice: 0.2, Reason: errors.New("429")},
+			agent.TextDelta{Text: "ok"}, agent.TurnEnd{Reason: "stop"}),
+		"p", "a", "sid")
+	if code != ExitOK {
+		t.Fatalf("exit = %d", code)
+	}
+	got := logbuf.String()
+	for _, want := range []string{"model fallback", "from_price_per_1m=0", "to_price_per_1m=0.2"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("log = %q, want %q", got, want)
+		}
 	}
 }
 

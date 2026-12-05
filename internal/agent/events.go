@@ -52,8 +52,12 @@ type (
 	// ModelFallback means the current model failed for Reason and the Agent
 	// switched to To for the rest of the session. If Discarded, drop every
 	// delta received since the last TurnStart, ToolResult, Retry or ModelFallback.
+	// FromPrice and ToPrice are the catalog completion prices of From and To, in
+	// USD per 1M output tokens.
 	ModelFallback struct {
 		From, To  string
+		FromPrice float64
+		ToPrice   float64
 		Reason    error
 		Discarded bool
 	}
