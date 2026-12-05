@@ -1,0 +1,106 @@
+package permission
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func mustWrite(t *testing.T, path string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func mustLink(t *testing.T, target, link string) {
+	t.Helper()
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCheckSymlinks(t *testing.T) {
+	cwd, outside := t.TempDir(), t.TempDir()
+	mustWrite(t, filepath.Join(cwd, ".git", "HEAD"))
+	mustWrite(t, filepath.Join(cwd, "ok.txt"))
+	mustWrite(t, filepath.Join(outside, "secret"))
+	mustLink(t, filepath.Join(cwd, ".git"), filepath.Join(cwd, "link-git"))
+	mustLink(t, outside, filepath.Join(cwd, "out"))
+	mustLink(t, "ok.txt", filepath.Join(cwd, "link-ok"))
+	mustLink(t, filepath.Join(cwd, ".git", "newfile"), filepath.Join(cwd, "dangling"))
+	mustLink(t, "loop", filepath.Join(cwd, "loop"))
+
+	tests := []struct {
+		name string
+		tool string
+		path string
+		want Kind
+	}{
+		{"plain edit inside", "edit", "ok.txt", Allow},
+		{"new file, missing parent dir", "edit", "sub/new.go", Allow},
+		{"link to a file inside", "edit", "link-ok", Allow},
+		{"write through link to .git", "write", "link-git/HEAD", Ask},
+		{"new file through link to .git", "write", "link-git/new", Ask},
+		{"dangling link into .git", "write", "dangling", Ask},
+		{"read through link to outside", "read", "out/secret", Ask},
+		{"new file through link to outside", "write", "out/new.txt", Ask},
+		{"edit file through link to outside", "edit", "out/secret", Ask},
+		{"read through link to .git is fine", "read", "link-git/HEAD", Allow},
+		{"link loop does not hang", "edit", "loop", Allow},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := New(ModeAcceptEdits, registry(t), cwd)
+			if err != nil {
+				t.Fatal(err)
+			}
+			in, _ := jsonPath(tc.path)
+			got := c.Check(call(tc.tool, in))
+			if got.Kind != tc.want {
+				t.Errorf("Check = %v (%s), want %v", got.Kind, got.Reason, tc.want)
+			}
+		})
+	}
+}
+
+func TestRelativeRulesNormalized(t *testing.T) {
+	t.Setenv("HOME", "/home/u")
+	rules := []Rules{{Allow: []string{"Edit(src/**)", "Read(~/notes/*)", "Write(/abs/**)", "Bash(src/run *)"}}}
+	tests := []struct {
+		name string
+		tool string
+		in   string
+		want Kind
+	}{
+		{"relative rule, relative key", "edit", "src/a/b.go", Allow},
+		{"relative rule, absolute key", "edit", "/work/src/a/b.go", Allow},
+		{"relative rule, other dir", "edit", "lib/b.go", Ask},
+		{"relative rule does not match outside root", "edit", "/other/src/b.go", Ask},
+		{"tilde rule", "read", "/home/u/notes/a.md", Allow},
+		{"tilde rule other dir", "read", "/home/u/other", Ask},
+		{"absolute rule kept", "write", "/abs/x", Allow},
+		{"absolute rule, other path", "write", "/abs2/x", Ask},
+		{"bash pattern untouched", "bash", "", Allow},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := New(ModeDefault, registry(t), root, rules...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			in := ""
+			if tc.tool == "bash" {
+				in = bashCall("src/run x")
+			} else {
+				in, _ = jsonPath(tc.in)
+			}
+			if got := c.Check(call(tc.tool, in)); got.Kind != tc.want {
+				t.Errorf("Check = %v (%s), want %v", got.Kind, got.Reason, tc.want)
+			}
+		})
+	}
+}

@@ -10,6 +10,11 @@ func bashCall(cmd string) string {
 	return string(b)
 }
 
+func jsonPath(path string) (string, error) {
+	b, err := json.Marshal(map[string]string{"path": path})
+	return string(b), err
+}
+
 func TestCheckBash(t *testing.T) {
 	denyPush := []Rules{{Deny: []string{"Bash(git push *)"}}}
 	allowTest := []Rules{{Allow: []string{"Bash(go test *)"}}}
@@ -88,7 +93,7 @@ func TestCheckBash(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			c, err := New(tc.mode, registry(t), tc.layers...)
+			c, err := New(tc.mode, registry(t), root, tc.layers...)
 			if err != nil {
 				t.Fatal(err)
 			}

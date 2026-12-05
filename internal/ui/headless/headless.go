@@ -75,6 +75,10 @@ func Run(ctx context.Context, w, summary io.Writer, format string, run RunFunc, 
 			text.Reset() // text before a tool call is preamble, not the answer
 		case agent.UsageUpdate:
 			turns++
+		case agent.PermissionRequest:
+			// Nobody can approve in -p mode: refuse, and tell the model why.
+			slog.Info("permission denied in -p mode", "tool", e.Call.Name)
+			e.Reply <- agent.Decision{Deny: true, Reason: "requires approval, which is not available in -p mode; it needs an allow rule"}
 		case agent.Retry:
 			if e.Discarded {
 				text.Reset()

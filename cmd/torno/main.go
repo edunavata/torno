@@ -16,6 +16,7 @@ import (
 	"github.com/edunavata/torno/internal/config"
 	"github.com/edunavata/torno/internal/llm/catalog"
 	"github.com/edunavata/torno/internal/llm/openai"
+	"github.com/edunavata/torno/internal/permission"
 	"github.com/edunavata/torno/internal/tool"
 	"github.com/edunavata/torno/internal/tool/builtin"
 	"github.com/edunavata/torno/internal/ui/headless"
@@ -114,7 +115,18 @@ func build(ctx context.Context, alias string, maxTurns int, sessionID string) (*
 			return nil, "", err
 		}
 	}
+	mode, err := permission.ParseMode(cfg.Permissions.Mode)
+	if err != nil {
+		return nil, "", fmt.Errorf("config: %w", err)
+	}
+	checker, err := permission.New(mode, reg, cwd, permission.Rules{
+		Allow: cfg.Permissions.Allow, Ask: cfg.Permissions.Ask, Deny: cfg.Permissions.Deny,
+	})
+	if err != nil {
+		return nil, "", fmt.Errorf("config: %w", err)
+	}
 	return agent.New(agent.Config{
+		Before:   permission.Before(checker),
 		Provider: client, Tools: reg, Model: chain[0], Fallbacks: chain[1:], SessionID: sessionID,
 		System: agent.SystemPrompt(cwd, reg), MaxRetries: retries, MaxTurns: maxTurns,
 	}), chain[0].ID, nil

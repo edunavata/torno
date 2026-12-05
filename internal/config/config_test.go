@@ -159,3 +159,33 @@ func TestChain(t *testing.T) {
 		})
 	}
 }
+
+func TestPermissionsLayers(t *testing.T) {
+	dir := t.TempDir()
+	user := write(t, dir, "user.toml", "[permissions]\nmode = \"acceptEdits\"\nallow = [\"Bash(git push *)\"]\n")
+	proj := write(t, dir, "proj.toml", "[permissions]\nmode = \"plan\"\nallow = [\"Bash(go test *)\"]\ndeny = [\"Bash(git push *)\"]\nask = [\"Edit\"]\n")
+	tests := []struct {
+		name     string
+		paths    []string
+		wantMode string
+		allow    int
+		ask      int
+		deny     int
+	}{
+		{"defaults", nil, "default", 0, 0, 0},
+		{"user", []string{user}, "acceptEdits", 1, 0, 0},
+		{"lists concatenate, last mode wins", []string{user, proj}, "plan", 2, 1, 1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := load(tc.paths...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := c.Permissions
+			if p.Mode != tc.wantMode || len(p.Allow) != tc.allow || len(p.Ask) != tc.ask || len(p.Deny) != tc.deny {
+				t.Errorf("permissions = %+v", p)
+			}
+		})
+	}
+}

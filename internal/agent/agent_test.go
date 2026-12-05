@@ -516,3 +516,65 @@ func TestSessionIDSentToProvider(t *testing.T) {
 		t.Fatalf("reqs = %+v", p.reqs)
 	}
 }
+
+func TestPermissionRequest(t *testing.T) {
+	ask := func(context.Context, llm.ToolCall) (Decision, error) {
+		return Decision{Ask: true, Reason: "needs ok"}, nil
+	}
+	tests := []struct {
+		name      string
+		reply     *Decision // nil: never answer, cancel instead
+		wantRan   int
+		wantInRes string
+	}{
+		{"allowed", &Decision{}, 1, "ok"},
+		{"denied", &Decision{Deny: true, Reason: "no thanks"}, 0, "denied: no thanks"},
+		{"reply still asking is denied", &Decision{Ask: true}, 0, "invalid permission reply"},
+		{"cancelled while waiting", nil, 0, "cancelled by user"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			echo := okTool("echo")
+			p := &fakeProvider{scripts: [][]step{{call("c1", "echo", `{}`)}, {text("end")}}}
+			a := newAgent(t, p, Config{Before: ask}, echo)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			ch, err := a.Run(ctx, "go")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var evs []Event
+			for e := range ch {
+				evs = append(evs, e)
+				if req, ok := e.(PermissionRequest); ok {
+					if req.Call.Name != "echo" {
+						t.Errorf("request for %q", req.Call.Name)
+					}
+					if tt.reply != nil {
+						req.Reply <- *tt.reply
+					} else {
+						cancel()
+					}
+				}
+			}
+			if count[PermissionRequest](evs) != 1 {
+				t.Fatalf("want one PermissionRequest, got %d", count[PermissionRequest](evs))
+			}
+			if echo.ran != tt.wantRan {
+				t.Errorf("ran = %d, want %d", echo.ran, tt.wantRan)
+			}
+			var res tool.Result
+			for _, e := range evs {
+				if r, ok := e.(ToolResult); ok {
+					res = r.Result
+				}
+			}
+			if !strings.Contains(res.Content, tt.wantInRes) {
+				t.Errorf("result = %q, want it to contain %q", res.Content, tt.wantInRes)
+			}
+			if tt.wantRan == 0 && !res.IsError {
+				t.Error("refusal must be an error result for the model")
+			}
+		})
+	}
+}

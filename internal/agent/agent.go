@@ -157,7 +157,7 @@ func (a *Agent) runTools(ctx context.Context, calls []llm.ToolCall, malformed *i
 			return ReasonCancelled
 		}
 		emit(ToolCallStart{c})
-		res := a.exec.run(ctx, c)
+		res := a.exec.run(ctx, c, emit)
 		if ctx.Err() != nil {
 			res = errResult("cancelled by user")
 		}

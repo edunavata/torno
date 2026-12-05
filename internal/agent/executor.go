@@ -8,9 +8,12 @@ import (
 	"github.com/edunavata/torno/internal/tool"
 )
 
-// Decision is the answer of a Before hook. The zero value allows the call.
+// Decision is the answer of a Before hook or of a PermissionRequest reply.
+// The zero value allows the call. Ask (hook only) defers to the consumer through
+// a PermissionRequest event; it is ignored if Deny is set.
 type Decision struct {
 	Deny   bool
+	Ask    bool
 	Reason string // shown to the model when denied
 }
 
@@ -27,7 +30,7 @@ func errResult(format string, args ...any) tool.Result {
 }
 
 // run never fails: every problem becomes an error Result for the model.
-func (e *executor) run(ctx context.Context, call llm.ToolCall) tool.Result {
+func (e *executor) run(ctx context.Context, call llm.ToolCall, emit func(Event)) tool.Result {
 	if call.Malformed {
 		return errResult("tool %q not run: arguments are not valid JSON (got %s). Send a valid JSON object.", call.Name, call.Input)
 	}
@@ -39,6 +42,9 @@ func (e *executor) run(ctx context.Context, call llm.ToolCall) tool.Result {
 		d, err := e.before(ctx, call)
 		if err != nil {
 			return errResult("tool %q not run: %v", call.Name, err)
+		}
+		if d.Ask && !d.Deny {
+			d = e.ask(ctx, call, emit)
 		}
 		if d.Deny {
 			return errResult("tool %q denied: %s", call.Name, d.Reason)
@@ -52,4 +58,20 @@ func (e *executor) run(ctx context.Context, call llm.ToolCall) tool.Result {
 		e.after(ctx, call, res)
 	}
 	return res
+}
+
+// ask emits a PermissionRequest and waits for the consumer's reply. If ctx ends
+// first the call is denied; the loop then reports it as cancelled by user.
+func (e *executor) ask(ctx context.Context, call llm.ToolCall, emit func(Event)) Decision {
+	reply := make(chan Decision, 1)
+	emit(PermissionRequest{Call: call, Reply: reply})
+	select {
+	case d := <-reply:
+		if d.Ask { // a reply must be a final answer
+			return Decision{Deny: true, Reason: "invalid permission reply"}
+		}
+		return d
+	case <-ctx.Done():
+		return Decision{Deny: true, Reason: "cancelled by user"}
+	}
 }

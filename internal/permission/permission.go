@@ -4,6 +4,9 @@ package permission
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/edunavata/torno/internal/llm"
@@ -79,6 +82,22 @@ func parseAll(list []string) ([]rule, error) {
 	return out, nil
 }
 
+// normalize makes the pattern of a path tool rule absolute: relative patterns
+// are taken against root and "~/" against the home directory.
+func (r *rule) normalize(root string) {
+	if r.pattern == "" || !slices.ContainsFunc(pathTools, func(n string) bool { return strings.EqualFold(n, r.tool) }) {
+		return
+	}
+	switch home, err := os.UserHomeDir(); {
+	case r.pattern == "~" || strings.HasPrefix(r.pattern, "~/"):
+		if err == nil {
+			r.pattern = filepath.Join(home, r.pattern[1:])
+		}
+	case !filepath.IsAbs(r.pattern):
+		r.pattern = filepath.Join(root, r.pattern)
+	}
+}
+
 // match reports whether the rule applies to a call of tool name with key.
 func (r rule) match(name, key string) bool {
 	return strings.EqualFold(r.tool, name) && (r.pattern == "" || wildcard(r.pattern, key))
@@ -117,16 +136,19 @@ func wildcard(p, s string) bool {
 type Checker struct {
 	mode            Mode
 	tools           *tool.Registry
+	root            string // working directory, as given
+	realRoot        string // root with symlinks resolved
 	allow, ask, den []rule
 }
 
-// New builds a Checker. Rules of all layers are pooled, so a deny in any layer
-// beats an allow in another. A malformed rule is an error.
-func New(mode Mode, tools *tool.Registry, layers ...Rules) (*Checker, error) {
+// New builds a Checker for the working directory root. Rules of all layers are
+// pooled, so a deny in any layer beats an allow in another. A malformed rule is
+// an error.
+func New(mode Mode, tools *tool.Registry, root string, layers ...Rules) (*Checker, error) {
 	if _, err := ParseMode(string(mode)); err != nil {
 		return nil, err
 	}
-	c := &Checker{mode: mode, tools: tools}
+	c := &Checker{mode: mode, tools: tools, root: root, realRoot: realPath(root, 0)}
 	for _, l := range layers {
 		for _, dst := range []struct {
 			to   *[]rule
@@ -135,6 +157,9 @@ func New(mode Mode, tools *tool.Registry, layers ...Rules) (*Checker, error) {
 			rs, err := parseAll(dst.from)
 			if err != nil {
 				return nil, err
+			}
+			for i := range rs {
+				rs[i].normalize(root)
 			}
 			*dst.to = append(*dst.to, rs...)
 		}
@@ -151,6 +176,9 @@ func (c *Checker) Check(call llm.ToolCall) Decision {
 		return c.decide(call.Name, "", false)
 	}
 	key := t.PermissionKey(call.Input)
+	if key != "" && !filepath.IsAbs(key) && slices.Contains(pathTools, call.Name) {
+		key = filepath.Join(c.root, key)
+	}
 	if call.Name != bashTool {
 		return c.decide(call.Name, key, t.ReadOnly())
 	}
@@ -163,16 +191,21 @@ func (c *Checker) Check(call llm.ToolCall) Decision {
 	return out
 }
 
-// decide order: deny rules, plan mode, bypass, ask rules, allow rules, then
-// the mode default.
+// decide order: deny rules, plan mode, protected paths (ask, even in bypass),
+// bypass, ask rules, allow rules, outside working directory (ask), then the
+// mode default.
 func (c *Checker) decide(name, key string, readOnly bool) Decision {
 	if r, ok := first(c.den, name, key); ok {
 		return Decision{Deny, "denied by rule " + r.src}
 	}
-	switch {
-	case c.mode == ModePlan && !readOnly:
+	if c.mode == ModePlan && !readOnly {
 		return Decision{Deny, "plan mode is read-only"}
-	case c.mode == ModeBypass:
+	}
+	inside, protected := c.where(name, key)
+	if protected {
+		return Decision{Ask, "writes to a protected path"}
+	}
+	if c.mode == ModeBypass {
 		return Decision{Allow, "bypass mode"}
 	}
 	if r, ok := first(c.ask, name, key); ok {
@@ -180,6 +213,9 @@ func (c *Checker) decide(name, key string, readOnly bool) Decision {
 	}
 	if r, ok := first(c.allow, name, key); ok {
 		return Decision{Allow, "allowed by rule " + r.src}
+	}
+	if !inside {
+		return Decision{Ask, "path is outside the working directory"}
 	}
 	switch {
 	case readOnly:
@@ -197,4 +233,68 @@ func first(rs []rule, name, key string) (rule, bool) {
 		}
 	}
 	return rule{}, false
+}
+
+var (
+	pathTools      = []string{"read", "glob", "grep", "edit", "write"} // PermissionKey is a path
+	writeTools     = []string{"edit", "write"}
+	protectedNames = []string{".git", ".torno", ".claude"}
+)
+
+// where reports whether a path tool's key (absolute) is inside the working
+// directory and whether it is a write to a protected path. Symlinks are
+// resolved first, so a link cannot smuggle a path in or out; the protected check
+// looks at both the given and the resolved path. Other tools are "inside".
+func (c *Checker) where(name, key string) (inside, protected bool) {
+	if key == "" || !slices.Contains(pathTools, name) {
+		return true, false
+	}
+	key = filepath.Clean(key)
+	_, rawProtected := relTo(c.root, key)
+	inside, resolvedProtected := relTo(c.realRoot, realPath(key, 0))
+	write := slices.Contains(writeTools, name)
+	return inside, write && (rawProtected || resolvedProtected)
+}
+
+// relTo reports whether path is inside root and whether a path segment below
+// root (or, outside root, anywhere) is a protected name.
+func relTo(root, path string) (inside, protected bool) {
+	segs := filepath.ToSlash(path)
+	rel, err := filepath.Rel(root, path)
+	if inside = err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)); inside {
+		segs = filepath.ToSlash(rel)
+	}
+	protected = slices.ContainsFunc(strings.Split(segs, "/"), func(s string) bool { return slices.Contains(protectedNames, s) })
+	return inside, protected
+}
+
+const maxLinkDepth = 40
+
+// realPath resolves symlinks in p. If p does not exist, the deepest existing
+// ancestor is resolved and the missing tail appended; a dangling symlink is
+// followed to where it would point.
+func realPath(p string, depth int) string {
+	if depth > maxLinkDepth {
+		return p
+	}
+	tail := ""
+	for cur := p; ; {
+		if r, err := filepath.EvalSymlinks(cur); err == nil {
+			return filepath.Join(r, tail)
+		}
+		if fi, err := os.Lstat(cur); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+			if target, err := os.Readlink(cur); err == nil {
+				if !filepath.IsAbs(target) {
+					target = filepath.Join(filepath.Dir(cur), target)
+				}
+				return realPath(filepath.Join(target, tail), depth+1)
+			}
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return p
+		}
+		tail = filepath.Join(filepath.Base(cur), tail)
+		cur = parent
+	}
 }

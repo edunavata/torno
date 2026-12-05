@@ -223,3 +223,17 @@ func TestRunSummaryLine(t *testing.T) {
 		})
 	}
 }
+
+func TestRunDeniesPermissionRequests(t *testing.T) {
+	reply := make(chan agent.Decision, 1)
+	run := events(agent.PermissionRequest{Call: llm.ToolCall{Name: "bash"}, Reply: reply},
+		agent.TextDelta{Text: "ok"}, agent.TurnEnd{Reason: "stop"})
+	var out, errw bytes.Buffer
+	if code := Run(context.Background(), &out, &errw, FormatText, run, "p", "m", "s"); code != ExitOK {
+		t.Fatalf("exit = %d", code)
+	}
+	d := <-reply
+	if !d.Deny || !strings.Contains(d.Reason, "-p mode") {
+		t.Errorf("reply = %+v", d)
+	}
+}

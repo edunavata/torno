@@ -26,6 +26,13 @@ type (
 	ReasoningDelta struct{ Text string }
 	// ToolCallStart is emitted before a tool runs.
 	ToolCallStart struct{ Call llm.ToolCall }
+	// PermissionRequest asks the consumer to allow or deny Call. Answer exactly
+	// once on Reply (buffered, never blocks). If the run is cancelled first the
+	// call is denied. Without an answer the Run does not progress.
+	PermissionRequest struct {
+		Call  llm.ToolCall
+		Reply chan<- Decision
+	}
 	// ToolResult is the result the model will see for Call.
 	ToolResult struct {
 		Call   llm.ToolCall
@@ -59,13 +66,14 @@ type (
 	Error struct{ Err error }
 )
 
-func (TurnStart) isEvent()      {}
-func (TextDelta) isEvent()      {}
-func (ReasoningDelta) isEvent() {}
-func (ToolCallStart) isEvent()  {}
-func (ToolResult) isEvent()     {}
-func (Retry) isEvent()          {}
-func (ModelFallback) isEvent()  {}
-func (UsageUpdate) isEvent()    {}
-func (TurnEnd) isEvent()        {}
-func (Error) isEvent()          {}
+func (TurnStart) isEvent()         {}
+func (TextDelta) isEvent()         {}
+func (ReasoningDelta) isEvent()    {}
+func (ToolCallStart) isEvent()     {}
+func (PermissionRequest) isEvent() {}
+func (ToolResult) isEvent()        {}
+func (Retry) isEvent()             {}
+func (ModelFallback) isEvent()     {}
+func (UsageUpdate) isEvent()       {}
+func (TurnEnd) isEvent()           {}
+func (Error) isEvent()             {}

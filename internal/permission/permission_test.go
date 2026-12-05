@@ -9,6 +9,8 @@ import (
 	"github.com/edunavata/torno/internal/tool"
 )
 
+const root = "/work"
+
 type fakeTool struct {
 	name     string
 	readOnly bool
@@ -76,7 +78,7 @@ func TestCheck(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			c, err := New(tc.mode, registry(t), tc.layers...)
+			c, err := New(tc.mode, registry(t), root, tc.layers...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -103,7 +105,7 @@ func TestNewErrors(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := New(tc.mode, registry(t), tc.rules); err == nil {
+			if _, err := New(tc.mode, registry(t), root, tc.rules); err == nil {
 				t.Fatal("want error")
 			}
 		})
@@ -139,5 +141,47 @@ func TestWildcard(t *testing.T) {
 		if got := wildcard(tc.p, tc.s); got != tc.want {
 			t.Errorf("wildcard(%q,%q) = %v", tc.p, tc.s, got)
 		}
+	}
+}
+
+func TestCheckPaths(t *testing.T) {
+	tests := []struct {
+		name   string
+		mode   Mode
+		layers []Rules
+		call   llm.ToolCall
+		want   Kind
+	}{
+		{"read inside", ModeDefault, nil, call("read", `{"path":"/work/a.go"}`), Allow},
+		{"read outside asks", ModeDefault, nil, call("read", `{"path":"/etc/passwd"}`), Ask},
+		{"read sibling prefix asks", ModeDefault, nil, call("read", `{"path":"/work2/a"}`), Ask},
+		{"read .git is fine", ModeDefault, nil, call("read", `{"path":"/work/.git/HEAD"}`), Allow},
+		{"glob outside asks", ModeDefault, nil, call("glob", `{"path":"/etc"}`), Ask},
+		{"read outside with allow rule", ModeDefault, []Rules{{Allow: []string{"Read(/etc/*)"}}}, call("read", `{"path":"/etc/hosts"}`), Allow},
+		{"read outside, deny rule", ModeDefault, []Rules{{Deny: []string{"Read(/etc/*)"}}}, call("read", `{"path":"/etc/hosts"}`), Deny},
+		{"read outside in bypass", ModeBypass, nil, call("read", `{"path":"/etc/hosts"}`), Allow},
+		{"edit inside in acceptEdits", ModeAcceptEdits, nil, call("edit", `{"path":"/work/a.go"}`), Allow},
+		{"edit outside in acceptEdits asks", ModeAcceptEdits, nil, call("edit", `{"path":"/tmp/a.go"}`), Ask},
+		{"edit .git asks", ModeAcceptEdits, nil, call("edit", `{"path":"/work/.git/config"}`), Ask},
+		{"write .torno asks", ModeDefault, nil, call("write", `{"path":"/work/.torno/config.toml"}`), Ask},
+		{"write nested .claude asks", ModeAcceptEdits, nil, call("write", `{"path":"/work/sub/.claude/settings.json"}`), Ask},
+		{"write .git asks despite allow rule", ModeDefault, []Rules{{Allow: []string{"Write"}}}, call("write", `{"path":"/work/.git/x"}`), Ask},
+		{"write .git asks in bypass", ModeBypass, nil, call("write", `{"path":"/work/.git/x"}`), Ask},
+		{"write .git denied by deny rule in bypass", ModeBypass, []Rules{{Deny: []string{"Write"}}}, call("write", `{"path":"/work/.git/x"}`), Deny},
+		{"write .git denied in plan", ModePlan, nil, call("write", `{"path":"/work/.git/x"}`), Deny},
+		{"write .github is not protected", ModeAcceptEdits, nil, call("write", `{"path":"/work/.github/ci.yml"}`), Allow},
+		{"dotdot escapes", ModeDefault, nil, call("read", `{"path":"/work/../etc/x"}`), Ask},
+		{"relative key is inside", ModeAcceptEdits, nil, call("edit", `{"path":"a/b.go"}`), Allow},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := New(tc.mode, registry(t), root, tc.layers...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := c.Check(tc.call); got.Kind != tc.want {
+				t.Errorf("Check = %v (%s), want %v", got.Kind, got.Reason, tc.want)
+			}
+		})
 	}
 }

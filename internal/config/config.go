@@ -23,6 +23,16 @@ type Config struct {
 	DefaultModel string              `toml:"default_model"`
 	Providers    map[string]Provider `toml:"providers"`
 	Models       map[string]Model    `toml:"models"`
+	Permissions  Permissions         `toml:"permissions"`
+}
+
+// Permissions are the raw permission settings; internal/permission interprets
+// them. Rule lists of all layers are concatenated, so a deny in any layer wins.
+type Permissions struct {
+	Mode  string   `toml:"mode"`
+	Allow []string `toml:"allow"`
+	Ask   []string `toml:"ask"`
+	Deny  []string `toml:"deny"`
 }
 
 // Provider is an OpenAI-compatible endpoint. The API key is read from the
@@ -126,11 +136,18 @@ func decode(data []byte, c *Config, name string) error {
 	return nil
 }
 
-// merge overlays l: set scalars win, providers merge per field, models replace whole.
+// merge overlays l: set scalars win, providers merge per field, models replace
+// whole, permission rule lists concatenate.
 func (c *Config) merge(l Config) {
 	if l.DefaultModel != "" {
 		c.DefaultModel = l.DefaultModel
 	}
+	if l.Permissions.Mode != "" {
+		c.Permissions.Mode = l.Permissions.Mode
+	}
+	c.Permissions.Allow = append(c.Permissions.Allow, l.Permissions.Allow...)
+	c.Permissions.Ask = append(c.Permissions.Ask, l.Permissions.Ask...)
+	c.Permissions.Deny = append(c.Permissions.Deny, l.Permissions.Deny...)
 	for n, lp := range l.Providers {
 		if c.Providers == nil {
 			c.Providers = map[string]Provider{}

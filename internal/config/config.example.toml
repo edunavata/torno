@@ -42,3 +42,11 @@ id       = "xiaomi/mimo-v2.6-flash"
 [models.sonnet]
 provider = "openrouter"
 id       = "anthropic/claude-sonnet-5.5"
+
+# Permissions. Rules look like Tool(pattern); order deny, ask, allow; lists of
+# every config layer are combined, so a deny anywhere wins.
+# Modes: default, acceptEdits, plan, bypass.
+[permissions]
+mode = "default"
+# allow = ["Bash(go test *)", "Bash(go build *)"]
+# deny  = ["Bash(git push *)"]
