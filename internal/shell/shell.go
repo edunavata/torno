@@ -34,9 +34,17 @@ type Shell interface {
 	Run(ctx context.Context, c Cmd) (Result, error)
 }
 
+// alwaysStrip are exact names removed from the inherited environment: PGPASSWORD
+// and MYSQL_PWD are secrets, CDPATH would change where the permission checker
+// thinks a `cd` goes.
+var alwaysStrip = []string{"PGPASSWORD", "MYSQL_PWD", "CDPATH"}
+
+var secretSuffixes = []string{"_KEY", "_TOKEN", "_SECRET", "_PASSWORD", "_PASS", "_APIKEY", "_CREDENTIALS"}
+
 // Local runs commands with bash on this machine. Secrets are removed from the
-// inherited environment: the variables named in Strip plus any *_KEY, *_TOKEN,
-// *_SECRET, *_PASSWORD, *_PASS, and *_URL values containing credentials. Cmd.Env
+// inherited environment: the variables named in Strip, PGPASSWORD, MYSQL_PWD,
+// CDPATH, any *_KEY, *_TOKEN, *_SECRET, *_PASSWORD, *_PASS, *_APIKEY,
+// *_CREDENTIALS, and *_URL values containing credentials. Cmd.Env
 // is added afterwards and is never filtered.
 type Local struct {
 	Strip []string
@@ -48,7 +56,7 @@ func (l Local) environ(base []string) []string {
 	for _, kv := range base {
 		name, value, _ := strings.Cut(kv, "=")
 		u := strings.ToUpper(name)
-		if slices.Contains(l.Strip, name) || strings.HasSuffix(u, "_KEY") || strings.HasSuffix(u, "_TOKEN") || strings.HasSuffix(u, "_SECRET") || strings.HasSuffix(u, "_PASSWORD") || strings.HasSuffix(u, "_PASS") || (strings.HasSuffix(u, "_URL") && strings.Contains(value, "@")) {
+		if slices.Contains(l.Strip, name) || slices.Contains(alwaysStrip, u) || slices.ContainsFunc(secretSuffixes, func(s string) bool { return strings.HasSuffix(u, s) }) || (strings.HasSuffix(u, "_URL") && strings.Contains(value, "@")) {
 			continue
 		}
 		out = append(out, kv)

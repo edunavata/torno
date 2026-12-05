@@ -6,6 +6,44 @@ import (
 	"testing"
 )
 
+// After a read-only cd, relative paths are also checked against the cd target.
+func TestCheckAfterCd(t *testing.T) {
+	cwd, outside := t.TempDir(), t.TempDir()
+	mustWrite(t, filepath.Join(outside, "target"))
+	mustWrite(t, filepath.Join(cwd, "x"))
+	if err := os.MkdirAll(filepath.Join(cwd, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "target"), filepath.Join(cwd, "sub", "link")); err != nil {
+		t.Skip("symlinks unavailable:", err)
+	}
+	allowEcho := []Rules{{Allow: []string{"Bash(echo *)"}}}
+	tests := []struct {
+		name   string
+		mode   Mode
+		layers []Rules
+		cmd    string
+		want   Kind
+	}{
+		{"read through symlink in cd target asks", ModeDefault, nil, "cd sub && cat link", Ask},
+		{"write through symlink in cd target asks", ModeAcceptEdits, allowEcho, "cd sub && echo x > link", Ask},
+		{"read through symlink after subshell cd asks", ModeDefault, nil, "(cd sub); cat link", Ask},
+		{"path scoped deny Read in cd target", ModeDefault, []Rules{{Deny: []string{"Read(secret/*.pem)"}}}, "cd secret && cat a.pem", Deny},
+		{"plain file after subshell cd allowed", ModeDefault, nil, "(cd sub) && cat x", Allow},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := New(tc.mode, registry(t), cwd, tc.layers...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := c.Check(call("bash", bashCall(tc.cmd))); got.Kind != tc.want {
+				t.Errorf("Check(%q) = %v (%s), want %v", tc.cmd, got.Kind, got.Reason, tc.want)
+			}
+		})
+	}
+}
+
 func mustWrite(t *testing.T, path string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

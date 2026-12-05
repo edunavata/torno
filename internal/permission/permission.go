@@ -193,24 +193,50 @@ func (c *Checker) Check(call llm.ToolCall) Decision {
 		return c.decide(call.Name, key, t.ReadOnly())
 	}
 	out := Decision{Kind: Allow}
+	// A relative path is checked against the root and against every directory a
+	// read-only cd seen so far goes to: the scope of cd (&&, ;, subshell) is not modelled.
+	bases := []string{c.root}
 	for _, s := range subcommands(key) {
 		d := c.decideBash(s)
 		if s.readOnly {
-			d = c.checkPaths(d, s.args)
+			d = c.checkPaths(d, s.args, bases)
 		}
 		if d.Kind > out.Kind || out.Reason == "" {
 			out = d
 		}
 		for _, r := range s.reads {
-			if rd := c.decideRedirect("read", r); rd.Kind > out.Kind || out.Reason == "" {
+			if rd := c.decideRedirect("read", r, bases); rd.Kind > out.Kind || out.Reason == "" {
 				out = rd
 			}
 		}
 		for _, w := range s.writes {
-			wd := c.decideRedirect("write", w)
+			wd := c.decideRedirect("write", w, bases)
 			if wd.Kind > out.Kind || out.Reason == "" {
 				out = wd
 			}
+		}
+		if s.cd {
+			bases = append(bases, c.cdDirs(s.args[0], bases)...)
+		}
+	}
+	return out
+}
+
+// cdDirs returns where `cd target` may go when run from any of bases (a glob
+// target: every directory it matches).
+func (c *Checker) cdDirs(target string, bases []string) []string {
+	home, _ := os.UserHomeDir()
+	var out []string
+	for _, base := range bases {
+		p, ok, _ := c.resolveArgPath(target, home, base)
+		if !ok {
+			continue
+		}
+		if hasGlob(p) {
+			m, _ := filepath.Glob(filepath.Clean(p))
+			out = append(out, m...)
+		} else {
+			out = append(out, filepath.Clean(p))
 		}
 	}
 	return out
@@ -232,12 +258,22 @@ func (c *Checker) decideBash(s subcommand) Decision {
 // matching tool. A target with glob characters is decided as the literal path and
 // as every path it may expand to (bash expands it when exactly one file matches);
 // a glob that cannot be resolved inside the working directory asks.
-func (c *Checker) decideRedirect(name, r string) Decision {
+func (c *Checker) decideRedirect(name, r string, bases []string) Decision {
+	out := Decision{Kind: Allow}
+	for _, base := range bases {
+		if d := c.decideRedirectIn(name, r, base); d.Kind > out.Kind || out.Reason == "" {
+			out = d
+		}
+	}
+	return out
+}
+
+func (c *Checker) decideRedirectIn(name, r, base string) Decision {
 	if r == dynamic {
 		return c.unresolved(name, "redirect target cannot be resolved")
 	}
 	home, _ := os.UserHomeDir()
-	t, ok, reason := c.resolveArgPath(r, home)
+	t, ok, reason := c.resolveArgPath(r, home, base)
 	if !ok {
 		return c.unresolved(name, reason)
 	}
@@ -260,9 +296,10 @@ func (c *Checker) decideRedirect(name, r string) Decision {
 }
 
 // unresolved decides a target that cannot be resolved: ask, or what the mode says.
+// A write target asks even in bypass: it could be a protected path.
 func (c *Checker) unresolved(name, reason string) Decision {
 	d := c.decide(name, "", false)
-	if d.Kind < Ask && c.mode != ModeBypass {
+	if d.Kind < Ask && (c.mode != ModeBypass || name == "write") {
 		return Decision{Ask, reason}
 	}
 	return d
@@ -363,7 +400,7 @@ func isPathTool(name string) bool {
 // read-only allow becomes ask if that real path is outside the working directory.
 // --opt=value arguments check their value as a path. Rules and bypass mode that
 // decided d are left alone.
-func (c *Checker) checkPaths(d Decision, args []string) Decision {
+func (c *Checker) checkPaths(d Decision, args, bases []string) Decision {
 	home, _ := os.UserHomeDir()
 	for _, a := range args {
 		if strings.HasPrefix(a, "--") {
@@ -379,24 +416,27 @@ func (c *Checker) checkPaths(d Decision, args []string) Decision {
 			d = askIfReadOnly(d, "glob path cannot be resolved inside the working directory")
 			continue
 		}
-		p, ok, reason := c.resolveArgPath(a, home)
-		if !ok {
-			d = askIfReadOnly(d, reason)
-			continue
-		}
-		if hasGlob(p) {
-			d = c.checkGlobPath(d, p)
-		} else {
-			d = c.checkResolvedPath(d, filepath.Clean(p))
-		}
-		if d.Kind == Deny {
-			return d
+		for _, base := range bases {
+			p, ok, reason := c.resolveArgPath(a, home, base)
+			if !ok {
+				d = askIfReadOnly(d, reason)
+				continue
+			}
+			if hasGlob(p) {
+				d = c.checkGlobPath(d, p)
+			} else {
+				d = c.checkResolvedPath(d, filepath.Clean(p))
+			}
+			if d.Kind == Deny {
+				return d
+			}
 		}
 	}
 	return d
 }
 
-func (c *Checker) resolveArgPath(a, home string) (string, bool, string) {
+// resolveArgPath makes a an absolute path; a relative one is taken against base.
+func (c *Checker) resolveArgPath(a, home, base string) (string, bool, string) {
 	switch {
 	case a == "~" || strings.HasPrefix(a, "~/"):
 		if home == "" {
@@ -406,7 +446,7 @@ func (c *Checker) resolveArgPath(a, home string) (string, bool, string) {
 	case isOtherTilde(a):
 		return "", false, "path is outside the working directory"
 	case !filepath.IsAbs(a):
-		return filepath.Join(c.root, a), true, ""
+		return filepath.Join(base, a), true, ""
 	}
 	return a, true, ""
 }

@@ -246,7 +246,7 @@ func Repair(w *Writer, msgs []llm.Message) ([]llm.Message, error) {
 			if have[c.ID] {
 				continue
 			}
-			r := llm.Message{Role: llm.RoleTool, ToolCallID: c.ID, Content: "interrupted: the session ended before this tool call finished"}
+			r := llm.Message{Role: llm.RoleTool, ToolCallID: c.ID, Content: "interrupted: the session ended before this tool call finished", IsError: true}
 			if i == len(msgs) {
 				if _, err := w.Append(TypeMessage, r); err != nil {
 					return nil, fmt.Errorf("repair session: %w", err)

@@ -74,6 +74,8 @@ func (w *Write) Run(ctx context.Context, input json.RawMessage) (tool.Result, er
 	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
 		return errResult("%v", err)
 	}
+	// A new file under a symlinked directory is recorded under its real path, the one edit looks up.
+	file = filepath.Join(realFile(filepath.Dir(file)), filepath.Base(file))
 	if err := commit(ctx, file, []byte(content), mode, w.state, w.snap); err != nil {
 		return errResult("%v", err)
 	}

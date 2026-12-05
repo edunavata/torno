@@ -25,6 +25,7 @@ type subcommand struct {
 	args     []string // literal arguments after the command name, for path checks
 	writes   []string // destinations of write redirections; dynamic if unresolvable
 	reads    []string // sources of input redirections; dynamic if unresolvable
+	cd       bool     // a read-only `cd <literal>`: args[0] is where later commands may run
 }
 
 // subcommands lists every command in cmd, including those nested in
@@ -53,7 +54,7 @@ func subcommands(cmd string) []subcommand {
 			text, rawText := normalizeCommand(words)
 			lits := literals(c.Args)
 			ro := len(writes) == 0 && len(c.Assigns) == 0 && readOnlyCmd(lits)
-			out = append(out, subcommand{text, rawText, ro, lits[1:], writes, reads})
+			out = append(out, subcommand{text, rawText, ro, lits[1:], writes, reads, ro && lits[0] == "cd"})
 		case nil, *syntax.BinaryCmd, *syntax.Subshell, *syntax.Block:
 			// containers: their inner statements are visited on their own
 			if len(writes) > 0 || len(reads) > 0 {
@@ -375,6 +376,13 @@ func readOnlyCmd(args []string) bool {
 	}
 	name, rest := args[0], args[1:]
 	switch name {
+	case "cd":
+		// Only `cd <one literal path>`: no option, no `cd` alone or `cd -` (home, OLDPWD).
+		// The target is checked as a path argument (outside the root asks, a symlink is
+		// resolved, Read deny rules apply). Check then checks every later relative path
+		// against the root and against each such target, whatever the && || ; or
+		// subshell structure.
+		return len(rest) == 1 && rest[0] != "" && !strings.HasPrefix(rest[0], "-")
 	case "find":
 		return !slices.ContainsFunc(rest, func(a string) bool { return slices.Contains(findWrites, a) })
 	case "rg":
@@ -390,7 +398,12 @@ func readOnlyCmd(args []string) bool {
 		}
 		switch rest[0] {
 		case "status", "diff", "log", "show":
-			return !hasPrefix(rest[1:], "--output")
+			// these run configured external programs; git accepts abbreviated long options
+			return !slices.ContainsFunc(rest[1:], func(a string) bool {
+				a, _, _ = strings.Cut(a, "=")
+				abbrev := len(a) >= 3 && strings.HasPrefix(a, "--") && (strings.HasPrefix("--ext-diff", a) || strings.HasPrefix("--textconv", a))
+				return abbrev || strings.HasPrefix(a, "--output")
+			})
 		case "rev-parse":
 			return true
 		case "branch":

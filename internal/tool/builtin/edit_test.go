@@ -128,6 +128,23 @@ func TestEditMissingAndDir(t *testing.T) {
 	}
 }
 
+func TestWriteNewFileInSymlinkedDirThenEdit(t *testing.T) {
+	root, real := t.TempDir(), t.TempDir()
+	if err := os.Symlink(real, filepath.Join(root, "link")); err != nil {
+		t.Skip("symlinks unavailable:", err)
+	}
+	st := NewFileState()
+	if res := run(t, NewWrite(root, st, nil), `{"path":"link/new.txt","content":"one"}`); res.IsError {
+		t.Fatal(res.Content)
+	}
+	if res := run(t, NewEdit(root, st, nil), `{"path":"link/new.txt","old_string":"one","new_string":"two"}`); res.IsError {
+		t.Fatal(res.Content)
+	}
+	if got := get(t, filepath.Join(real, "new.txt")); got != "two" {
+		t.Errorf("content = %q", got)
+	}
+}
+
 func TestEditChainsWithoutReread(t *testing.T) {
 	root := t.TempDir()
 	p := put(t, root, "f.txt", "one two three")

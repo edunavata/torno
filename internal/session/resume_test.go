@@ -219,6 +219,23 @@ func TestRepair(t *testing.T) {
 	}
 }
 
+func TestRepairSyntheticResultIsError(t *testing.T) {
+	user := llm.Message{Role: llm.RoleUser, Content: "q"}
+	call := llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{ID: "a"}}}
+	w, err := Create(t.TempDir(), "s", Meta{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	got, err := Repair(w, []llm.Message{user, call})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := got[2]; r.Role != llm.RoleTool || !r.IsError {
+		t.Errorf("synthetic result = %+v, want IsError", r)
+	}
+}
+
 func TestRepairMiddle(t *testing.T) {
 	user := llm.Message{Role: llm.RoleUser, Content: "q"}
 	call := llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{ID: "a"}, {ID: "b"}}}
