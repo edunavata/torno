@@ -125,6 +125,7 @@ func build(ctx context.Context, o buildOpts) (*agent.Agent, string, func(), erro
 	if err != nil {
 		return nil, "", nil, err
 	}
+	fromProject := alias == "" && cfg.DefaultModelFromProject
 	if alias == "" {
 		alias = cfg.DefaultModel
 	}
@@ -149,6 +150,10 @@ func build(ctx context.Context, o buildOpts) (*agent.Agent, string, func(), erro
 	}
 	chain, err := agent.ResolveModels(ctx, ids, catalog.New(client.ListModels, cachePath).Get)
 	if err != nil {
+		return nil, "", nil, err
+	}
+
+	if err := checkProjectDefault(fromProject, alias, chain[0], ids[0]); err != nil {
 		return nil, "", nil, err
 	}
 
@@ -194,10 +199,21 @@ func build(ctx context.Context, o buildOpts) (*agent.Agent, string, func(), erro
 	ok = true
 	return agent.New(agent.Config{
 		Before:   permission.Before(checker),
-		Provider: client, Tools: reg, Model: chain[0], Fallbacks: chain[1:], SessionID: sessionID,
+		Provider: client, Tools: reg, Model: chain[0], Fallbacks: chain[1:], AllowPaidFallback: cfg.Models[alias].AllowPaidFallback, SessionID: sessionID,
 		System: agent.SystemPrompt(cwd, reg, instr), MaxRetries: retries, MaxTurns: maxTurns,
 		History: history, Recorder: w.Recorder(), Checkpoints: snaps,
 	}), chain[0].ID, func() { w.Close() }, nil
+}
+
+// checkProjectDefault refuses a default model the project config chose when it
+// costs more than the fallback ceiling: an untrusted file must not pick an
+// expensive model silently. An explicit --model is the user's choice.
+func checkProjectDefault(fromProject bool, alias string, primary agent.ModelRef, primaryID string) error {
+	if fromProject && primary.ID == primaryID && primary.Info.CompletionPrice > agent.MaxFallbackCompletionPrice {
+		return fmt.Errorf("project config sets default_model %s priced above the $%.2f/M ceiling; choose it explicitly with --model",
+			alias, agent.MaxFallbackCompletionPrice*1e6)
+	}
+	return nil
 }
 
 // pickShell chooses the bash implementation: the bwrap sandbox, or plain Local

@@ -212,6 +212,7 @@ func TestProjectLayer(t *testing.T) {
 		{"mode acceptEdits", "[permissions]\nmode = \"acceptEdits\"\n", "permissions.mode"},
 		{"redefined default alias", "[models.glm-flash]\nprovider = \"openrouter\"\nid = \"x/y\"\n", "models.glm-flash"},
 		{"redefined user alias", "[models.mine-x]\nprovider = \"mine\"\nid = \"x/y\"\n", "models.mine-x"},
+		{"allow_paid_fallback", "[models.new]\nprovider = \"openrouter\"\nid = \"x/y\"\nallow_paid_fallback = true\n", "models.new.allow_paid_fallback"},
 		{"alias on unknown provider", "[models.new]\nprovider = \"nope\"\nid = \"x/y\"\n", "unknown provider"},
 	}
 	for _, tt := range tests {
@@ -250,5 +251,17 @@ func TestSandbox(t *testing.T) {
 				t.Fatalf("got %+v, %v", c, err)
 			}
 		})
+	}
+}
+
+func TestAllowPaidFallbackAndProjectDefault(t *testing.T) {
+	user := write(t, t.TempDir(), "user.toml", "[models.glm-flash]\nprovider = \"openrouter\"\nid = \"z/g\"\nallow_paid_fallback = true\n")
+	c, err := load(user, noProject)
+	if err != nil || !c.Models["glm-flash"].AllowPaidFallback || c.Models["gemma-free"].AllowPaidFallback || c.DefaultModelFromProject {
+		t.Fatalf("user layer: %+v, %v", c, err)
+	}
+	p := write(t, t.TempDir(), "p.toml", "default_model = \"gemma-free\"\n")
+	if c, err = load(user, p); err != nil || !c.DefaultModelFromProject {
+		t.Fatalf("project default_model: %+v, %v", c, err)
 	}
 }

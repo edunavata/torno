@@ -14,6 +14,10 @@ const (
 	longLimit     = 60 * time.Second // a rate limit that resets later than this is fatal
 )
 
+// MaxFallbackCompletionPrice is the ceiling for a fallback model, in dollars per
+// completion token ($0.40 per 1M tokens, the unit of catalog.Model.CompletionPrice).
+const MaxFallbackCompletionPrice = 0.40e-6
+
 type action int
 
 const (
@@ -57,11 +61,15 @@ func (a *Agent) decide(err error, attempt int) decision {
 		return fallback
 	case llm.KindRateLimit:
 		if pe.RetryAfter > longLimit {
+			if ok {
+				return fallback
+			}
 			return decision{action: actFail, err: fmt.Errorf("rate limit resets in %s: %w", pe.RetryAfter.Round(time.Second), err)}
 		}
 		if attempt < a.cfg.MaxRetries {
 			return decision{action: actRetry, wait: max(a.backoff(attempt), pe.RetryAfter)}
 		}
+		return fallback
 	case llm.KindNoCredits:
 		if ok && next.Info.Free { // only a free model can work without credits
 			return fallback
@@ -73,13 +81,14 @@ func (a *Agent) decide(err error, attempt int) decision {
 }
 
 // nextModel returns the next model of the chain, if switching to it is allowed:
-// never from a free model to a paid one.
+// from a free model to a paid one only with AllowPaidFallback and under the price ceiling.
 func (a *Agent) nextModel() (ModelRef, bool) {
 	if a.cur+1 >= len(a.chain) {
 		return ModelRef{}, false
 	}
 	next := a.chain[a.cur+1]
-	if a.model().Info.Free && !next.Info.Free {
+	if a.model().Info.Free && !next.Info.Free &&
+		!(a.cfg.AllowPaidFallback && next.Info.CompletionPrice <= MaxFallbackCompletionPrice) {
 		return ModelRef{}, false
 	}
 	return next, true

@@ -34,8 +34,12 @@ func TestDecide(t *testing.T) {
 		{"pool: never free to paid", perr(llm.KindPoolSaturated, 0), 1, ref("a", true), []ModelRef{ref("b", false)}, actFail, ""},
 		{"pool: paid to free is fine", perr(llm.KindPoolSaturated, 0), 1, ref("a", false), []ModelRef{ref("b", true)}, actFallback, ""},
 		{"own limit: short reset retries", perr(llm.KindRateLimit, 10*time.Second), 0, ref("a", true), []ModelRef{ref("b", true)}, actRetry, ""},
-		{"own limit: long reset is fatal with the time", perr(llm.KindRateLimit, 3*time.Hour), 0, ref("a", true), []ModelRef{ref("b", true)}, actFail, "resets in 3h0m0s"},
-		{"own limit: retries exhausted fails", perr(llm.KindRateLimit, 0), 2, ref("a", true), []ModelRef{ref("b", true)}, actFail, ""},
+		{"own limit: long reset, no next, fails with the time", perr(llm.KindRateLimit, 3*time.Hour), 0, ref("a", true), nil, actFail, "resets in 3h0m0s"},
+		{"own limit: long reset falls back when allowed", perr(llm.KindRateLimit, 3*time.Hour), 0, ref("a", true), []ModelRef{ref("b", true)}, actFallback, ""},
+		{"own limit: long reset, free to paid refused, keeps the time", perr(llm.KindRateLimit, 3*time.Hour), 0, ref("a", true), []ModelRef{ref("b", false)}, actFail, "resets in 3h0m0s"},
+		{"own limit: retries exhausted falls back to free", perr(llm.KindRateLimit, 0), 2, ref("a", true), []ModelRef{ref("b", true)}, actFallback, ""},
+		{"own limit: retries exhausted, free to paid refused", perr(llm.KindRateLimit, 0), 2, ref("a", true), []ModelRef{ref("b", false)}, actFail, ""},
+		{"own limit: retries exhausted, no next fails", perr(llm.KindRateLimit, 0), 2, ref("a", true), nil, actFail, "model a"},
 		{"no credits: fallback only to a free model", perr(llm.KindNoCredits, 0), 0, ref("a", false), []ModelRef{ref("b", true)}, actFallback, ""},
 		{"no credits: next is paid fails", perr(llm.KindNoCredits, 0), 0, ref("a", false), []ModelRef{ref("b", false)}, actFail, ""},
 		{"no credits: no fallback fails", perr(llm.KindNoCredits, 0), 0, ref("a", false), nil, actFail, "insufficient credits"},
@@ -60,6 +64,62 @@ func TestDecide(t *testing.T) {
 				t.Errorf("err = %v, want %q", d.err, tt.wantInErr)
 			}
 		})
+	}
+}
+
+func TestPaidFallbackCeiling(t *testing.T) {
+	paid := func(id string, price float64) ModelRef {
+		return ModelRef{ID: id, Info: catalog.Model{CompletionPrice: price}}
+	}
+	tests := []struct {
+		name  string
+		allow bool
+		next  ModelRef
+		want  action
+	}{
+		{"flag off: cheap paid refused", false, paid("b", 0.1e-6), actFail},
+		{"flag on: cheap paid", true, paid("b", 0.1e-6), actFallback},
+		{"flag on: exactly the ceiling", true, paid("b", MaxFallbackCompletionPrice), actFallback},
+		{"flag on: above the ceiling refused", true, paid("b", 0.5e-6), actFail},
+		{"flag on: free still fine", true, ref("b", true), actFallback},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			a := newAgent(t, &fakeProvider{}, Config{Model: ref("a", true), Fallbacks: []ModelRef{tt.next}, MaxRetries: 2, AllowPaidFallback: tt.allow})
+			// Retries first: the pool 429 is retried once before it may fall back.
+			if d := a.decide(perr(llm.KindPoolSaturated, 0), 0); d.action != actRetry {
+				t.Fatalf("first attempt = %v, want retry", d.action)
+			}
+			if d := a.decide(perr(llm.KindPoolSaturated, 0), 1); d.action != tt.want {
+				t.Fatalf("action = %v, want %v", d.action, tt.want)
+			}
+			if d := a.decide(perr(llm.KindRateLimit, 0), 2); d.action != tt.want { // 429 with retries exhausted
+				t.Fatalf("rate limit: action = %v, want %v", d.action, tt.want)
+			}
+		})
+	}
+}
+
+func TestPaidFallbackRun(t *testing.T) {
+	cheap := ModelRef{ID: "b", Info: catalog.Model{CompletionPrice: 0.2e-6}}
+	for _, allow := range []bool{true, false} {
+		p := &fakeProvider{
+			scripts: [][]step{{text("two"), fin("stop")}},
+			openErr: failModel("a", perr(llm.KindPoolSaturated, 0)),
+		}
+		a := newAgent(t, p, Config{Model: ref("a", true), Fallbacks: []ModelRef{cheap}, MaxRetries: 5, AllowPaidFallback: allow})
+		evs := drain(t, a, context.Background(), "go")
+		var models []string
+		for _, r := range p.reqs {
+			models = append(models, r.Model)
+		}
+		got := strings.Join(models, ",")
+		if allow && (got != "a,a,b" || endOf(t, evs).Reason != "stop") {
+			t.Errorf("allow: calls %s, end %+v", got, endOf(t, evs))
+		}
+		if !allow && (got != "a,a" || endOf(t, evs).Reason == "stop") {
+			t.Errorf("deny: calls %s, end %+v", got, endOf(t, evs))
+		}
 	}
 }
 
@@ -127,7 +187,6 @@ func TestFatalErrorsDoNotFallBack(t *testing.T) {
 		wantInErr string
 		wantCalls int
 	}{
-		{"long rate limit", perr(llm.KindRateLimit, 3*time.Hour), "resets in 3h0m0s", 1},
 		{"no credits, next is paid", perr(llm.KindNoCredits, 0), "m", 1},
 		{"fatal status", perr(llm.KindFatal, 0), "m", 1},
 	}

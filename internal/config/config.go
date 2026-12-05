@@ -28,6 +28,8 @@ type Config struct {
 	// SandboxNetwork gives the sandbox network access. User layer only.
 	Sandbox        string `toml:"sandbox"`
 	SandboxNetwork bool   `toml:"sandbox_network"`
+	// DefaultModelFromProject records that the project layer set default_model.
+	DefaultModelFromProject bool `toml:"-"`
 }
 
 // Permissions are the raw permission settings; internal/permission interprets
@@ -52,6 +54,9 @@ type Model struct {
 	Provider string   `toml:"provider"`
 	ID       string   `toml:"id"`
 	Fallback []string `toml:"fallback"`
+	// AllowPaidFallback lets a free model of this alias's chain fall back to a
+	// cheap paid one. User layer only.
+	AllowPaidFallback bool `toml:"allow_paid_fallback"`
 }
 
 // Chain returns the provider name and the model ids to try, in order: the model
@@ -145,6 +150,9 @@ func decode(data []byte, c *Config, name string, project bool) error {
 		}
 	}
 	c.merge(l)
+	if project && l.DefaultModel != "" {
+		c.DefaultModelFromProject = true
+	}
 	return nil
 }
 
@@ -173,6 +181,9 @@ func (c *Config) checkProject(l Config, md toml.MetaData, name string) error {
 		return fmt.Errorf("config %s: permissions.mode %q not allowed in project config (only default or plan)", name, m)
 	}
 	for _, n := range sortedKeys(l.Models) {
+		if md.IsDefined("models", n, "allow_paid_fallback") {
+			return fmt.Errorf("config %s: models.%s.allow_paid_fallback: project config may not set it", name, n)
+		}
 		if _, ok := c.Models[n]; ok {
 			return fmt.Errorf("config %s: models.%s: project config may not redefine an existing alias", name, n)
 		}

@@ -6,11 +6,14 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/edunavata/torno/internal/agent"
 	"github.com/edunavata/torno/internal/config"
 	"github.com/edunavata/torno/internal/llm"
+	"github.com/edunavata/torno/internal/llm/catalog"
 	"github.com/edunavata/torno/internal/permission"
 	"github.com/edunavata/torno/internal/session"
 	"github.com/edunavata/torno/internal/shell"
@@ -181,6 +184,33 @@ func TestPickShell(t *testing.T) {
 				if tt.want != "error" || err == nil || err.Error() != want {
 					t.Fatalf("got %v, %v", sh, err)
 				}
+			}
+		})
+	}
+}
+
+func TestCheckProjectDefault(t *testing.T) {
+	price := func(p float64) agent.ModelRef {
+		return agent.ModelRef{ID: "v/m", Info: catalog.Model{CompletionPrice: p}}
+	}
+	dear, cheap := price(agent.MaxFallbackCompletionPrice*2), price(agent.MaxFallbackCompletionPrice)
+	tests := []struct {
+		name        string
+		fromProject bool
+		primary     agent.ModelRef
+		primaryID   string
+		wantErr     bool
+	}{
+		{"project default, expensive", true, dear, "v/m", true},
+		{"project default, at the ceiling", true, cheap, "v/m", false},
+		{"explicit --model, expensive", false, dear, "v/m", false},
+		{"project default, expensive primary was skipped", true, dear, "v/other", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := checkProjectDefault(tt.fromProject, "pricey", tt.primary, tt.primaryID)
+			if (err != nil) != tt.wantErr || err != nil && !strings.Contains(err.Error(), "default_model pricey priced") {
+				t.Fatalf("err = %v, wantErr %v", err, tt.wantErr)
 			}
 		})
 	}

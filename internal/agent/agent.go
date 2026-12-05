@@ -51,11 +51,15 @@ type Config struct {
 	Provider   llm.Provider
 	Tools      *tool.Registry
 	Model      ModelRef   // primary model
-	Fallbacks  []ModelRef // tried in order when the current model fails; never free to paid
+	Fallbacks  []ModelRef // tried in order when the current model fails; free to paid only with AllowPaidFallback
 	System     string
 	SessionID  string // sent to the provider for prompt caching
 	MaxRetries int    // retries per model call on transient errors and rate limits
 	MaxTurns   int    // model calls per Run; 0 means DefaultMaxTurns
+
+	// AllowPaidFallback lets a free model fall back to a paid one priced at or
+	// below MaxFallbackCompletionPrice.
+	AllowPaidFallback bool
 
 	History     []llm.Message // conversation to resume; every tool call must have a result
 	Recorder    Recorder      // optional: persists every complete message
