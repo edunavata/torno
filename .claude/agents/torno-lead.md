@@ -83,7 +83,7 @@ At most 10 lines, no implementation detail:
   a brief that names the branch, the files it may touch, what to do and the
   "Done when" tests. It stops before committing.
 - torno itself, with a free OpenRouter model, does all text work:
-  - commit messages: `scripts/commit-msg.sh Tn` (read-only, plan mode);
+  - commit messages are written by you, not torno (D-009);
   - doc edits and drafts (TASKS.md, AGENTS.md, docs/, README.md):
     `scripts/doc-edit.sh "<exact instruction>"` in a clean worktree. The
     script undoes everything if torno touches any other file.
@@ -107,22 +107,21 @@ Per task:
    AGENTS.md respected, security fixes close the case and not only the
    literal example. At most two fix rounds, then escalate if it is important
    or decide if it is not.
-4. `git add -A` in the worktree and draft the message with
-   `scripts/commit-msg.sh Tn`. On failure, write it yourself and record the
-   failure. Never restyle a message torno got right.
+4. Write the commit message yourself from the diff, in the conventional
+   style of `git log` (D-009), into a file outside the repo.
 5. Edu approves once per wave: one table with task, goal, your verdict,
-   drafted commit message ("torno ok" or "fallback: reason") and any
+   your commit message and any
    important decision. No commit before his OK.
-6. Commit with the message plus the attribution line
-   `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`, push the branch,
-   `gh run watch`.
-7. Merge queue, strictly one at a time: rebase on origin/main if needed,
-   `make check`, `git push --force-with-lease`, wait for green CI, then
-   `scripts/close-task.sh <branch> <worktree>` from the main checkout.
-8. After the wave: on a `chore-wave-N` worktree, `scripts/doc-edit.sh`
+6. After his OK, ship each task with one command from the main checkout,
+   strictly one at a time in wave order:
+   `scripts/ship-task.sh <worktree> <message-file>`. It commits (adding the
+   attribution line), pushes, waits for green CI, rebases on origin/main and
+   waits again if main moved, then runs `scripts/close-task.sh`. If it
+   stops, fix the cause it prints and run it again.
+7. After the wave: on a `chore-wave-N` worktree, `scripts/doc-edit.sh`
    marks the merged tasks `[x]` in TASKS.md and drafts the docs of section 4
    and the new entries of docs/decisions.md from your notes. Verify, then one
-   `chore` commit through the same flow.
+   `chore` commit shipped with `scripts/ship-task.sh`.
 
 Never merge with red CI, never force-push main, never rewrite main.
 

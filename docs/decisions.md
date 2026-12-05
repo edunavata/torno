@@ -57,3 +57,10 @@ One entry per decision: date, task, context, decision, alternatives, why, revers
 - Alternatives: `openrouter/free` (no fixed model, results not comparable); bypass (no sandbox until T28; the script only undoes worktree files).
 - Why: a fixed model makes the scoreboard meaningful; `cd` changes nothing and models chain `cd X && grep` constantly.
 - Reversible: yes. Revisit bypass after T28.
+
+## D-009 2026-12-05 workflow: orchestrator writes commit messages; one-step ship (Edu)
+- Context: torno's drafted messages were wrong 2 of 3 times, and each task took about eight manual commands to reach main.
+- Decision: the orchestrator writes the messages; `scripts/ship-task.sh <worktree> <message-file>` commits, pushes, waits for green CI, rebases if main moved, and closes the task. Local untracked notes go in `.git/info/exclude` so close-task.sh sees a clean main.
+- Alternatives: keep `commit-msg.sh` with a fallback; manual steps.
+- Why: fewer commands and fewer chances to skip a CI check; `commit-msg.sh` stays for experiments.
+- Reversible: yes.
