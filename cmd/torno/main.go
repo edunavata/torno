@@ -33,7 +33,7 @@ func run() int {
 		prompt   = flag.String("p", "", "run `task` non-interactively and print the answer")
 		model    = flag.String("model", "", "model alias from config, or a raw id like vendor/name (default: default_model)")
 		maxTurns = flag.Int("max-turns", 0, "model calls per run (0: config max_turns)")
-		format   = flag.String("output-format", headless.FormatText, "output format: text or json")
+		format   = flag.String("output-format", headless.FormatText, "output format: text, json or stream-json")
 		debug    = flag.Bool("debug", false, "debug logging")
 		quiet    = flag.Bool("quiet", false, "do not print the usage line (text format)")
 		permFlag = flag.String("permission-mode", "", "permission mode: default, acceptEdits, plan or bypass (default: config)")
@@ -43,8 +43,8 @@ func run() int {
 	)
 	flag.Var(&allow, "allow", "allow `rule` without asking, e.g. \"Bash(go test *)\" (repeatable)")
 	flag.Parse()
-	if *prompt == "" || (*format != headless.FormatText && *format != headless.FormatJSON) {
-		fmt.Fprintln(os.Stderr, "usage: torno -p task [--model alias] [--max-turns n] [--output-format text|json] [--allow rule] [--permission-mode m] [--resume id | --continue] [--debug] [--quiet]")
+	if *prompt == "" || !validFormat(*format) {
+		fmt.Fprintln(os.Stderr, "usage: torno -p task [--model alias] [--max-turns n] [--output-format text|json|stream-json] [--allow rule] [--permission-mode m] [--resume id | --continue] [--debug] [--quiet]")
 		return 2
 	}
 
@@ -65,6 +65,7 @@ func run() int {
 	if !resumed {
 		sessionID = id.New()
 	}
+	sessionPath := filepath.Join(sessDir, sessionID+".jsonl")
 	closeLog, err := setupLogging(sessionID, *debug)
 	if err != nil {
 		return fail(err)
@@ -83,14 +84,19 @@ func run() int {
 		permMode: *permFlag, allow: allow,
 	})
 	if err != nil {
-		return headless.Fail(os.Stdout, *format, err, *model, sessionID)
+		return headless.Fail(os.Stdout, *format, err, *model, sessionID, sessionPath)
 	}
 	var summary io.Writer = os.Stderr
 	if *quiet {
 		summary = nil
 	}
 	defer closeSession()
-	return headless.Run(ctx, os.Stdout, summary, *format, a.Run, *prompt, modelID, sessionID)
+	return headless.Run(ctx, os.Stdout, summary, *format, a.Run, *prompt, modelID, sessionID, sessionPath)
+}
+
+// validFormat reports whether the flag selects a supported output format.
+func validFormat(format string) bool {
+	return format == headless.FormatText || format == headless.FormatJSON || format == headless.FormatStreamJSON
 }
 
 func fail(err error) int {

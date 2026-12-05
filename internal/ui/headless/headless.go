@@ -16,8 +16,9 @@ import (
 
 // Output formats.
 const (
-	FormatText = "text"
-	FormatJSON = "json"
+	FormatText       = "text"
+	FormatJSON       = "json"
+	FormatStreamJSON = "stream-json"
 )
 
 // Exit codes.
@@ -39,35 +40,48 @@ const (
 type RunFunc func(ctx context.Context, input string) (<-chan agent.Event, error)
 
 type result struct {
-	Type       string    `json:"type"`
-	Subtype    string    `json:"subtype"`
-	IsError    bool      `json:"is_error"`
-	Result     string    `json:"result"`
-	Error      string    `json:"error,omitempty"` // only when IsError
-	NumTurns   int       `json:"num_turns"`
-	DurationMS int64     `json:"duration_ms"`
-	CostUSD    float64   `json:"total_cost_usd"`
-	Usage      llm.Usage `json:"usage"`
-	Model      string    `json:"model"` // the model that answered, after any fallback
-	SessionID  string    `json:"session_id"`
+	Type           string    `json:"type"`
+	Subtype        string    `json:"subtype"`
+	IsError        bool      `json:"is_error"`
+	Result         string    `json:"result"`
+	Error          string    `json:"error,omitempty"` // only when IsError
+	NumTurns       int       `json:"num_turns"`
+	NumDenials     int       `json:"num_denials"`
+	NumCompactions int       `json:"num_compactions"`
+	DurationMS     int64     `json:"duration_ms"`
+	CostUSD        float64   `json:"total_cost_usd"`
+	Usage          llm.Usage `json:"usage"`
+	Model          string    `json:"model"` // the model that answered, after any fallback
+	SessionID      string    `json:"session_id"`
+	SessionPath    string    `json:"session_path"`
 }
 
-// Run sends prompt through run and writes only the answer (text) or the result
-// object (json) to w. Warnings and errors go to slog. In text mode a final
+// Run sends prompt through run and writes only the answer (text), the result
+// object (json) or one envelope line per event plus the result object
+// (stream-json) to w. Warnings and errors go to slog. In text mode a final
 // usage line goes to summary, unless it is nil. It returns the process exit code.
-func Run(ctx context.Context, w, summary io.Writer, format string, run RunFunc, prompt, model, sessionID string) int {
+func Run(ctx context.Context, w, summary io.Writer, format string, run RunFunc, prompt, model, sessionID, sessionPath string) int {
 	start := time.Now()
 	ch, err := run(ctx, prompt)
 	if err != nil {
-		return Fail(w, format, fmt.Errorf("start run: %w", err), model, sessionID)
+		return Fail(w, format, fmt.Errorf("start run: %w", err), model, sessionID, sessionPath)
 	}
 	var (
-		text   strings.Builder
-		turns  int
-		runErr error
-		end    agent.TurnEnd
+		text        strings.Builder
+		turns       int
+		denials     int
+		compactions int
+		streamErr   error
+		runErr      error
+		end         agent.TurnEnd
 	)
 	for e := range ch {
+		if format == FormatStreamJSON && streamErr == nil {
+			if err := writeEvent(w, e); err != nil {
+				streamErr = fmt.Errorf("write event: %w", err)
+				slog.Error(streamErr.Error())
+			}
+		}
 		switch e := e.(type) {
 		case agent.TextDelta:
 			text.WriteString(e.Text)
@@ -76,11 +90,13 @@ func Run(ctx context.Context, w, summary io.Writer, format string, run RunFunc, 
 		case agent.UsageUpdate:
 			turns++
 		case agent.Compacted:
+			compactions++
 			slog.Info("compacted history", "before_tokens", e.Before, "after_tokens", e.After)
 		case agent.PermissionRequest:
 			// Nobody can approve in -p mode: refuse, and tell the model why.
 			slog.Info("permission denied in -p mode", "tool", e.Call.Name)
 			e.Reply <- agent.Decision{Deny: true, Reason: "requires approval, which is not available in -p mode; it needs an allow rule"}
+			denials++
 		case agent.Retry:
 			if e.Discarded {
 				text.Reset()
@@ -101,8 +117,9 @@ func Run(ctx context.Context, w, summary io.Writer, format string, run RunFunc, 
 	}
 	res := result{
 		Type: "result", Subtype: subSuccess, Result: text.String(), NumTurns: turns,
+		NumDenials: denials, NumCompactions: compactions,
 		DurationMS: time.Since(start).Milliseconds(), CostUSD: end.Usage.CostUSD,
-		Usage: end.Usage, Model: model, SessionID: sessionID,
+		Usage: end.Usage, Model: model, SessionID: sessionID, SessionPath: sessionPath,
 	}
 	exit := ExitOK
 	switch end.Reason {
@@ -131,6 +148,9 @@ func Run(ctx context.Context, w, summary io.Writer, format string, run RunFunc, 
 		}
 	}
 	code := write(w, format, res, exit)
+	if streamErr != nil {
+		return ExitError
+	}
 	if format == FormatText && summary != nil {
 		u := res.Usage
 		fmt.Fprintf(summary, "model=%s tokens in=%d out=%d cached=%d cost=$%.4f\n", res.Model, u.InputTokens, u.OutputTokens, u.CachedTokens, u.CostUSD)
@@ -140,17 +160,17 @@ func Run(ctx context.Context, w, summary io.Writer, format string, run RunFunc, 
 
 // Fail reports a failure that happened before or outside a run, in the same
 // output schema as Run, and returns the exit code.
-func Fail(w io.Writer, format string, err error, model, sessionID string) int {
+func Fail(w io.Writer, format string, err error, model, sessionID, sessionPath string) int {
 	slog.Error(err.Error())
 	return write(w, format, result{
 		Type: "result", Subtype: subExecution, IsError: true, Error: err.Error(),
-		Model: model, SessionID: sessionID,
+		Model: model, SessionID: sessionID, SessionPath: sessionPath,
 	}, ExitError)
 }
 
 func write(w io.Writer, format string, res result, exit int) int {
 	var err error
-	if format == FormatJSON {
+	if format == FormatJSON || format == FormatStreamJSON {
 		err = json.NewEncoder(w).Encode(res)
 	} else if res.Result != "" { // on error, any partial text still goes to stdout; the error went to stderr via slog
 		_, err = fmt.Fprintln(w, res.Result)

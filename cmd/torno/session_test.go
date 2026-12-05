@@ -19,6 +19,7 @@ import (
 	"github.com/edunavata/torno/internal/shell"
 	"github.com/edunavata/torno/internal/tool"
 	"github.com/edunavata/torno/internal/tool/builtin"
+	"github.com/edunavata/torno/internal/ui/headless"
 )
 
 func mk(t *testing.T, dir, id, cwd string, age time.Duration) {
@@ -88,6 +89,23 @@ func TestStringList(t *testing.T) {
 	_ = l.Set("Read")
 	if len(l) != 2 || l.String() != "Bash(go test *),Read" {
 		t.Errorf("%v", l)
+	}
+}
+
+func TestValidFormat(t *testing.T) {
+	for _, tt := range []struct {
+		format string
+		want   bool
+	}{
+		{headless.FormatText, true},
+		{headless.FormatJSON, true},
+		{headless.FormatStreamJSON, true},
+		{"", false},
+		{"xml", false},
+	} {
+		if got := validFormat(tt.format); got != tt.want {
+			t.Errorf("validFormat(%q) = %v, want %v", tt.format, got, tt.want)
+		}
 	}
 }
 

@@ -1,6 +1,7 @@
 package headless
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/edunavata/torno/internal/agent"
 	"github.com/edunavata/torno/internal/llm"
+	"github.com/edunavata/torno/internal/tool"
 )
 
 func events(es ...agent.Event) RunFunc {
@@ -94,7 +96,7 @@ func TestRun(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var buf bytes.Buffer
-			got := Run(context.Background(), &buf, nil, tt.format, tt.run, "p", "m", "sid")
+			got := Run(context.Background(), &buf, nil, tt.format, tt.run, "p", "m", "sid", "sp")
 			if got != tt.wantExit {
 				t.Fatalf("exit = %d, want %d", got, tt.wantExit)
 			}
@@ -125,7 +127,7 @@ func TestRun(t *testing.T) {
 func TestRunJSONUsageAndTurns(t *testing.T) {
 	var buf bytes.Buffer
 	Run(context.Background(), &buf, nil, FormatJSON, events(agent.UsageUpdate{}, agent.UsageUpdate{},
-		agent.TurnEnd{Usage: llm.Usage{InputTokens: 7, CostUSD: 0.25}, Reason: "stop"}), "p", "m", "s")
+		agent.TurnEnd{Usage: llm.Usage{InputTokens: 7, CostUSD: 0.25}, Reason: "stop"}), "p", "m", "s", "sp")
 	var r result
 	if err := json.Unmarshal(buf.Bytes(), &r); err != nil {
 		t.Fatal(err)
@@ -152,7 +154,7 @@ func TestRunModelFallbackAndErrorField(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var buf bytes.Buffer
-			Run(context.Background(), &buf, nil, FormatJSON, tt.run, "p", "m", "sid")
+			Run(context.Background(), &buf, nil, FormatJSON, tt.run, "p", "m", "sid", "sp")
 			var r result
 			if err := json.Unmarshal(buf.Bytes(), &r); err != nil {
 				t.Fatal(err)
@@ -178,7 +180,7 @@ func TestRunModelFallbackLogsPrices(t *testing.T) {
 	code := Run(context.Background(), &out, nil, FormatText,
 		events(agent.ModelFallback{From: "a", To: "b", FromPrice: 0, ToPrice: 0.2, Reason: errors.New("429")},
 			agent.TextDelta{Text: "ok"}, agent.TurnEnd{Reason: "stop"}),
-		"p", "a", "sid")
+		"p", "a", "sid", "sp")
 	if code != ExitOK {
 		t.Fatalf("exit = %d", code)
 	}
@@ -207,8 +209,8 @@ func TestFailSameSchema(t *testing.T) {
 		return ks
 	}
 	var ok, fail bytes.Buffer
-	Run(context.Background(), &ok, nil, FormatJSON, events(agent.TurnEnd{Reason: "stop"}), "p", "m", "sid")
-	if code := Fail(&fail, FormatJSON, errors.New("no usable model"), "m", "sid"); code != ExitError {
+	Run(context.Background(), &ok, nil, FormatJSON, events(agent.TurnEnd{Reason: "stop"}), "p", "m", "sid", "sp")
+	if code := Fail(&fail, FormatJSON, errors.New("no usable model"), "m", "sid", "sp"); code != ExitError {
 		t.Fatalf("exit = %d", code)
 	}
 	if a, b := strings.Join(keys(ok.Bytes()), ","), strings.Join(keys(fail.Bytes()), ","); a != b {
@@ -240,7 +242,7 @@ func TestRunSummaryLine(t *testing.T) {
 			if tt.summary {
 				sw = &sum
 			}
-			Run(context.Background(), &out, sw, tt.format, events(agent.TextDelta{Text: "x"}, end), "p", "m", "sid")
+			Run(context.Background(), &out, sw, tt.format, events(agent.TextDelta{Text: "x"}, end), "p", "m", "sid", "sp")
 			if sum.String() != tt.want {
 				t.Fatalf("summary = %q, want %q", sum.String(), tt.want)
 			}
@@ -253,11 +255,127 @@ func TestRunDeniesPermissionRequests(t *testing.T) {
 	run := events(agent.PermissionRequest{Call: llm.ToolCall{Name: "bash"}, Reply: reply},
 		agent.TextDelta{Text: "ok"}, agent.TurnEnd{Reason: "stop"})
 	var out, errw bytes.Buffer
-	if code := Run(context.Background(), &out, &errw, FormatText, run, "p", "m", "s"); code != ExitOK {
+	if code := Run(context.Background(), &out, &errw, FormatText, run, "p", "m", "s", "sp"); code != ExitOK {
 		t.Fatalf("exit = %d", code)
 	}
 	d := <-reply
 	if !d.Deny || !strings.Contains(d.Reason, "-p mode") {
 		t.Errorf("reply = %+v", d)
+	}
+}
+
+// streamLines splits the output into JSON lines, failing on anything invalid.
+func streamLines(t *testing.T, b []byte) []json.RawMessage {
+	t.Helper()
+	var out []json.RawMessage
+	sc := bufio.NewScanner(bytes.NewReader(b))
+	for sc.Scan() {
+		var m map[string]json.RawMessage
+		if err := json.Unmarshal(sc.Bytes(), &m); err != nil {
+			t.Fatalf("line %q is not JSON: %v", sc.Text(), err)
+		}
+		if _, ok := m["type"]; !ok {
+			t.Fatalf("line %q has no type", sc.Text())
+		}
+		out = append(out, append(json.RawMessage(nil), sc.Bytes()...))
+	}
+	if err := sc.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func TestStreamJSONOneEventPerLine(t *testing.T) {
+	reply := make(chan agent.Decision, 1)
+	call := llm.ToolCall{ID: "c1", Name: "bash", Input: json.RawMessage(`{"command":"true"}`)}
+	streamed := []agent.Event{
+		agent.TextDelta{Text: "a"},
+		agent.ToolCallStart{Call: call},
+		agent.ToolResult{Call: call, Result: tool.Result{Content: "ok"}},
+		agent.UsageUpdate{Usage: llm.Usage{InputTokens: 1}},
+		agent.UsageUpdate{Usage: llm.Usage{InputTokens: 2}},
+		agent.Compacted{Before: 100, After: 10},
+		agent.Retry{Attempt: 1, Err: errors.New("429")},
+		agent.ModelFallback{From: "a", To: "b"},
+		agent.PermissionRequest{Call: call, Reply: reply},
+	}
+	run := events(append(streamed, agent.TurnEnd{Reason: "stop"})...)
+	var out bytes.Buffer
+	if code := Run(context.Background(), &out, nil, FormatStreamJSON, run, "p", "m", "sid", "sp"); code != ExitOK {
+		t.Fatalf("exit = %d", code)
+	}
+
+	lines := streamLines(t, out.Bytes())
+	if want := len(streamed) + 1; len(lines) != want {
+		t.Fatalf("lines = %d, want %d:\n%s", len(lines), want, out.String())
+	}
+	var r result
+	if err := json.Unmarshal(lines[len(lines)-1], &r); err != nil {
+		t.Fatal(err)
+	}
+	if r.Type != "result" || r.IsError || r.NumTurns != 2 || r.NumCompactions != 1 {
+		t.Fatalf("result = %+v", r)
+	}
+}
+
+func TestStreamJSONErrorResult(t *testing.T) {
+	boom := errors.New("provider exploded")
+	var out bytes.Buffer
+	code := Run(context.Background(), &out, nil, FormatStreamJSON,
+		events(agent.TextDelta{Text: "partial"}, agent.Error{Err: boom}, agent.TurnEnd{Reason: agent.ReasonError}),
+		"p", "m", "sid", "sp")
+	if code != ExitError {
+		t.Fatalf("exit = %d, want %d", code, ExitError)
+	}
+	lines := streamLines(t, out.Bytes())
+	var r result
+	if err := json.Unmarshal(lines[len(lines)-1], &r); err != nil {
+		t.Fatal(err)
+	}
+	if !r.IsError || r.Error != boom.Error() || r.Type != "result" {
+		t.Fatalf("result = %+v", r)
+	}
+}
+
+func TestStreamJSONCompaction(t *testing.T) {
+	var out bytes.Buffer
+	Run(context.Background(), &out, nil, FormatStreamJSON,
+		events(agent.Compacted{Before: 1000, After: 200}, agent.TurnEnd{Reason: "stop"}), "p", "m", "sid", "sp")
+
+	var compacted int
+	for _, line := range streamLines(t, out.Bytes()) {
+		var m struct {
+			Type   string `json:"type"`
+			Before int    `json:"before"`
+			After  int    `json:"after"`
+		}
+		if err := json.Unmarshal(line, &m); err != nil {
+			t.Fatal(err)
+		}
+		if m.Type != "compacted" {
+			continue
+		}
+		compacted++
+		if m.Before != 1000 || m.After != 200 {
+			t.Errorf("compacted = %+v, want before 1000 and after 200", m)
+		}
+	}
+	if compacted != 1 {
+		t.Fatalf("compacted lines = %d, want 1", compacted)
+	}
+}
+
+func TestStreamJSONSessionPath(t *testing.T) {
+	var out bytes.Buffer
+	Run(context.Background(), &out, nil, FormatStreamJSON,
+		events(agent.TextDelta{Text: "ok"}, agent.TurnEnd{Reason: "stop"}), "p", "m", "sid", "/state/sessions/p/sid.jsonl")
+
+	lines := streamLines(t, out.Bytes())
+	var r result
+	if err := json.Unmarshal(lines[len(lines)-1], &r); err != nil {
+		t.Fatal(err)
+	}
+	if want := "/state/sessions/p/sid.jsonl"; r.SessionPath != want {
+		t.Fatalf("session_path = %q, want %q", r.SessionPath, want)
 	}
 }
