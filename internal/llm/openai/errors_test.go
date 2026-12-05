@@ -37,6 +37,7 @@ func TestClassify(t *testing.T) {
 		{"402", 402, "error_402.json", nil, llm.KindNoCredits, "", "", 0},
 		{"404", 404, "error_404_no_endpoints.json", nil, llm.KindModelUnavailable, "", "", 0},
 		{"400 no endpoints", 400, "error_404_no_endpoints.json", nil, llm.KindModelUnavailable, "", "", 0},
+		{"400 context length", 400, "error_400_context_length.json", nil, llm.KindContextLength, "", "", 0},
 		{"400 other", 400, "error_402.json", nil, llm.KindFatal, "", "", 0},
 		{"502", 502, "error_502.json", nil, llm.KindTransient, "DeepInfra", "", 0},
 		{"500 non-JSON body", 500, "", nil, llm.KindTransient, "", "", 0},
@@ -54,6 +55,35 @@ func TestClassify(t *testing.T) {
 			pe := classify(tt.status, tt.header, body, now)
 			if pe.Kind != tt.wantKind || pe.ProviderName != tt.wantProvider || pe.LimitSource != tt.wantLimit || pe.RetryAfter != tt.wantAfter {
 				t.Fatalf("got %+v, want kind %v provider %q limit %q after %v", pe, tt.wantKind, tt.wantProvider, tt.wantLimit, tt.wantAfter)
+			}
+		})
+	}
+}
+
+// A 400 that names the maximum or context length is KindContextLength: retrying
+// the same request cannot help, compacting it may. Any other status keeps its
+// own classification.
+func TestContextLengthClassified(t *testing.T) {
+	tests := []struct {
+		name    string
+		status  int
+		message string
+		want    llm.ErrorKind
+	}{
+		{"openrouter maximum context length", 400, "This model's maximum context length is 163840 tokens. However, your messages resulted in 174143 tokens. Please reduce the length of the messages.", llm.KindContextLength},
+		{"maximum length", 400, "This model's maximum length is 32768 tokens.", llm.KindContextLength},
+		{"context length exceeded", 400, "Input validation error: context length exceeded", llm.KindContextLength},
+		{"mixed case", 400, "Maximum Context Length exceeded", llm.KindContextLength},
+		{"unrelated 400 stays fatal", 400, "Invalid request: unknown field tools", llm.KindFatal},
+		{"no endpoints still unavailable", 400, "No endpoints found that support tool use", llm.KindModelUnavailable},
+		{"context length on a 500 is transient", 500, "maximum context length is 163840 tokens", llm.KindTransient},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			body := []byte(`{"error":{"message":` + strconv.Quote(tt.message) + `}}`)
+			pe := classify(tt.status, nil, body, time.Now())
+			if pe.Kind != tt.want {
+				t.Fatalf("kind = %v, want %v (%v)", pe.Kind, tt.want, pe)
 			}
 		})
 	}

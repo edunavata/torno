@@ -45,6 +45,7 @@ func TestStreamHTTPStatus(t *testing.T) {
 		{"429 own limit", 429, "error_429_own.json", http.Header{"Retry-After": {"7"}}, llm.KindRateLimit, "HTTP 429"},
 		{"402", 402, "error_402.json", nil, llm.KindNoCredits, "insufficient credits"},
 		{"404 no endpoints", 404, "error_404_no_endpoints.json", nil, llm.KindModelUnavailable, "No endpoints found"},
+		{"400 context length", 400, "error_400_context_length.json", nil, llm.KindContextLength, "maximum context length"},
 		{"502", 502, "error_502.json", nil, llm.KindTransient, "DeepInfra"},
 		{"408", 408, "error_502.json", nil, llm.KindTransient, "HTTP 408"},
 		{"401", 401, "error_402.json", nil, llm.KindFatal, "HTTP 401"},

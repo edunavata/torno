@@ -17,6 +17,7 @@ const (
 	KindRateLimit                         // our own rate limit
 	KindNoCredits                         // out of paid credits
 	KindModelUnavailable                  // model missing or without the needed features
+	KindContextLength                     // request bigger than the model window: compacting, not retrying, may help
 )
 
 // ProviderError is a failed provider request. Classification is the provider's

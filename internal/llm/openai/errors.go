@@ -69,10 +69,21 @@ func kindOf(pe *llm.ProviderError) llm.ErrorKind {
 	case s == http.StatusNotFound,
 		s == http.StatusBadRequest && strings.Contains(pe.Message, "No endpoints found"):
 		return llm.KindModelUnavailable
+	case s == http.StatusBadRequest && isContextLength(pe.Message):
+		return llm.KindContextLength
 	case s == http.StatusRequestTimeout, s >= 500:
 		return llm.KindTransient
 	}
 	return llm.KindFatal
+}
+
+// isContextLength reports whether a 400 message says the request is bigger than
+// the model window, which OpenRouter sends as "This model's maximum context
+// length is N tokens" or "context length exceeded".
+func isContextLength(msg string) bool {
+	m := strings.ToLower(msg)
+	return strings.Contains(m, "context length") ||
+		(strings.Contains(m, "maximum") && strings.Contains(m, "length"))
 }
 
 // parseRetryAfter accepts delta-seconds or an HTTP date; anything else is 0.
