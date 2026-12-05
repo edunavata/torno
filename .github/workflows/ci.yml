@@ -20,5 +20,8 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+      # ubuntu-latest blocks unprivileged user namespaces; the sandbox tests need them.
+      - run: sudo apt-get install -y bubblewrap
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: make check
       - run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...

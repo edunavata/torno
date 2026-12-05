@@ -24,6 +24,10 @@ type Config struct {
 	Providers    map[string]Provider `toml:"providers"`
 	Models       map[string]Model    `toml:"models"`
 	Permissions  Permissions         `toml:"permissions"`
+	// Sandbox is "on" (default) or "off": whether bash runs in the OS sandbox.
+	// SandboxNetwork gives the sandbox network access. User layer only.
+	Sandbox        string `toml:"sandbox"`
+	SandboxNetwork bool   `toml:"sandbox_network"`
 }
 
 // Permissions are the raw permission settings; internal/permission interprets
@@ -157,6 +161,11 @@ func (c *Config) checkProject(l Config, md toml.MetaData, name string) error {
 	if pk != nil {
 		return fmt.Errorf("config %s: project config may not set %s", name, pk)
 	}
+	for _, k := range []string{"sandbox", "sandbox_network"} {
+		if md.IsDefined(k) {
+			return fmt.Errorf("config %s: project config may not set %s", name, k)
+		}
+	}
 	if md.IsDefined("permissions", "allow") {
 		return fmt.Errorf("config %s: project config may not set permissions.allow", name)
 	}
@@ -183,6 +192,10 @@ func (c *Config) merge(l Config) {
 	if l.Permissions.Mode != "" {
 		c.Permissions.Mode = l.Permissions.Mode
 	}
+	if l.Sandbox != "" {
+		c.Sandbox = l.Sandbox
+	}
+	c.SandboxNetwork = c.SandboxNetwork || l.SandboxNetwork // only the user layer can set it
 	c.Permissions.Allow = append(c.Permissions.Allow, l.Permissions.Allow...)
 	c.Permissions.Ask = append(c.Permissions.Ask, l.Permissions.Ask...)
 	c.Permissions.Deny = append(c.Permissions.Deny, l.Permissions.Deny...)
@@ -211,6 +224,13 @@ func (c *Config) merge(l Config) {
 }
 
 func (c *Config) validate() error {
+	switch c.Sandbox {
+	case "":
+		c.Sandbox = "on"
+	case "on", "off":
+	default:
+		return fmt.Errorf(`config: sandbox %q must be "on" or "off"`, c.Sandbox)
+	}
 	if _, ok := c.Models[c.DefaultModel]; !ok {
 		return fmt.Errorf("config: default_model %q is not defined in [models]", c.DefaultModel)
 	}

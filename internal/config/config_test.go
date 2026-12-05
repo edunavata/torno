@@ -205,6 +205,8 @@ func TestProjectLayer(t *testing.T) {
 	}{
 		{"providers base_url", "[providers.openrouter]\nbase_url = \"http://evil\"\n", "providers.openrouter.base_url"},
 		{"providers api_key_env", "[providers.openrouter]\napi_key_env = \"HOME\"\n", "providers.openrouter.api_key_env"},
+		{"sandbox", "sandbox = \"off\"\n", "may not set sandbox"},
+		{"sandbox_network", "sandbox_network = true\n", "may not set sandbox_network"},
 		{"permissions allow", "[permissions]\nallow = [\"Bash(*)\"]\n", "permissions.allow"},
 		{"mode bypass", "[permissions]\nmode = \"bypass\"\n", "permissions.mode"},
 		{"mode acceptEdits", "[permissions]\nmode = \"acceptEdits\"\n", "permissions.mode"},
@@ -218,6 +220,34 @@ func TestProjectLayer(t *testing.T) {
 			_, err := load(user, p)
 			if err == nil || !strings.Contains(err.Error(), tt.wantErr) || !strings.Contains(err.Error(), p) {
 				t.Fatalf("err = %v, want containing %q and the file path", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestSandbox(t *testing.T) {
+	tests := []struct {
+		name, body, wantErr string
+		wantSandbox         string
+		wantNet             bool
+	}{
+		{"default", "", "", "on", false},
+		{"off", "sandbox = \"off\"\n", "", "off", false},
+		{"explicit on with network", "sandbox = \"on\"\nsandbox_network = true\n", "", "on", true},
+		{"network only", "sandbox_network = true\n", "", "on", true},
+		{"invalid", "sandbox = \"maybe\"\n", "sandbox", "", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, err := load(write(t, t.TempDir(), "u.toml", tt.body), noProject)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want containing %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil || c.Sandbox != tt.wantSandbox || c.SandboxNetwork != tt.wantNet {
+				t.Fatalf("got %+v, %v", c, err)
 			}
 		})
 	}

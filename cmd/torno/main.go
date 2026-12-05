@@ -121,6 +121,10 @@ func build(ctx context.Context, o buildOpts) (*agent.Agent, string, func(), erro
 	if err != nil {
 		return nil, "", nil, fmt.Errorf("load config: %w", err)
 	}
+	sh, err := pickShell(ctx, cfg, cwd, shell.BwrapUsable)
+	if err != nil {
+		return nil, "", nil, err
+	}
 	if alias == "" {
 		alias = cfg.DefaultModel
 	}
@@ -169,7 +173,7 @@ func build(ctx context.Context, o buildOpts) (*agent.Agent, string, func(), erro
 	for _, t := range []tool.Tool{
 		builtin.NewRead(cwd, files), builtin.NewGlob(cwd), builtin.NewGrep(cwd),
 		builtin.NewEdit(cwd, files, snap), builtin.NewWrite(cwd, files, snap),
-		builtin.NewBash(cwd, shell.Local{Strip: keyEnvs(cfg)}),
+		builtin.NewBash(cwd, sh),
 	} {
 		if err := reg.Register(t); err != nil {
 			return nil, "", nil, err
@@ -194,6 +198,23 @@ func build(ctx context.Context, o buildOpts) (*agent.Agent, string, func(), erro
 		System: agent.SystemPrompt(cwd, reg, instr), MaxRetries: retries, MaxTurns: maxTurns,
 		History: history, Recorder: w.Recorder(), Checkpoints: snaps,
 	}), chain[0].ID, func() { w.Close() }, nil
+}
+
+// pickShell chooses the bash implementation: the bwrap sandbox, or plain Local
+// when the user config says sandbox = "off". With the sandbox on and unusable
+// it is an error: nothing runs unsandboxed unless the user asked for it.
+func pickShell(ctx context.Context, cfg *config.Config, cwd string, usable func(context.Context) error) (shell.Shell, error) {
+	strip := keyEnvs(cfg)
+	if cfg.Sandbox == "off" {
+		slog.Warn("bash sandbox is off: commands run with all your user's permissions")
+		return shell.Local{Strip: strip}, nil
+	}
+	if err := usable(ctx); err != nil {
+		return nil, fmt.Errorf("bash sandbox unavailable: %w\n"+
+			"Without it, commands the model runs can read and change anything your user can.\n"+
+			"Install bubblewrap, or set sandbox = \"off\" in ~/.config/torno/config.toml to run unsandboxed.", err)
+	}
+	return shell.Bwrap{Strip: strip, Root: cwd, Network: cfg.SandboxNetwork}, nil
 }
 
 // setupLogging sends JSON logs to a per-session file and warnings to stderr.

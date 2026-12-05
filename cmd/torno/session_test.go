@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -144,5 +146,42 @@ func TestReadMetaFirstLineOnly(t *testing.T) {
 	}
 	if got, err := findSession(dir, "/a/b", "", true); err != nil || got != "s" {
 		t.Errorf("continue = %q, %v", got, err)
+	}
+}
+
+func TestPickShell(t *testing.T) {
+	bad := func(context.Context) error { return errors.New("no userns") }
+	good := func(context.Context) error { return nil }
+	tests := []struct {
+		name    string
+		sandbox string
+		usable  func(context.Context) error
+		want    string // "bwrap", "local" or "error"
+	}{
+		{"on usable", "on", good, "bwrap"},
+		{"on unusable", "on", bad, "error"},
+		{"off unusable", "off", bad, "local"},
+		{"off usable", "off", good, "local"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sh, err := pickShell(context.Background(), &config.Config{Sandbox: tt.sandbox, SandboxNetwork: true}, "/w", tt.usable)
+			switch got := sh.(type) {
+			case shell.Bwrap:
+				if tt.want != "bwrap" || !got.Network || got.Root != "/w" {
+					t.Fatalf("got %+v", got)
+				}
+			case shell.Local:
+				if tt.want != "local" {
+					t.Fatalf("got %+v", got)
+				}
+			default:
+				want := "bash sandbox unavailable: no userns\nWithout it, commands the model runs can read and change anything your user can.\n" +
+					"Install bubblewrap, or set sandbox = \"off\" in ~/.config/torno/config.toml to run unsandboxed."
+				if tt.want != "error" || err == nil || err.Error() != want {
+					t.Fatalf("got %v, %v", sh, err)
+				}
+			}
+		})
 	}
 }
