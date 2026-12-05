@@ -9,8 +9,13 @@
       "Bash(git push origin --delete t*)",
       "Bash(git worktree remove *)"
     ],
+    "ask": [
+      "Bash(git push --force*)",
+      "Bash(git push * --force*)",
+      "Bash(git push -f*)",
+      "Bash(git push * -f*)"
+    ],
     "deny": [
-      "Bash(git push *)",
       "Read(./.env)"
     ]
   }
