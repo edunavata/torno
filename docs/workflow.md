@@ -50,3 +50,38 @@ How a task (Tn in TASKS.md) is executed by the agent, and what the human does.
 
 - Wait ~20s before `gh run watch` so CI has started.
 - Parallel tasks touching the same package close in order, with a rebase.
+
+## run-task.sh
+
+One command per task: worktree, one or two sessions, `make check`, report.
+
+```
+scripts/run-task.sh 55 run-task-script spec.md [--model M] [--max-turns T]
+```
+
+- Run from the main checkout. The script fetches, then creates `../torno-tN` on
+  branch `tN-<slug>` from `origin/main`, and stops if the directory or the branch
+  already exists.
+- In the worktree it runs `torno -p <spec>` with `--permission-mode acceptEdits`,
+  `--max-turns T`, `--allow 'Bash(make check)'`, `--allow 'Bash(go *)'` and
+  `--output-format json`. Defaults: `deepseek/deepseek-v4.1-flash`
+  (`TORNO_TASK_MODEL`) and 100 turns; the binary is `TORNO_BIN` or `torno-stable`.
+  The json result of each run goes to `~/.cache/run-task/tN-runN.json`.
+- A run that ends on max turns gets ONE fresh session, told to inspect the diff,
+  re-read the spec and finish. `--continue` is never used.
+- `make check` then runs outside torno. A report of at most 60 lines (task, model,
+  turns, cost and exit reason per run, `git diff --stat`, the check result and the
+  last summary) goes to `~/.cache/run-task/tN.txt` and to the clipboard.
+- Closing: `y` stages everything, commits with the message taken from the run
+  summary (or one you type), rebases on `origin/main`, pushes with
+  `--force-with-lease`, waits 20s, watches CI and runs `scripts/close-task.sh`.
+  `e` prints the `codex exec --sandbox workspace-write` command for the same spec
+  and does nothing else; any other answer leaves the worktree in place.
+- Needs `python3` or `jq` to read the run json.
+
+## clip.sh
+
+`scripts/clip.sh < file` copies the file to the clipboard with the first
+transport that works: `wl-copy`, `xclip -selection clipboard`, `xsel -b`, or an
+OSC 52 escape on `/dev/tty` (wrapped in a DCS passthrough under tmux, so it also
+works over ssh). It prints the path it copied from, or `-` when stdin is a pipe.
