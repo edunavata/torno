@@ -28,8 +28,18 @@ type Config struct {
 	// SandboxNetwork gives the sandbox network access. User layer only.
 	Sandbox        string `toml:"sandbox"`
 	SandboxNetwork bool   `toml:"sandbox_network"`
+	// Compaction holds the automatic history compaction settings. User layer only.
+	Compaction Compaction `toml:"compaction"`
 	// DefaultModelFromProject records that the project layer set default_model.
 	DefaultModelFromProject bool `toml:"-"`
+}
+
+// Compaction groups the settings of automatic history compaction.
+type Compaction struct {
+	// Threshold is the fraction of the model's context window at which the
+	// history is summarized, or -1 to disable compaction. 0 is invalid: it
+	// means no layer set the key.
+	Threshold float64 `toml:"threshold"`
 }
 
 // Permissions are the raw permission settings; internal/permission interprets
@@ -153,6 +163,13 @@ func decode(data []byte, c *Config, name string, project bool) error {
 			return err
 		}
 	}
+	// compaction.threshold is checked per layer, not in validate: 0 is invalid,
+	// and only the metadata tells it apart from a layer that omits the key.
+	if md.IsDefined("compaction", "threshold") {
+		if t := l.Compaction.Threshold; t != -1 && !(t > 0 && t < 1) {
+			return fmt.Errorf("config %s: compaction.threshold %v must be -1 (disabled) or between 0 and 1", name, t)
+		}
+	}
 	c.merge(l)
 	if project && l.DefaultModel != "" {
 		c.DefaultModelFromProject = true
@@ -180,6 +197,9 @@ func (c *Config) checkProject(l Config, md toml.MetaData, name string) error {
 	}
 	if md.IsDefined("permissions", "allow") {
 		return fmt.Errorf("config %s: project config may not set permissions.allow", name)
+	}
+	if md.IsDefined("compaction", "threshold") {
+		return fmt.Errorf("config %s: compaction.threshold: project config may not set it", name)
 	}
 	if m := l.Permissions.Mode; m != "" && m != "default" && m != "plan" {
 		return fmt.Errorf("config %s: permissions.mode %q not allowed in project config (only default or plan)", name, m)
@@ -214,6 +234,10 @@ func (c *Config) merge(l Config) {
 		c.Sandbox = l.Sandbox
 	}
 	c.SandboxNetwork = c.SandboxNetwork || l.SandboxNetwork // only the user layer can set it
+	// Only the user layer can set the threshold; 0 means no layer did.
+	if l.Compaction.Threshold != 0 {
+		c.Compaction.Threshold = l.Compaction.Threshold
+	}
 	c.Permissions.Allow = append(c.Permissions.Allow, l.Permissions.Allow...)
 	c.Permissions.Ask = append(c.Permissions.Ask, l.Permissions.Ask...)
 	c.Permissions.Deny = append(c.Permissions.Deny, l.Permissions.Deny...)

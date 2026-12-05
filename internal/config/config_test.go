@@ -279,6 +279,7 @@ func TestProjectLayer(t *testing.T) {
 		{"redefined user alias", "[models.mine-x]\nprovider = \"mine\"\nid = \"x/y\"\n", "models.mine-x"},
 		{"reasoning_effort", "[models.new]\nprovider = \"openrouter\"\nid = \"x/y\"\nreasoning_effort = \"high\"\n", "models.new.reasoning_effort"},
 		{"allow_paid_fallback", "[models.new]\nprovider = \"openrouter\"\nid = \"x/y\"\nallow_paid_fallback = true\n", "models.new.allow_paid_fallback"},
+		{"compaction threshold", "[compaction]\nthreshold = 0.5\n", "compaction.threshold"},
 		{"alias on unknown provider", "[models.new]\nprovider = \"nope\"\nid = \"x/y\"\n", "unknown provider"},
 	}
 	for _, tt := range tests {
@@ -329,5 +330,49 @@ func TestAllowPaidFallbackAndProjectDefault(t *testing.T) {
 	p := write(t, t.TempDir(), "p.toml", "default_model = \"gemma-free\"\n")
 	if c, err = load(user, p); err != nil || !c.DefaultModelFromProject {
 		t.Fatalf("project default_model: %+v, %v", c, err)
+	}
+}
+
+func TestCompactionThreshold(t *testing.T) {
+	tests := []struct {
+		name, body, wantErr string
+		want                float64
+	}{
+		{"default", "", "", 0.80},
+		{"valid", "[compaction]\nthreshold = 0.5\n", "", 0.5},
+		{"valid near one", "[compaction]\nthreshold = 0.999\n", "", 0.999},
+		{"disabled", "[compaction]\nthreshold = -1\n", "", -1},
+		{"zero", "[compaction]\nthreshold = 0\n", "compaction.threshold", 0},
+		{"one", "[compaction]\nthreshold = 1\n", "compaction.threshold", 0},
+		{"above one", "[compaction]\nthreshold = 1.5\n", "compaction.threshold", 0},
+		{"below disabled", "[compaction]\nthreshold = -2\n", "compaction.threshold", 0},
+		{"not a number", "[compaction]\nthreshold = \"0.8\"\n", "parse config", 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, err := load(write(t, t.TempDir(), "u.toml", tt.body), noProject)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want containing %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil || c.Compaction.Threshold != tt.want {
+				t.Fatalf("threshold = %v, %v; want %v", c.Compaction.Threshold, err, tt.want)
+			}
+		})
+	}
+}
+
+func TestCompactionProjectLayerRejected(t *testing.T) {
+	user := write(t, t.TempDir(), "user.toml", "[compaction]\nthreshold = 0.5\n")
+	c, err := load(user, noProject)
+	if err != nil || c.Compaction.Threshold != 0.5 {
+		t.Fatalf("user layer: %+v, %v", c, err)
+	}
+	p := write(t, t.TempDir(), "p.toml", "[compaction]\nthreshold = 0.9\n")
+	if _, err := load(user, p); err == nil || !strings.Contains(err.Error(), "compaction.threshold") ||
+		!strings.Contains(err.Error(), "may not set") || !strings.Contains(err.Error(), p) {
+		t.Fatalf("err = %v, want the project rejection naming %s", err, p)
 	}
 }

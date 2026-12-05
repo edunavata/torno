@@ -196,17 +196,25 @@ func build(ctx context.Context, o buildOpts) (*agent.Agent, string, func(), erro
 	if err != nil {
 		return nil, "", nil, err
 	}
-	a, err := agent.New(agent.Config{
+	a, err := agent.New(tuning(cfg, alias, agent.Config{
 		Before:   permission.Before(checker),
-		Provider: client, Tools: reg, Model: chain[0], Fallbacks: chain[1:], AllowPaidFallback: cfg.Models[alias].AllowPaidFallback, SessionID: sessionID,
+		Provider: client, Tools: reg, Model: chain[0], Fallbacks: chain[1:], SessionID: sessionID,
 		System: agent.SystemPrompt(cwd, reg, instr), MaxRetries: retries, MaxTurns: maxTurns,
 		History: history, HistoryIDs: historyIDs, Recorder: w.Recorder(), Checkpoints: snaps,
-	})
+	}))
 	if err != nil {
 		return nil, "", nil, err
 	}
 	ok = true
 	return a, chain[0].ID, func() { w.Close() }, nil
+}
+
+// tuning overlays on the agent configuration the settings that only the user
+// layer of the config file may set: compaction and paid fallback.
+func tuning(cfg *config.Config, alias string, ac agent.Config) agent.Config {
+	ac.AllowPaidFallback = cfg.Models[alias].AllowPaidFallback
+	ac.CompactThreshold = cfg.Compaction.Threshold
+	return ac
 }
 
 // checkProjectDefault refuses a default model the project config chose when it

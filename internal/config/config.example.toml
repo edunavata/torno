@@ -5,7 +5,8 @@
 # by name; a model you redefine replaces the default entry as a whole.
 # API keys never go in a file: name the environment variable in api_key_env.
 # The project layer may not set providers.*, permissions.allow, sandbox,
-# reasoning_effort or allow_paid_fallback: those belong to the user.
+# compaction.threshold, reasoning_effort or allow_paid_fallback: those belong
+# to the user.
 
 default_model = "glm-flash"
 
@@ -75,3 +76,9 @@ id       = "anthropic/claude-sonnet-5.5"
 mode = "default"
 # allow = ["Bash(go test *)", "Bash(go build *)"]
 # deny  = ["Bash(git push *)"]
+
+# Compaction. threshold is the fraction of the model's context window at which
+# the history is summarized; -1 disables compaction. User layer only, so a
+# project file that sets it is a load error (like sandbox).
+[compaction]
+threshold = 0.80

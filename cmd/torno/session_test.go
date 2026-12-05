@@ -189,6 +189,42 @@ func TestPickShell(t *testing.T) {
 	}
 }
 
+func TestCompactThresholdReachesAgent(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	path := filepath.Join(home, ".config", "torno", "config.toml")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeUser := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// load reads the user file just written and returns what build hands the agent.
+	load := func() agent.Config {
+		t.Helper()
+		cfg, err := config.Load(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tuning(cfg, cfg.DefaultModel, agent.Config{MaxTurns: 3})
+	}
+	writeUser("")
+	if ac := load(); ac.CompactThreshold != 0.80 || ac.MaxTurns != 3 {
+		t.Fatalf("default agent.Config = %+v", ac)
+	}
+	writeUser("[compaction]\nthreshold = -1\n")
+	if ac := load(); ac.CompactThreshold != -1 {
+		t.Fatalf("disabled agent.Config = %+v", ac)
+	}
+	writeUser("[compaction]\nthreshold = 0.25\n")
+	if ac := load(); ac.CompactThreshold != 0.25 {
+		t.Fatalf("custom agent.Config = %+v", ac)
+	}
+}
+
 func TestCheckProjectDefault(t *testing.T) {
 	price := func(p float64) agent.ModelRef {
 		return agent.ModelRef{ID: "v/m", Info: catalog.Model{CompletionPrice: p}}
