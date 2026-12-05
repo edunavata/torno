@@ -185,6 +185,24 @@ unwrapped:
 	return strings.Join(words, " "), rawText
 }
 
+// suffixes returns the normalized form of every proper suffix of the words of
+// text and of rawText, so a wrapper before the real command does not hide it.
+// Words are split on spaces: a quoted space only adds keys, which is the safe side.
+func suffixes(text, rawText string) []string {
+	var out []string
+	for _, s := range []string{text, rawText} {
+		words := strings.Split(s, " ")
+		for i := 1; s != "" && i < len(words); i++ {
+			t, raw := normalizeCommand(words[i:])
+			out = append(out, strings.Join(words[i:], " "), t)
+			if raw != "" {
+				out = append(out, raw)
+			}
+		}
+	}
+	return out
+}
+
 func baseCmd(w string) string {
 	if !strings.Contains(w, "/") {
 		return w

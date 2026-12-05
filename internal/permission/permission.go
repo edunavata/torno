@@ -58,6 +58,7 @@ type Rules struct {
 
 type rule struct {
 	tool, pattern string // pattern "" matches every call of the tool
+	alt           string // pattern taken against the resolved root, when it differs
 	src           string
 }
 
@@ -83,8 +84,9 @@ func parseAll(list []string) ([]rule, error) {
 }
 
 // normalize makes the pattern of a path tool rule absolute: relative patterns
-// are taken against root and "~/" against the home directory.
-func (r *rule) normalize(root string) {
+// are taken against root (and against realRoot, kept in alt) and "~/" against
+// the home directory.
+func (r *rule) normalize(root, realRoot string) {
 	if r.pattern == "" || !isPathTool(r.tool) {
 		return
 	}
@@ -94,13 +96,17 @@ func (r *rule) normalize(root string) {
 			r.pattern = filepath.Join(home, r.pattern[1:])
 		}
 	case !filepath.IsAbs(r.pattern):
+		if realRoot != root {
+			r.alt = filepath.Join(realRoot, r.pattern)
+		}
 		r.pattern = filepath.Join(root, r.pattern)
 	}
 }
 
 // match reports whether the rule applies to a call of tool name with key.
 func (r rule) match(name, key string) bool {
-	return strings.EqualFold(r.tool, name) && (r.pattern == "" || wildcard(r.pattern, key))
+	return strings.EqualFold(r.tool, name) &&
+		(r.pattern == "" || wildcard(r.pattern, key) || (r.alt != "" && wildcard(r.alt, key)))
 }
 
 // wildcard matches s against p where "*" (or "**") matches any run of
@@ -163,7 +169,7 @@ func New(mode Mode, tools *tool.Registry, root string, layers ...Rules) (*Checke
 				return nil, err
 			}
 			for i := range rs {
-				rs[i].normalize(root)
+				rs[i].normalize(root, c.realRoot)
 			}
 			*dst.to = append(*dst.to, rs...)
 		}
@@ -211,10 +217,15 @@ func (c *Checker) Check(call llm.ToolCall) Decision {
 }
 
 func (c *Checker) decideBash(s subcommand) Decision {
+	// allow matches the full command only; deny and ask also see every suffix,
+	// so wrappers (exec, timeout 5, nice -n 5, builtin command) cannot hide it.
+	allowKey := s.text
+	keys := []string{s.text}
 	if s.rawText != "" {
-		return c.decideKeys(bashTool, s.readOnly, s.text, s.rawText)
+		allowKey = s.rawText
+		keys = append(keys, s.rawText)
 	}
-	return c.decideKeys(bashTool, s.readOnly, s.text)
+	return c.decideKeys(bashTool, s.readOnly, allowKey, append(keys, suffixes(s.text, s.rawText)...)...)
 }
 
 // decideRedirect decides a redirect target (name is "read" or "write") like the
@@ -238,9 +249,6 @@ func (c *Checker) decideRedirect(name, r string) Decision {
 	out := Decision{Kind: Allow}
 	for _, p := range targets {
 		d := c.decide(name, p, name == "read")
-		if rule, ok := first(c.den, name, realPath(filepath.Clean(p), 0)); ok {
-			d = Decision{Deny, "denied by rule " + rule.src}
-		}
 		if d.Kind > out.Kind || out.Reason == "" {
 			out = d
 		}
@@ -280,14 +288,21 @@ func (c *Checker) globCandidates(p string) (paths []string, ok bool) {
 	return paths, true
 }
 
-// decide order: deny rules, plan mode, protected paths (ask, even in bypass),
+// decide order (deny and ask rules see the given and the symlink-resolved path,
+// allow rules only the resolved one): deny rules, plan mode, protected paths (ask, even in bypass),
 // bypass, ask rules, allow rules, outside working directory (ask), then the
 // mode default.
 func (c *Checker) decide(name, key string, readOnly bool) Decision {
-	return c.decideKeys(name, readOnly, key)
+	if key == "" || !isPathTool(name) {
+		return c.decideKeys(name, readOnly, key, key)
+	}
+	real := realPath(filepath.Clean(key), 0)
+	return c.decideKeys(name, readOnly, real, key, real)
 }
 
-func (c *Checker) decideKeys(name string, readOnly bool, keys ...string) Decision {
+// decideKeys decides a call whose deny and ask rules are tried on every key
+// (the first is the path for path tools) and whose allow rules on allowKey only.
+func (c *Checker) decideKeys(name string, readOnly bool, allowKey string, keys ...string) Decision {
 	if r, ok := first(c.den, name, keys...); ok {
 		return Decision{Deny, "denied by rule " + r.src}
 	}
@@ -304,9 +319,9 @@ func (c *Checker) decideKeys(name string, readOnly bool, keys ...string) Decisio
 	if r, ok := first(c.ask, name, keys...); ok {
 		return Decision{Ask, "ask rule " + r.src}
 	}
-	// allow matches only the last key (the path-qualified form when there is one),
-	// so ./git does not inherit Bash(git *); deny and ask also see the normalized form.
-	if r, ok := first(c.allow, name, keys[len(keys)-1]); ok {
+	// allow matches only allowKey (the path-qualified form for bash when there is
+	// one, so ./git does not inherit Bash(git *); the resolved path for path tools).
+	if r, ok := first(c.allow, name, allowKey); ok {
 		return Decision{Allow, "allowed by rule " + r.src}
 	}
 	if !inside {
