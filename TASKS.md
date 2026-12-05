@@ -49,3 +49,14 @@ Decisions: docs/decisions.md. In this batch the orchestrator marks tasks [x] in 
 - [x] T28 sandbox (H4 brought forward, Linux only): bash runs under bubblewrap, writes only in the working directory and /tmp, protected paths read-only, network off unless `sandbox_network = true`; without a usable bwrap torno refuses to start unless the user config sets `sandbox = "off"`. Done when: a write to ~ fails inside the sandbox and a network call fails with network off. (after T27)
 
 Order: T21, T22, T24, T25, T26 in parallel | T23 | T27 | T28.
+
+## H3a. Reasoning effort and cost guards
+Decisions: docs/decisions.md D-020 to D-024. The orchestrator marks tasks [x] in one chore commit per wave.
+- [ ] T29 llm+openai: `Request.Reasoning` (effort) sent as `reasoning: {effort}` only when set. Done when: an httptest test asserts the body with the field and without the key when empty.
+- [ ] T30 config: `reasoning_effort` on `[models.*]`, passed to the agent through ModelRef and sent on every request of that model. Done when: table test for valid, invalid and project-layer values. (after T29)
+- [ ] T31 catalog+cmd/torno: at startup each chain model's effort is checked against the catalog's supported efforts; an unsupported value fails startup naming the model and the allowed values; a model without reasoning support rejects any value. Done when: tests for a supported value, an unsupported one and a model without reasoning. (after T30)
+- [ ] T32 agent+config: `allow_paid_fallback` on an alias, user layer only; with it a free model may fall back to a paid one priced at most $0.40 per 1M output tokens, after normal retries. Fallbacks above the ceiling are skipped at startup; a project default_model above it fails unless chosen with --model. Done when: tests for the flag, the ceiling and the project default_model.
+- [ ] T33 agent: the ModelFallback event and its log line carry the source and target prices; headless prints them. Done when: a test asserts both prices from the catalog. (after T32)
+- [ ] T34 docs+config: design.md model table and config.example.toml aliases updated from the catalog cache (deepseek-v4.1-flash as coder, minimax-m3.1-flash as explorer, sonnet only as an explicit --model choice). Done when: every price in the table matches the cache. (after T31, T32)
+
+Order: T29, T32 in parallel | T30 | T31, T33 | T34.

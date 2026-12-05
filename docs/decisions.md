@@ -133,3 +133,38 @@ One entry per decision: date, task, context, decision, alternatives, why, revers
 - Decision: `--new-session` against TIOCSTI keystroke injection; `--unshare-all` with `--die-with-parent`, so killing the process group still stops everything; GOCACHE moves to /tmp/torno-go-build because the host cache is read-only; CI installs bubblewrap and lifts the AppArmor user namespace restriction so the sandbox tests really run.
 - Known limit: a protected path that does not exist yet (for example .git before `git init`) is not mounted read-only, so the command that creates it can write into it during that call.
 - Reversible: yes.
+
+## D-020 2026-12-05 H3a: no automatic model routing in v0 (Edu)
+- Context: a proposal to route each user turn to a planner, coder, explorer or cheap model with a classifier.
+- Decision: roles stay manual aliases chosen with --model; a classifier waits for H5 evaluation data. The model never changes inside a chain of tool calls.
+- Alternatives: a per-turn classifier now; routing only for subagents.
+- Why: the savings are unmeasured, switching models loses the prompt cache, and design.md lists routing as later.
+- Reversible: yes.
+
+## D-021 2026-12-05 H3a: free to paid fallback only by opt-in, under a price ceiling (Edu)
+- Context: free models hit rate limits; today a free model never falls back to a paid one.
+- Decision: `allow_paid_fallback = true` on an alias in the user config lets a free model fall back to a paid model priced at most $0.40 per 1M output tokens, after normal retries. The project config cannot set it.
+- Alternatives: never (as before); always.
+- Why: a stalled agent is worse than a few cents, but spending must stay explicit and bounded.
+- Reversible: yes.
+
+## D-022 2026-12-05 H3a: paid models within the budget (Edu)
+- Context: a $13 budget and new cheap models in the catalog.
+- Decision: add deepseek-v4.1-flash as coder and minimax-m3.1-flash as explorer aliases. Sonnet 5.5 is used only when chosen explicitly with --model, never as a fallback. Models are chosen by catalog prices and H5 results, not by benchmark numbers from outside sources.
+- Alternatives: keep the current aliases only.
+- Why: one long session on a $2/$10 model can spend the budget.
+- Reversible: yes.
+
+## D-023 2026-12-05 H3a: reasoning effort per alias, checked against the catalog (Edu)
+- Context: many models reason by default at high effort, which multiplies output tokens in tool loops.
+- Decision: `reasoning_effort` on an alias, checked at startup against the catalog's supported efforts; `low` on the default alias, `high` on the rest.
+- Alternatives: leave provider defaults.
+- Why: lower cost and latency where the work is simple; an unsupported value fails early instead of being ignored by the provider.
+- Reversible: yes.
+
+## D-024 2026-12-05 H3a: the price ceiling also guards fallbacks and the project default
+- Context: D-022 says an expensive model runs only when chosen explicitly.
+- Decision: at startup every fallback above $0.40 per 1M output tokens is skipped with a warning, also between paid models; a default_model set by the project config above the ceiling fails startup unless --model is given. The primary model chosen by the user is not limited.
+- Alternatives: limit only the free to paid step.
+- Why: otherwise a fallback list or a cloned repository could make an expensive model run without the user choosing it.
+- Reversible: yes.
