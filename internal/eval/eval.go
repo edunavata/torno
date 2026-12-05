@@ -45,6 +45,7 @@ func Load(root, name string) (Scenario, error) {
 // Options configure a run.
 type Options struct {
 	Torno      string        // torno binary; empty means "torno" from PATH
+	TornoArgs  []string      // extra torno arguments, appended to the command line
 	Models     []string      // models to run; empty means the model torno is configured with
 	MaxTurns   int           // --max-turns; 0 means the configured default
 	MaxCostUSD float64       // dollar budget per run; 0 means no budget
@@ -103,7 +104,7 @@ func runOne(ctx context.Context, sc Scenario, opt Options, model string) Result 
 
 	runCtx, stopRun := withTimeout(ctx, opt.Timeout)
 	start := time.Now()
-	out, over, err := runTorno(runCtx, dir, opt, tornoArgs(strings.TrimSpace(string(prompt)), model, opt.MaxTurns))
+	out, over, err := runTorno(runCtx, dir, opt, tornoArgs(strings.TrimSpace(string(prompt)), model, opt.MaxTurns, opt.TornoArgs))
 	res.Duration = time.Since(start)
 	stopRun()
 	switch {
@@ -269,8 +270,9 @@ func runTorno(ctx context.Context, dir string, opt Options, args []string) (outc
 	return out, false, nil
 }
 
-// tornoArgs builds the command line of one run.
-func tornoArgs(prompt, model string, maxTurns int) []string {
+// tornoArgs builds the command line of one run: the arguments the runner owns
+// first, then extra (Options.TornoArgs) last, so they can override them.
+func tornoArgs(prompt, model string, maxTurns int, extra []string) []string {
 	args := []string{"-p", prompt, "--output-format", "stream-json"}
 	if maxTurns > 0 {
 		args = append(args, "--max-turns", strconv.Itoa(maxTurns))
@@ -278,7 +280,7 @@ func tornoArgs(prompt, model string, maxTurns int) []string {
 	if model != "" {
 		args = append(args, "--model", model)
 	}
-	return args
+	return append(args, extra...)
 }
 
 // tornoBin returns the binary to run. A relative path is made absolute, because

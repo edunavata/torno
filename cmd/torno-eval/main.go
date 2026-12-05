@@ -25,15 +25,25 @@ const (
 	defaultMaxCost  = 1.00
 )
 
+// defaultTornoArgs are the arguments a run passes to torno when no --torno-arg
+// was given: the harness is unattended, so a scenario must be allowed to edit
+// its files and to run the Go toolchain without asking.
+var defaultTornoArgs = []string{
+	"--permission-mode", "acceptEdits",
+	"--allow", "Bash(go *)",
+	"--allow", "Bash(gofmt *)",
+}
+
 // options is the parsed command line of one harness run.
 type options struct {
-	Models   []string      // --models; empty means the model torno is configured with
-	Tasks    string        // --tasks, the scenario root
-	Torno    string        // --torno; empty means "torno" from PATH
-	MaxTurns int           // --max-turns
-	MaxCost  float64       // --max-cost, the dollar budget per run
-	JSONL    string        // --jsonl; empty means stdout
-	Timeout  time.Duration // --timeout; 0 means none
+	Models    []string      // --models; empty means the model torno is configured with
+	Tasks     string        // --tasks, the scenario root
+	Torno     string        // --torno; empty means "torno" from PATH
+	TornoArgs []string      // --torno-arg, repeatable; empty means defaultTornoArgs
+	MaxTurns  int           // --max-turns
+	MaxCost   float64       // --max-cost, the dollar budget per run
+	JSONL     string        // --jsonl; empty means stdout
+	Timeout   time.Duration // --timeout; 0 means none
 }
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
@@ -67,7 +77,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	defer stop()
 
 	o := eval.Options{
-		Torno: opt.Torno, Models: opt.Models, MaxTurns: opt.MaxTurns,
+		Torno: opt.Torno, TornoArgs: opt.TornoArgs, Models: opt.Models, MaxTurns: opt.MaxTurns,
 		MaxCostUSD: opt.MaxCost, Timeout: opt.Timeout,
 	}
 	var rs []eval.Result
@@ -107,7 +117,10 @@ func parse(args []string, errw io.Writer) (options, error) {
 		maxCost  = fs.Float64("max-cost", defaultMaxCost, "dollar budget per run")
 		jsonl    = fs.String("jsonl", "", "results `file` (default: stdout)")
 		timeout  = fs.Duration("timeout", 0, "limit for each torno run and verify.sh (0: none)")
+		tornoArg stringList
 	)
+	fs.Var(&tornoArg, "torno-arg",
+		"extra torno `argument`, repeatable (default: "+tornoArgsHelp()+")")
 	if err := fs.Parse(args); err != nil {
 		return options{}, err
 	}
@@ -124,11 +137,34 @@ func parse(args []string, errw io.Writer) (options, error) {
 	case *tasks == "":
 		return options{}, badUsage(errw, "--tasks must not be empty")
 	}
+	// Without --torno-arg the run gets the permissions a scenario needs.
+	if len(tornoArg) == 0 {
+		tornoArg = defaultTornoArgs
+	}
 	return options{
-		Models: splitList(*models), Tasks: *tasks, Torno: *torno,
+		Models: splitList(*models), Tasks: *tasks, Torno: *torno, TornoArgs: tornoArg,
 		MaxTurns: *maxTurns, MaxCost: *maxCost, JSONL: *jsonl, Timeout: *timeout,
 	}, nil
 }
+
+// tornoArgsHelp renders defaultTornoArgs for the help of --torno-arg, quoting
+// the values a shell would have to quote.
+func tornoArgsHelp() string {
+	parts := make([]string, 0, len(defaultTornoArgs))
+	for _, a := range defaultTornoArgs {
+		if strings.ContainsAny(a, " \t") {
+			a = "'" + a + "'"
+		}
+		parts = append(parts, a)
+	}
+	return strings.Join(parts, " ")
+}
+
+// stringList is a repeatable string flag.
+type stringList []string
+
+func (s *stringList) String() string     { return strings.Join(*s, ",") }
+func (s *stringList) Set(v string) error { *s = append(*s, v); return nil }
 
 // badUsage reports a value the flag package cannot check and returns it as the
 // error of parse.

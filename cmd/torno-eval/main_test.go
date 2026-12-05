@@ -27,9 +27,30 @@ func TestParseDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := options{Tasks: defaultTasks, MaxTurns: defaultMaxTurns, MaxCost: defaultMaxCost}
+	want := options{
+		Tasks: defaultTasks, TornoArgs: defaultTornoArgs,
+		MaxTurns: defaultMaxTurns, MaxCost: defaultMaxCost,
+	}
 	if !reflect.DeepEqual(opt, want) {
 		t.Errorf("parse(nil) = %+v, want %+v", opt, want)
+	}
+}
+
+// TestParseTornoArgsDefault checks that the flag help documents the default the
+// run uses when no --torno-arg is given.
+func TestParseTornoArgsDefault(t *testing.T) {
+	var errw bytes.Buffer
+	if _, err := parse([]string{"-h"}, &errw); !errors.Is(err, flag.ErrHelp) {
+		t.Fatalf("parse(-h) = %v, want flag.ErrHelp", err)
+	}
+	help := errw.String()
+	if !strings.Contains(help, "torno-arg") {
+		t.Errorf("help = %q, want the --torno-arg flag", help)
+	}
+	for _, arg := range defaultTornoArgs {
+		if !strings.Contains(help, arg) {
+			t.Errorf("help = %q, want the default argument %q", help, arg)
+		}
 	}
 }
 
@@ -42,22 +63,30 @@ func TestParseFlags(t *testing.T) {
 		{
 			"models list",
 			[]string{"--models", "a, b ,"},
-			options{Models: []string{"a", "b"}, Tasks: defaultTasks, MaxTurns: defaultMaxTurns, MaxCost: defaultMaxCost},
+			options{
+				Models: []string{"a", "b"}, Tasks: defaultTasks, TornoArgs: defaultTornoArgs,
+				MaxTurns: defaultMaxTurns, MaxCost: defaultMaxCost,
+			},
 		},
 		{
 			"empty model entries",
 			[]string{"--models", "a,,b"},
-			options{Models: []string{"a", "b"}, Tasks: defaultTasks, MaxTurns: defaultMaxTurns, MaxCost: defaultMaxCost},
+			options{
+				Models: []string{"a", "b"}, Tasks: defaultTasks, TornoArgs: defaultTornoArgs,
+				MaxTurns: defaultMaxTurns, MaxCost: defaultMaxCost,
+			},
 		},
 		{
 			"every flag",
 			[]string{
 				"--models", "m", "--tasks", "t", "--torno", "/bin/torno",
 				"--max-turns", "5", "--max-cost", "0.25", "--jsonl", "r.jsonl", "--timeout", "90s",
+				"--torno-arg", "--permission-mode", "--torno-arg", "plan",
 			},
 			options{
 				Models: []string{"m"}, Tasks: "t", Torno: "/bin/torno",
-				MaxTurns: 5, MaxCost: 0.25, JSONL: "r.jsonl", Timeout: 90 * time.Second,
+				TornoArgs: []string{"--permission-mode", "plan"},
+				MaxTurns:  5, MaxCost: 0.25, JSONL: "r.jsonl", Timeout: 90 * time.Second,
 			},
 		},
 	}
@@ -201,6 +230,30 @@ func TestRunReportsFailure(t *testing.T) {
 	}
 }
 
+// TestRunPassesDefaultTornoArgs checks that a run without --torno-arg launches
+// torno with the default permissions, so a scenario can build and test its code.
+func TestRunPassesDefaultTornoArgs(t *testing.T) {
+	requireTools(t)
+	root := t.TempDir()
+	writeScenario(t, root, "one")
+	argsLog := filepath.Join(t.TempDir(), "args")
+	t.Setenv("FAKE_TORNO_ARGS", argsLog)
+
+	code := run([]string{"--tasks", root, "--torno", fakeTorno(t), "--models", "a"}, io.Discard, io.Discard)
+	if code != 0 {
+		t.Fatalf("run = %d, want 0", code)
+	}
+
+	got := readLines(t, argsLog)
+	if len(got) < len(defaultTornoArgs) {
+		t.Fatalf("torno args = %q, want the default %q", got, defaultTornoArgs)
+	}
+	tail := got[len(got)-len(defaultTornoArgs):]
+	if !reflect.DeepEqual(tail, defaultTornoArgs) {
+		t.Errorf("torno args = %q, want them to end with %q", got, defaultTornoArgs)
+	}
+}
+
 // requireTools skips the test when a tool the harness shells out to is missing.
 func requireTools(t *testing.T) {
 	t.Helper()
@@ -221,12 +274,16 @@ func writeScenario(t *testing.T, root, name string) {
 	writeFile(t, filepath.Join(dir, "verify.sh"), "#!/usr/bin/env bash\nset -euo pipefail\nexit 0\n")
 }
 
-// fakeTorno writes an executable torno stub that prints one successful
-// stream-json result line, and returns its path.
+// fakeTorno writes an executable torno stub that records its arguments, prints
+// one successful stream-json result line, and returns its path.
 func fakeTorno(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "torno")
-	writeFile(t, path, "#!/usr/bin/env bash\nset -euo pipefail\ncat <<'JSON'\n"+resultStream+"\nJSON\n")
+	writeFile(t, path, `#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$@" > "${FAKE_TORNO_ARGS:-/dev/null}"
+cat <<'JSON'
+`+resultStream+"\nJSON\n")
 	if err := os.Chmod(path, 0o755); err != nil {
 		t.Fatal(err)
 	}

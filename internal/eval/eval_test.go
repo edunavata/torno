@@ -126,6 +126,37 @@ func TestRunPass(t *testing.T) {
 	}
 }
 
+// TestRunPassesTornoArgs checks that Options.TornoArgs reaches the torno command
+// line, after the arguments the runner builds itself.
+func TestRunPassesTornoArgs(t *testing.T) {
+	requireTools(t)
+	root := t.TempDir()
+	sc := writeScenario(t, root, "grant-permissions")
+	argsLog, _, _ := logPaths(t)
+	bin := fakeTorno(t, stream(passStream)+"exit 0\n")
+
+	extra := []string{
+		"--permission-mode", "acceptEdits",
+		"--allow", "Bash(go *)",
+		"--allow", "Bash(gofmt *)",
+	}
+	rs := Run(context.Background(), sc, Options{
+		Torno: bin, TornoArgs: extra, Models: []string{"coder"}, MaxTurns: 5,
+	})
+	if len(rs) != 1 || !rs[0].Pass {
+		t.Fatalf("Run = %+v, want one passing result", rs)
+	}
+
+	want := []string{
+		"-p", "Make the build pass.", "--output-format", "stream-json",
+		"--max-turns", "5", "--model", "coder",
+	}
+	want = append(want, extra...)
+	if got := readLines(t, argsLog); !slices.Equal(got, want) {
+		t.Errorf("torno args = %q, want %q", got, want)
+	}
+}
+
 // TestRunRepoIsAGitRepo checks that torno runs in a copy of repo/ that is a git
 // repository with a clean initial commit.
 func TestRunRepoIsAGitRepo(t *testing.T) {
