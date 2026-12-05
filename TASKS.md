@@ -101,3 +101,13 @@ Order: T46 | T47 | T48, T50 in parallel | T49 | T51.
 
 ## H5b. Verbose output
 - [x] T53 internal/ui/headless + cmd/torno: `-v` / `--verbose` for `torno -p`. With it, headless writes to stderr (never stdout, so json and stream-json stay clean) one compact line per agent event, prefixed `HH:MM:SS`: assistant text and reasoning truncated to 200 chars on one line; `▸ tool <name> <command or compact JSON input, 200 chars>`; `✓ tool` or `✗ tool <error, 200 chars>` for results; retries, model fallbacks with prices, compactions (before→after tokens), permission denials, and usage at turn end. Consecutive text or reasoning deltas are collected into one line. Colors only when stderr is a TTY (`os.Stderr.Stat` `ModeCharDevice`), plain text otherwise. Without `-v` nothing changes. `torno-eval` prints one progress line to stderr per run (`[3/15] dedupe-slice coder: pass 8 turns $0.0012`). Done when: `TestVerboseWritesStderrOnly`, `TestVerboseNoColorWhenNotTTY`, `TestVerboseTruncates`, `TestNoVerboseUnchanged`, `TestRunPrintsProgress` and `make check`. Out of scope: HTTP dump, a progress format for machine consumption, TUI. (agent)
+
+## Backlog (sin hito)
+- T54: permission: `..` plegado con filepath.Clean antes de resolver symlinks; `[!x]` Go vs bash en globs de cat/cd; sh -c / xargs / find -exec|-delete / nice con allow explícito del wrapper.
+- Línea ✓ de -v con nombre de la herramienta.
+- D-026: anotar que el fallo de nemotron vino de no poder hacer rm.
+- doc-edit.sh: comprobar git limpio antes de empezar.
+- Escenarios de eval desde tareas reales de torno (multi-fichero, por dificultad).
+- `torno models`: listar/filtrar modelos OpenRouter (gratis+tools), `/model` en TUI, fijar cadena de fallback.
+- /rewind (RestoreTo existe sin uso; recortar también la conversación) con H6.
+- Harness SDD: ver docs/ideas/harness.md.
