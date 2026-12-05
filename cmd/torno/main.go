@@ -148,6 +148,17 @@ func build(ctx context.Context, o buildOpts) (*agent.Agent, string, func(), erro
 		return nil, "", nil, err
 	}
 
+	// Open the session first: it takes the lock before Snapshots touches the backups.
+	w, history, err := openSession(o, cwd, chain[0].ID)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	ok := false
+	defer func() {
+		if !ok {
+			w.Close()
+		}
+	}()
 	reg := tool.NewRegistry()
 	files := builtin.NewFileState() // per agent, so reads never leak across sessions
 	snaps, err := session.NewSnapshots(filepath.Join(o.sessDir, sessionID+".backups"))
@@ -176,10 +187,7 @@ func build(ctx context.Context, o buildOpts) (*agent.Agent, string, func(), erro
 	if err != nil {
 		return nil, "", nil, err
 	}
-	w, history, err := openSession(o, cwd, chain[0].ID)
-	if err != nil {
-		return nil, "", nil, err
-	}
+	ok = true
 	return agent.New(agent.Config{
 		Before:   permission.Before(checker),
 		Provider: client, Tools: reg, Model: chain[0], Fallbacks: chain[1:], SessionID: sessionID,

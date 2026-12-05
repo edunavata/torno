@@ -19,6 +19,9 @@ import (
 	"github.com/edunavata/torno/internal/llm"
 )
 
+// ErrInUse means another writer holds the session file.
+var ErrInUse = errors.New("session in use")
+
 // Version is the line format version written by this package.
 const Version = 1
 
@@ -67,6 +70,10 @@ func Create(dir, id string, m Meta) (*Writer, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create session file: %w", err)
 	}
+	if err := lock(f); err != nil {
+		f.Close()
+		return nil, fmt.Errorf("lock session file: %w", err)
+	}
 	w := &Writer{f: f}
 	if _, err := w.Append(TypeMeta, m); err != nil {
 		f.Close()
@@ -81,6 +88,10 @@ func Open(path string) (*Writer, []Line, error) {
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_APPEND, 0)
 	if err != nil {
 		return nil, nil, fmt.Errorf("open session: %w", err)
+	}
+	if err := lock(f); err != nil { // before read/truncate: the other writer may be mid-line
+		f.Close()
+		return nil, nil, fmt.Errorf("lock session %s: %w", path, err)
 	}
 	lines, good, err := read(f)
 	if err == nil {
@@ -120,7 +131,7 @@ func (w *Writer) Append(typ string, v any) (Line, error) {
 	return l, nil
 }
 
-// Close closes the file.
+// Close closes the file and releases the lock.
 func (w *Writer) Close() error { return w.f.Close() }
 
 // Read returns the lines of a session file. Lines from a newer format version

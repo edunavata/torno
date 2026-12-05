@@ -55,7 +55,7 @@ func (b *Bash) Run(ctx context.Context, input json.RawMessage) (tool.Result, err
 	}
 	timeout := defaultBashTimeout
 	if in.Timeout > 0 {
-		timeout = min(time.Duration(in.Timeout)*time.Second, maxBashTimeout)
+		timeout = time.Duration(min(in.Timeout, int(maxBashTimeout/time.Second))) * time.Second // clamp first: the multiply overflows
 	}
 	res, err := b.sh.Run(ctx, shell.Cmd{Command: in.Command, Dir: b.root, Timeout: timeout})
 	if err != nil {

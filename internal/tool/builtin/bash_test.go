@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/edunavata/torno/internal/shell"
 )
@@ -32,6 +33,38 @@ func TestBash(t *testing.T) {
 	}
 	if got := b.PermissionKey(json.RawMessage(`{"command":"git status"}`)); got != "git status" {
 		t.Fatalf("key %q", got)
+	}
+}
+
+type recShell struct{ timeout time.Duration }
+
+func (r *recShell) Run(_ context.Context, c shell.Cmd) (shell.Result, error) {
+	r.timeout = c.Timeout
+	return shell.Result{}, nil
+}
+
+func TestBashTimeoutClamp(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want time.Duration
+	}{
+		{"default", `{"command":"x"}`, defaultBashTimeout},
+		{"negative", `{"command":"x","timeout":-5}`, defaultBashTimeout},
+		{"within", `{"command":"x","timeout":30}`, 30 * time.Second},
+		{"over max", `{"command":"x","timeout":601}`, maxBashTimeout},
+		{"overflow", `{"command":"x","timeout":9223372037}`, maxBashTimeout},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rs := &recShell{}
+			if _, err := NewBash(t.TempDir(), rs).Run(context.Background(), json.RawMessage(tt.in)); err != nil {
+				t.Fatal(err)
+			}
+			if rs.timeout != tt.want {
+				t.Fatalf("timeout %v, want %v", rs.timeout, tt.want)
+			}
+		})
 	}
 }
 
