@@ -1,0 +1,355 @@
+package eval
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/edunavata/torno/internal/llm"
+)
+
+// Canned stream-json lines, as torno -p --output-format stream-json writes them.
+// The usage and turn numbers of the result line differ from the usage_update
+// line on purpose: the runner must read the final result line.
+const (
+	passStream = `{"type":"text_delta","text":"done"}
+{"type":"usage_update","usage":{"input_tokens":1,"output_tokens":1,"cost_usd":0.0001}}
+{"type":"compacted","before":1000,"after":100}
+{"type":"result","subtype":"success","is_error":false,"num_turns":3,"num_compactions":1,"total_cost_usd":0.0025,"usage":{"input_tokens":100,"output_tokens":20,"cached_tokens":40,"cost_usd":0.0025},"model":"gemma-free","session_path":"/tmp/session.jsonl"}
+`
+	maxTurnsStream = `{"type":"result","subtype":"error_max_turns","is_error":true,"error":"max turns reached (30)","num_turns":30,"num_compactions":0,"total_cost_usd":0.01,"usage":{"input_tokens":900,"output_tokens":100,"cost_usd":0.01},"model":"gemma-free","session_path":"/tmp/session.jsonl"}
+`
+	overBudgetUsage = `{"type":"usage_update","usage":{"input_tokens":10,"output_tokens":10,"cost_usd":0.5}}
+`
+	overBudgetResult = `{"type":"result","subtype":"success","is_error":false,"num_turns":2,"num_compactions":0,"total_cost_usd":0.5,"usage":{"input_tokens":10,"output_tokens":10,"cost_usd":0.5},"model":"gemma-free","session_path":"/tmp/session.jsonl"}
+`
+)
+
+// headRE matches a full git commit hash.
+var headRE = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+// TestLoadValid loads a well-formed scenario.
+func TestLoadValid(t *testing.T) {
+	root := t.TempDir()
+	sc := writeScenario(t, root, "fix-off-by-one")
+	if sc.Name != "fix-off-by-one" {
+		t.Errorf("Name = %q, want fix-off-by-one", sc.Name)
+	}
+	if want := filepath.Join(root, "fix-off-by-one"); sc.Dir != want {
+		t.Errorf("Dir = %q, want %q", sc.Dir, want)
+	}
+	if info, err := os.Stat(sc.Dir); err != nil || !info.IsDir() {
+		t.Errorf("Dir %q is not a directory: %v", sc.Dir, err)
+	}
+}
+
+// TestLoadMissingPrompt checks that Load rejects a scenario without each of its
+// required entries.
+func TestLoadMissingPrompt(t *testing.T) {
+	for _, entry := range []string{"prompt.md", "repo", "verify.sh"} {
+		t.Run(entry, func(t *testing.T) {
+			root := t.TempDir()
+			writeScenario(t, root, "dedupe-slice")
+			if err := os.RemoveAll(filepath.Join(root, "dedupe-slice", entry)); err != nil {
+				t.Fatal(err)
+			}
+			_, err := Load(root, "dedupe-slice")
+			if err == nil {
+				t.Fatalf("Load without %s succeeded", entry)
+			}
+			if !strings.Contains(err.Error(), entry) {
+				t.Errorf("Load error %q does not name %s", err, entry)
+			}
+		})
+	}
+}
+
+// TestRunPass runs a scenario whose check passes and reads the run from the
+// final result line of the stream.
+func TestRunPass(t *testing.T) {
+	requireTools(t)
+	root := t.TempDir()
+	sc := writeScenario(t, root, "implement-clamp")
+	argsLog, repoLog, verifyLog := logPaths(t)
+	bin := fakeTorno(t, stream(passStream)+"exit 0\n")
+
+	rs := Run(context.Background(), sc, Options{
+		Torno: bin, Models: []string{"gemma-free"}, MaxTurns: 30, MaxCostUSD: 1,
+	})
+	if len(rs) != 1 {
+		t.Fatalf("Run returned %d results, want 1", len(rs))
+	}
+	r := rs[0]
+	if !r.Pass {
+		t.Fatalf("Pass = false, error %q", r.Error)
+	}
+	if r.Scenario != "implement-clamp" || r.Model != "gemma-free" {
+		t.Errorf("Scenario/Model = %q/%q, want implement-clamp/gemma-free", r.Scenario, r.Model)
+	}
+	if r.Turns != 3 || r.Compactions != 1 {
+		t.Errorf("Turns/Compactions = %d/%d, want 3/1", r.Turns, r.Compactions)
+	}
+	want := llm.Usage{InputTokens: 100, OutputTokens: 20, CachedTokens: 40, CostUSD: 0.0025}
+	if r.Usage != want {
+		t.Errorf("Usage = %+v, want %+v", r.Usage, want)
+	}
+	if r.SessionPath != "/tmp/session.jsonl" {
+		t.Errorf("SessionPath = %q, want /tmp/session.jsonl", r.SessionPath)
+	}
+	if r.Duration <= 0 {
+		t.Errorf("Duration = %v, want a positive duration", r.Duration)
+	}
+
+	// The prompt of prompt.md, the format and the budgets reach torno.
+	wantArgs := []string{
+		"-p", "Make the build pass.", "--output-format", "stream-json",
+		"--max-turns", "30", "--model", "gemma-free",
+	}
+	if got := readLines(t, argsLog); !slices.Equal(got, wantArgs) {
+		t.Errorf("torno args = %q, want %q", got, wantArgs)
+	}
+
+	// verify.sh ran in the same copy torno ran in, not in the scenario repo.
+	verify := readLines(t, verifyLog)
+	if len(verify) != 1 {
+		t.Fatalf("verify.sh recorded %q, want its working directory", verify)
+	}
+	if got := readLines(t, repoLog); len(got) != 2 || got[0] != verify[0] {
+		t.Errorf("torno ran in %q, verify.sh in %q", got, verify)
+	}
+}
+
+// TestRunRepoIsAGitRepo checks that torno runs in a copy of repo/ that is a git
+// repository with a clean initial commit.
+func TestRunRepoIsAGitRepo(t *testing.T) {
+	requireTools(t)
+	root := t.TempDir()
+	sc := writeScenario(t, root, "wrap-errors")
+	_, repoLog, _ := logPaths(t)
+	bin := fakeTorno(t, stream(passStream)+"exit 0\n")
+
+	rs := Run(context.Background(), sc, Options{Torno: bin, Models: []string{"coder"}})
+	if len(rs) != 1 || !rs[0].Pass {
+		t.Fatalf("Run = %+v, want one passing result", rs)
+	}
+
+	got := readLines(t, repoLog)
+	if len(got) != 2 {
+		t.Fatalf("torno saw %q, want a working directory, a commit and a clean tree", got)
+	}
+	if got[0] == filepath.Join(sc.Dir, "repo") {
+		t.Error("torno ran in the scenario repository, not in a copy of it")
+	}
+	if !strings.Contains(got[0], "torno-eval-") {
+		t.Errorf("working directory %q is not the temp copy", got[0])
+	}
+	if !headRE.MatchString(got[1]) {
+		t.Errorf("HEAD = %q, want a commit hash", got[1])
+	}
+}
+
+// TestRunVerifyFails checks that a failed check fails the run.
+func TestRunVerifyFails(t *testing.T) {
+	requireTools(t)
+	root := t.TempDir()
+	sc := writeScenario(t, root, "flag-parser")
+	logPaths(t)
+	writeFile(t, filepath.Join(sc.Dir, "verify.sh"),
+		"#!/usr/bin/env bash\nset -euo pipefail\necho 'hidden check failed' >&2\nexit 1\n")
+	bin := fakeTorno(t, stream(passStream)+"exit 0\n")
+
+	rs := Run(context.Background(), sc, Options{Torno: bin, Models: []string{"coder"}})
+	if len(rs) != 1 {
+		t.Fatalf("Run returned %d results, want 1", len(rs))
+	}
+	r := rs[0]
+	if r.Pass {
+		t.Error("Pass = true, want false when verify.sh fails")
+	}
+	if !strings.Contains(r.Error, "verify.sh") || !strings.Contains(r.Error, "hidden check failed") {
+		t.Errorf("Error = %q, want the verify.sh failure", r.Error)
+	}
+}
+
+// TestRunMaxTurns checks that the error_max_turns subtype of the result line
+// fails the run.
+func TestRunMaxTurns(t *testing.T) {
+	requireTools(t)
+	root := t.TempDir()
+	sc := writeScenario(t, root, "dedupe-slice")
+	_, _, verifyLog := logPaths(t)
+	bin := fakeTorno(t, stream(maxTurnsStream)+"exit 1\n")
+
+	rs := Run(context.Background(), sc, Options{Torno: bin, Models: []string{"gemma-free"}})
+	if len(rs) != 1 {
+		t.Fatalf("Run returned %d results, want 1", len(rs))
+	}
+	r := rs[0]
+	if r.Pass {
+		t.Error("Pass = true, want false on error_max_turns")
+	}
+	if !strings.Contains(r.Error, "max turns") {
+		t.Errorf("Error = %q, want the error of the result line", r.Error)
+	}
+	if r.Turns != 30 {
+		t.Errorf("Turns = %d, want 30", r.Turns)
+	}
+	if _, err := os.Stat(verifyLog); err == nil {
+		t.Error("verify.sh ran after a failed torno run")
+	}
+}
+
+// TestRunCostBudget checks that a streamed cost above the budget stops the run.
+func TestRunCostBudget(t *testing.T) {
+	requireTools(t)
+	tests := []struct {
+		name string
+		body string
+	}{
+		// The sleeping stub proves the run is cancelled, not waited out.
+		{"usage update", stream(overBudgetUsage) + "sleep 10\n" + stream(overBudgetResult) + "exit 0\n"},
+		{"result line", stream(overBudgetResult) + "exit 0\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			sc := writeScenario(t, root, "wrap-errors")
+			_, _, verifyLog := logPaths(t)
+			bin := fakeTorno(t, tt.body)
+
+			start := time.Now()
+			rs := Run(context.Background(), sc, Options{
+				Torno: bin, Models: []string{"coder"}, MaxCostUSD: 0.01, Timeout: 30 * time.Second,
+			})
+			elapsed := time.Since(start)
+			if len(rs) != 1 {
+				t.Fatalf("Run returned %d results, want 1", len(rs))
+			}
+			r := rs[0]
+			if r.Pass {
+				t.Error("Pass = true, want false above the budget")
+			}
+			if r.Error != ErrCostBudget {
+				t.Errorf("Error = %q, want %q", r.Error, ErrCostBudget)
+			}
+			if _, err := os.Stat(verifyLog); err == nil {
+				t.Error("verify.sh ran after the budget stopped the run")
+			}
+			if tt.name == "usage update" && elapsed > 5*time.Second {
+				t.Errorf("run took %v: the budget did not cancel it", elapsed)
+			}
+		})
+	}
+}
+
+// requireTools skips the test when a tool the runner shells out to is missing.
+func requireTools(t *testing.T) {
+	t.Helper()
+	for _, tool := range []string{"bash", "git"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s not found in PATH", tool)
+		}
+	}
+}
+
+// writeScenario writes a well-formed scenario under root: a Go module, a prompt
+// and a verify.sh that writes a hidden test into the copy and runs it.
+func writeScenario(t *testing.T, root, name string) Scenario {
+	t.Helper()
+	dir := filepath.Join(root, name)
+	writeFile(t, filepath.Join(dir, "repo", "go.mod"), "module example.com/"+name+"\n\ngo 1.27\n")
+	writeFile(t, filepath.Join(dir, "repo", "main.go"), "package main\n\nfunc main() {}\n")
+	writeFile(t, filepath.Join(dir, "prompt.md"), "Make the build pass.\n")
+	writeFile(t, filepath.Join(dir, "verify.sh"), `#!/usr/bin/env bash
+set -euo pipefail
+echo "$PWD" > "$FAKE_VERIFY_LOG"
+cat > main_test.go <<'EOF'
+package main
+
+import "testing"
+
+func TestNothing(t *testing.T) {}
+EOF
+
+go test ./...
+`)
+	sc, err := Load(root, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sc
+}
+
+// fakeTorno writes an executable torno stub that records how it was called and
+// then runs body, and returns its path.
+func fakeTorno(t *testing.T, body string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "torno")
+	script := `#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$@" > "$FAKE_TORNO_ARGS"
+{
+  pwd
+  git rev-parse HEAD
+  git status --porcelain
+} > "$FAKE_TORNO_REPO"
+` + body
+	writeFile(t, path, script)
+	if err := os.Chmod(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// stream returns a shell snippet that prints the canned stream-json lines.
+func stream(lines string) string {
+	if !strings.HasSuffix(lines, "\n") {
+		lines += "\n"
+	}
+	return "cat <<'JSON'\n" + lines + "JSON\n"
+}
+
+// logPaths points the fake torno and the fixture verify.sh at files where they
+// record what they saw, and returns those paths.
+func logPaths(t *testing.T) (args, repo, verify string) {
+	t.Helper()
+	dir := t.TempDir()
+	args, repo, verify = filepath.Join(dir, "args"), filepath.Join(dir, "repo"), filepath.Join(dir, "verify")
+	t.Setenv("FAKE_TORNO_ARGS", args)
+	t.Setenv("FAKE_TORNO_REPO", repo)
+	t.Setenv("FAKE_VERIFY_LOG", verify)
+	return args, repo, verify
+}
+
+// writeFile writes a fixture file, creating its directory.
+func writeFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// readLines returns the non-empty trimmed lines of path.
+func readLines(t *testing.T, path string) []string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, line := range strings.Split(string(data), "\n") {
+		if s := strings.TrimSpace(line); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}

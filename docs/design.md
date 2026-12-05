@@ -349,7 +349,7 @@ These rules are not a security boundary: `Bash` and `Read` `deny` rules are best
 
 The evaluation harness is a separate program that only uses that mode:
 
-- **One task is one folder:** `repo/` with starting code, `prompt.md` with the task prompt, and `verify.sh`, which exits 0 if the task is done properly (usually `go test` on hidden tests).
+- **One task is one folder:** `repo/` with starting code, `prompt.md` with the task prompt, `verify.sh`, which exits 0 if the task is done properly (usually `go test` on hidden tests), and `solved/`, a reference solution with the same layout as `repo/` that the scenario's own tests check. The folders live under `eval/tasks/<name>/`.
 - **Execution:** for each task and model, copy `repo/` to a temp directory, launch `torno -p --output-format json` with a turn and dollar budget, and then run `verify.sh`.
 - **Result:** one JSONL line per run with pass or fail, turns, tokens, cached tokens, cost, duration, and session path. A summary table per model.
 
