@@ -11,9 +11,58 @@ import (
 	"io"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/edunavata/torno/internal/llm"
 )
+
+// idleBody closes the body when no data arrives within d, so a blocked Read
+// returns and reports errIdle. A read that returns data re-arms the timer.
+type idleBody struct {
+	io.ReadCloser
+	d    time.Duration
+	idle atomic.Bool
+
+	mu     sync.Mutex
+	timer  *time.Timer
+	closed bool
+}
+
+var errIdle = errors.New("stream idle: no data received")
+
+func newIdleBody(body io.ReadCloser, d time.Duration) *idleBody {
+	b := &idleBody{ReadCloser: body, d: d}
+	b.timer = time.AfterFunc(d, func() {
+		b.idle.Store(true) // before Close, so the failed Read sees it
+		body.Close()
+	})
+	return b
+}
+
+func (b *idleBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil && b.idle.Load() {
+		return n, fmt.Errorf("%w for %s", errIdle, b.d)
+	}
+	if n > 0 {
+		b.mu.Lock()
+		if !b.closed {
+			b.timer.Reset(b.d)
+		}
+		b.mu.Unlock()
+	}
+	return n, err
+}
+
+func (b *idleBody) Close() error {
+	b.mu.Lock()
+	b.closed = true
+	b.timer.Stop()
+	b.mu.Unlock()
+	return b.ReadCloser.Close()
+}
 
 type partialCall struct {
 	id, name string

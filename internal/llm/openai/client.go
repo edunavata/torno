@@ -21,17 +21,29 @@ type Client struct {
 	apiKey  string
 	http    *http.Client
 	now     func() time.Time // replaced in tests
+
+	transport   *http.Transport // its ResponseHeaderTimeout bounds the wait for headers
+	idleTimeout time.Duration   // max silence on an open stream
 }
+
+const (
+	defaultHeaderTimeout = 60 * time.Second
+	defaultIdleTimeout   = 90 * time.Second
+)
 
 var _ llm.Provider = (*Client)(nil)
 
 // New returns a Client.
 func New(baseURL, apiKey string) *Client {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.ResponseHeaderTimeout = defaultHeaderTimeout
 	return &Client{
-		baseURL: strings.TrimRight(baseURL, "/"),
-		apiKey:  apiKey,
-		http:    &http.Client{}, // no overall timeout: streams are long-lived
-		now:     time.Now,
+		baseURL:     strings.TrimRight(baseURL, "/"),
+		apiKey:      apiKey,
+		http:        &http.Client{Transport: tr}, // no overall timeout: streams are long-lived
+		now:         time.Now,
+		transport:   tr,
+		idleTimeout: defaultIdleTimeout,
 	}
 }
 
@@ -52,7 +64,7 @@ func (c *Client) Stream(ctx context.Context, req llm.Request) (llm.Stream, error
 	if resp.StatusCode != http.StatusOK {
 		return nil, c.readAPIError(resp)
 	}
-	return newStream(ctx, resp.Body), nil
+	return newStream(ctx, newIdleBody(resp.Body, c.idleTimeout)), nil
 }
 
 func (c *Client) post(ctx context.Context, body []byte) (*http.Response, error) {
