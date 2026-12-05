@@ -175,3 +175,18 @@ One entry per decision: date, task, context, decision, alternatives, why, revers
 - Alternatives: read the values from the events and count them; trust `total_cost_usd` alone; wait for the whole process tree, or kill it.
 - Why: one authoritative line keeps the report consistent with torno's own totals, a max-turn run must not count as a pass, and the budget must stop a run before it spends more.
 - Reversible: yes.
+
+## D-026 2026-12-05 T51: first eval run
+- Context: H5's done criterion, a full `torno-eval` run against the two free models and one cheap model (`gemma-free`, `nemotron-free` and `coder`, per D-022) costing under $0.50 and producing the results table.
+- Results (2026-12-05, 5 starter scenarios each):
+
+  | model | runs | passes | avg turns | cost |
+  | --- | --- | --- | --- | --- |
+  | gemma-free | 5 | 4 | 17.8 | $0.0000 |
+  | nemotron-free | 5 | 4 | 9.0 | $0.0000 |
+  | coder | 5 | 5 | 13.8 | $0.0287 |
+
+  Total under $0.03, against the target of under $0.50.
+- Decision: `coder` stays the default implementation model; the free models are acceptable for low-risk tasks.
+- Caveat: the 5 starter scenarios are easy and model-written, so they validate the harness, not the model choice; the next step is scenarios taken from real torno tasks.
+- Reversible: yes.
