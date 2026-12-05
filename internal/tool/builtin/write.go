@@ -74,7 +74,7 @@ func (w *Write) Run(ctx context.Context, input json.RawMessage) (tool.Result, er
 	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
 		return errResult("%v", err)
 	}
-	if err := commit(file, []byte(content), mode, existed, w.state, w.snap); err != nil {
+	if err := commit(ctx, file, []byte(content), mode, w.state, w.snap); err != nil {
 		return errResult("%v", err)
 	}
 	verb := "created"

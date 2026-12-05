@@ -98,7 +98,7 @@ func (e *Edit) Run(ctx context.Context, input json.RawMessage) (tool.Result, err
 		limit = -1
 	}
 	updated := strings.Replace(content, old, repl, limit)
-	if err := commit(file, []byte(updated), info.Mode().Perm(), true, e.state, e.snap); err != nil {
+	if err := commit(ctx, file, []byte(updated), info.Mode().Perm(), e.state, e.snap); err != nil {
 		return errResult("%v", err)
 	}
 	return tool.Result{Content: fmt.Sprintf("edited %s (%d replacement(s))", file, n)}, nil

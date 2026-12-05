@@ -1,6 +1,7 @@
 package builtin
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -18,7 +19,7 @@ type fakeSnap struct {
 	err     error
 }
 
-func (s *fakeSnap) Snapshot(path string) error {
+func (s *fakeSnap) Snapshot(_ context.Context, path string) error {
 	b, _ := os.ReadFile(path)
 	s.got, s.content = append(s.got, path), append(s.content, string(b))
 	return s.err
@@ -254,8 +255,8 @@ func TestWrite(t *testing.T) {
 		if got := get(t, filepath.Join(root, "a/b/new.txt")); got != "hi\n" {
 			t.Errorf("content = %q", got)
 		}
-		if len(snap.got) != 0 {
-			t.Errorf("new file must not be snapshotted: %v", snap.got)
+		if len(snap.got) != 1 || snap.content[0] != "" {
+			t.Errorf("new file must be snapshotted while absent: %v %v", snap.got, snap.content)
 		}
 	})
 	t.Run("existing file must be read first", func(t *testing.T) {

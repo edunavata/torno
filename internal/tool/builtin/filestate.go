@@ -2,6 +2,7 @@ package builtin
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -11,9 +12,10 @@ import (
 	"sync"
 )
 
-// Snapshotter saves a copy of a file before edit or write changes it.
+// Snapshotter saves the state of a file before edit or write changes it. The
+// file may not exist yet: that state is saved too, so undo can delete it.
 type Snapshotter interface {
-	Snapshot(path string) error
+	Snapshot(ctx context.Context, path string) error
 }
 
 // FileState remembers the content hash of every file the session has read, so
@@ -110,11 +112,11 @@ func writeSync(f *os.File, data []byte) error {
 	return f.Sync()
 }
 
-// commit snapshots file if it already existed, writes data atomically and
+// commit snapshots file, writes data atomically and
 // records it in state. On a snapshot failure nothing is written.
-func commit(file string, data []byte, mode os.FileMode, existed bool, state *FileState, snap Snapshotter) error {
-	if existed && snap != nil {
-		if err := snap.Snapshot(file); err != nil {
+func commit(ctx context.Context, file string, data []byte, mode os.FileMode, state *FileState, snap Snapshotter) error {
+	if snap != nil {
+		if err := snap.Snapshot(ctx, file); err != nil {
 			return fmt.Errorf("snapshot failed, %s not modified: %w", file, err)
 		}
 	}
