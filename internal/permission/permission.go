@@ -256,7 +256,9 @@ func (c *Checker) decideKeys(name string, readOnly bool, keys ...string) Decisio
 	if r, ok := first(c.ask, name, keys...); ok {
 		return Decision{Ask, "ask rule " + r.src}
 	}
-	if r, ok := first(c.allow, name, keys...); ok {
+	// allow matches only the last key (the path-qualified form when there is one),
+	// so ./git does not inherit Bash(git *); deny and ask also see the normalized form.
+	if r, ok := first(c.allow, name, keys[len(keys)-1]); ok {
 		return Decision{Allow, "allowed by rule " + r.src}
 	}
 	if !inside {

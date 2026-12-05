@@ -235,23 +235,18 @@ func stripEnv(args []string) []string {
 	return nil
 }
 
+// stripGitFlags drops git's global options (every word starting with "-" before
+// the subcommand, plus the separate value of those that take one).
 func stripGitFlags(words []string) []string {
 	out := []string{words[0]}
-	for i := 1; i < len(words); {
+	for i := 1; i < len(words); i++ {
 		w := words[i]
-		switch {
-		case w == "-C" || w == "-c" || w == "--git-dir" || w == "--work-tree":
-			if i+1 >= len(words) {
-				return append(out, words[i:]...)
-			}
-			i += 2
-		case w == "--no-pager" ||
-			strings.HasPrefix(w, "--git-dir=") ||
-			strings.HasPrefix(w, "--work-tree=") ||
-			(len(w) > 2 && (strings.HasPrefix(w, "-C") || strings.HasPrefix(w, "-c"))):
-			i++
-		default:
+		if !strings.HasPrefix(w, "-") || w == "-" {
 			return append(out, words[i:]...)
+		}
+		switch w {
+		case "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix":
+			i++
 		}
 	}
 	return out
