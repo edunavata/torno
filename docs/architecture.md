@@ -30,3 +30,16 @@ flowchart TD
 ```
 
 Configuration is layered: embedded defaults, then the user file, then the project file, then command-line flags. Scalars from later layers override earlier ones; rule lists add up, so a deny in any layer wins. The user file ~/.config/torno/config.toml is trusted with the full schema; .torno/config.toml is untrusted and may only add deny and ask rules, set mode to default or plan, set default_model, and add new model aliases on known providers; anything else is a load error.
+
+## Path rules and symlinks (after H2b wave 2)
+
+```mermaid
+flowchart TD
+    A["Path from a read, edit or write call"] --> B["Resolve symlinks: real path"]
+    B --> C["Deny and ask rules: match the given OR the real path"]
+    B --> D["Allow rules: match the real path only"]
+    C --> E["Strongest answer wins"]
+    D --> E
+```
+
+A symlink inside an allowed folder cannot carry that permission to a file outside it, because allow rules only look at where the link really points. Deny and ask rules look at both names, so a deny on the real file holds even through a link and even in bypass mode. Relative rules are matched against the project root and against its resolved form, so they keep working when the root itself lives under a symlink. For bash, deny and ask rules also match the end of a command, so wrappers such as `timeout 5` or `exec` cannot hide a denied `git push`.
