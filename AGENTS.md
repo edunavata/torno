@@ -18,7 +18,9 @@ Tasks in TASKS.md. Do only the task you are asked to do.
 - Work only in that worktree. When done: `make check`, summary, proposed commit, then WAIT for OK.
 - With OK: commit, push, `gh run watch`. If CI is green: rebase on main if needed.
 - Close a task only with `scripts/close-task.sh <branch> <worktree>`, run from the main checkout.
-- Never force-push, never rewrite main, never merge with red CI.
+- Mark the task [x] in TASKS.md in the task's own commit.
+- Force-push is forbidden on main. On your own task branch, after a rebase, use --force-with-lease.
+- Never rewrite main, never merge with red CI.
 - The pre-push hook (`make check`) stays on.
 
 ## Commands
