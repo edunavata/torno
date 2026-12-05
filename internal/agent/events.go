@@ -63,6 +63,14 @@ type (
 	}
 	// UsageUpdate is the usage of one finished model call.
 	UsageUpdate struct{ Usage llm.Usage }
+	// Compacted means the older part of the history was replaced by a summary.
+	// Before and After are the token estimates of the history before and after
+	// the replacement. It is emitted only when the summary was produced; the
+	// model call that follows it is not a turn of its own.
+	Compacted struct {
+		Before int
+		After  int
+	}
 	// TurnEnd closes a Run; it is always the last event. Usage is the sum over the Run.
 	TurnEnd struct {
 		Usage  llm.Usage
@@ -81,5 +89,6 @@ func (ToolResult) isEvent()        {}
 func (Retry) isEvent()             {}
 func (ModelFallback) isEvent()     {}
 func (UsageUpdate) isEvent()       {}
+func (Compacted) isEvent()         {}
 func (TurnEnd) isEvent()           {}
 func (Error) isEvent()             {}

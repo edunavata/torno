@@ -42,8 +42,12 @@ type Tracker struct {
 
 // Observe records the usage of a response computed from msgs and resets the
 // baseline. Call it as soon as the response is received, with the messages that
-// were sent.
+// were sent. A response that reports no input tokens measures nothing, so it
+// leaves the previous baseline alone instead of replacing it with zero.
 func (t *Tracker) Observe(u llm.Usage, msgs []llm.Message) {
+	if u.InputTokens == 0 {
+		return
+	}
 	t.base, t.seen, t.known = u.InputTokens, len(msgs), true
 }
 

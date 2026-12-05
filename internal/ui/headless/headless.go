@@ -75,6 +75,8 @@ func Run(ctx context.Context, w, summary io.Writer, format string, run RunFunc, 
 			text.Reset() // text before a tool call is preamble, not the answer
 		case agent.UsageUpdate:
 			turns++
+		case agent.Compacted:
+			slog.Info("compacted history", "before_tokens", e.Before, "after_tokens", e.After)
 		case agent.PermissionRequest:
 			// Nobody can approve in -p mode: refuse, and tell the model why.
 			slog.Info("permission denied in -p mode", "tool", e.Call.Name)

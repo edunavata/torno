@@ -49,6 +49,29 @@ func TestEstimate(t *testing.T) {
 	}
 }
 
+// TestObserveIgnoresZeroUsage: a response that reports no prompt tokens carries
+// no measurement, so it must not replace a real baseline with zero.
+func TestObserveIgnoresZeroUsage(t *testing.T) {
+	system := strings.Repeat("s", 40)
+	tools := []llm.ToolSpec{{Name: "read", Description: strings.Repeat("d", 36)}}
+	first := []llm.Message{{Role: llm.RoleUser, Content: strings.Repeat("a", 400)}}
+	tail := append(append([]llm.Message(nil), first...), llm.Message{Role: llm.RoleUser, Content: strings.Repeat("b", 40)})
+
+	var tr Tracker
+	// Without a baseline the whole request is estimated.
+	tr.Observe(llm.Usage{}, first)
+	if got, want := tr.Tokens(first, system, tools), 10+10+100; got != want {
+		t.Errorf("Tokens after a zero usage = %d, want the full estimate %d", got, want)
+	}
+
+	// A real baseline survives a later response without usage.
+	tr.Observe(llm.Usage{InputTokens: 1000}, first)
+	tr.Observe(llm.Usage{}, first)
+	if got, want := tr.Tokens(tail, system, tools), 1000+10; got != want {
+		t.Errorf("Tokens = %d, want %d (a zero usage must not reset the baseline)", got, want)
+	}
+}
+
 func TestTracker(t *testing.T) {
 	msg := func(content string) llm.Message { return llm.Message{Role: llm.RoleUser, Content: content} }
 	msgs := func(contents ...string) []llm.Message {

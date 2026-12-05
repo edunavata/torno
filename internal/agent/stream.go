@@ -12,14 +12,16 @@ import (
 
 type response struct {
 	msg    llm.Message
-	usage  llm.Usage
+	usage  llm.Usage // billing: every attempt of the call adds up here
+	last   llm.Usage // the attempt that produced msg: the size of the request it answered
 	finish string
 }
 
 // call runs one model call. Failures go through decide: the same call is
 // repeated in full (partial output discarded), or repeated on the next model.
 // The usage returned, also with an error, adds up every attempt: a discarded
-// one was billed too.
+// one was billed too. last is only the attempt that produced msg, so it is the
+// prompt size of the request that was actually answered.
 func (a *Agent) call(ctx context.Context, emit func(Event)) (resp response, err error) {
 	var spent llm.Usage
 	defer func() { resp.usage = spent }()
@@ -29,6 +31,7 @@ func (a *Agent) call(ctx context.Context, emit func(Event)) (resp response, err 
 		if resp.usage.CostUSD == 0 {
 			resp.usage.CostUSD = cur.Info.Cost(resp.usage)
 		}
+		resp.last = resp.usage
 		addUsage(&spent, resp.usage)
 		if err == nil {
 			resp.msg.Model = cur.ID

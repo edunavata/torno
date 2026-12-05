@@ -14,7 +14,7 @@ import (
 
 type rec struct {
 	typ string
-	msg llm.Message
+	v   any
 	id  string
 }
 
@@ -31,9 +31,13 @@ func (r *fakeRecorder) Append(typ string, v any) (string, error) {
 		return "", errors.New("disk full")
 	}
 	id := fmt.Sprintf("L%d", r.calls)
-	r.recs = append(r.recs, rec{typ, v.(llm.Message), id})
+	r.recs = append(r.recs, rec{typ, v, id})
 	if r.log != nil {
-		*r.log = append(*r.log, "append:"+string(v.(llm.Message).Role))
+		if m, ok := v.(llm.Message); ok {
+			*r.log = append(*r.log, "append:"+string(m.Role))
+		} else {
+			*r.log = append(*r.log, "append:"+typ)
+		}
 	}
 	return id, nil
 }
@@ -80,7 +84,7 @@ func TestRecordAndCheckpoint(t *testing.T) {
 		t.Fatalf("recorded %d messages, want 4 (no partials)", len(r.recs))
 	}
 	for i, rc := range r.recs {
-		if rc.typ != RecordMessage || rc.msg.Role != a.history[i].Role {
+		if m, ok := rc.v.(llm.Message); !ok || rc.typ != RecordMessage || m.Role != a.history[i].Role {
 			t.Errorf("record %d = %+v, history %+v", i, rc, a.history[i])
 		}
 	}

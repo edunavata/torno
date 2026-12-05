@@ -6,10 +6,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync/atomic"
 	"time"
 
 	"github.com/edunavata/torno/internal/checkpoint"
+	"github.com/edunavata/torno/internal/compact"
 	"github.com/edunavata/torno/internal/llm"
 	"github.com/edunavata/torno/internal/llm/backoff"
 	"github.com/edunavata/torno/internal/llm/catalog"
@@ -34,10 +36,22 @@ var errTooManyMalformed = errors.New("agent: too many consecutive malformed tool
 // It must equal session.TypeMessage.
 const RecordMessage = "message"
 
+// RecordCompaction is the record type under which the Agent stores a compaction.
+// It must equal session.TypeCompaction.
+const RecordCompaction = "compaction"
+
 // Recorder persists complete messages (v is an llm.Message) and returns the ID
 // of the stored record. A session satisfies it.
 type Recorder interface {
 	Append(typ string, v any) (id string, err error)
+}
+
+// compactionRecord is the data of a RecordCompaction record. The Agent does not
+// import session, so the same JSON is built here; it must stay equal to
+// session.Compaction.
+type compactionRecord struct {
+	Summary   string `json:"summary"`
+	KeepsFrom string `json:"keeps_from"`
 }
 
 // Checkpointer marks the start of a user turn. A session's file backups satisfy it.
@@ -61,6 +75,11 @@ type Config struct {
 	// below MaxFallbackCompletionPrice.
 	AllowPaidFallback bool
 
+	// CompactThreshold is the fraction of the model's context window at which
+	// the history is summarized. 0 means compact.DefaultThreshold; a negative
+	// value disables compaction.
+	CompactThreshold float64
+
 	History     []llm.Message // conversation to resume; every tool call must have a result
 	Recorder    Recorder      // optional: persists every complete message
 	Checkpoints Checkpointer  // optional: Begin is called with the ID of each user message
@@ -81,6 +100,8 @@ type Agent struct {
 	cfg      Config
 	exec     executor
 	history  []llm.Message
+	ids      []string // record ID of each history message; "" when not recorded or synthetic
+	tracker  compact.Tracker
 	chain    []ModelRef // Config.Model then Config.Fallbacks
 	cur      int        // index in chain; sticky: once switched, the Agent stays
 	recErr   error      // first Recorder failure; recording stops and later Runs fail
@@ -97,6 +118,7 @@ func New(cfg Config) *Agent {
 	return &Agent{
 		cfg:      cfg,
 		history:  append([]llm.Message(nil), cfg.History...),
+		ids:      make([]string, len(cfg.History)), // resumed messages have no ID: only the Agent records them
 		exec:     executor{tools: cfg.Tools, before: cfg.Before, after: cfg.After},
 		backoff:  backoff.Delay,
 		poolWait: poolRetryWait,
@@ -165,7 +187,21 @@ func (a *Agent) loop(ctx context.Context, input string, emit func(Event)) {
 		ctx = checkpoint.WithID(ctx, cp)
 	}
 	malformed := 0
+	compactFailed := false
 	for range a.cfg.MaxTurns {
+		// Compaction happens here and nowhere else: never mid-stream, never
+		// between a tool call and its results, and never as a turn of its own.
+		if err := a.maybeCompact(ctx, &total, emit, &compactFailed); err != nil {
+			// A cancelled summarization ends the Run like a cancelled model
+			// call: no Error event, no turn of its own.
+			if ctx.Err() != nil {
+				end(ReasonCancelled)
+				return
+			}
+			emit(Error{err})
+			end(ReasonError)
+			return
+		}
 		resp, err := a.call(ctx, emit)
 		addUsage(&total, resp.usage)
 		if err != nil {
@@ -177,6 +213,10 @@ func (a *Agent) loop(ctx context.Context, input string, emit func(Event)) {
 			end(ReasonError)
 			return
 		}
+		// The estimate is anchored on the request that was just answered: the
+		// whole history, before the response is appended to it. resp.last is
+		// that one attempt, not the sum of the retries the call may have paid for.
+		a.tracker.Observe(resp.last, a.history)
 		emit(UsageUpdate{resp.usage})
 		if _, err := a.add(resp.msg); err != nil {
 			emit(Error{err})
@@ -197,6 +237,98 @@ func (a *Agent) loop(ctx context.Context, input string, emit func(Event)) {
 		}
 	}
 	end(ReasonMaxTurns)
+}
+
+// maybeCompact replaces the older part of the history with a model summary when
+// the next request would come close to the current model's context window.
+//
+// A failed summarization is logged and ignored: the Run continues with the
+// history it already has, without an Error event and without ending the turn.
+// failed remembers that failure, so the remaining turns of the Run do not pay
+// for the same summarization again. A cancelled context is returned as it is,
+// and the caller ends the Run as it does for a cancelled model call. The other
+// error returned is a Recorder failure, which takes the same path as any other
+// recording failure and stops the Run.
+func (a *Agent) maybeCompact(ctx context.Context, total *llm.Usage, emit func(Event), failed *bool) error {
+	if a.cfg.CompactThreshold < 0 || *failed {
+		return nil
+	}
+	threshold := a.cfg.CompactThreshold
+	if threshold == 0 {
+		threshold = compact.DefaultThreshold
+	}
+	ref := a.model()
+	specs := a.cfg.Tools.Specs()
+	tokens := a.tracker.Tokens(a.history, a.cfg.System, specs)
+	if !compact.ShouldCompact(tokens, ref.Info.ContextWindow, threshold) {
+		return nil
+	}
+	older, recent := compact.Split(a.history, compact.KeepTokens)
+	if older == nil {
+		return nil
+	}
+	// Replace puts a synthetic assistant message between a summary and a user
+	// message. When the cut would keep that bridge, it goes with the older part
+	// instead: it carries no record ID, so a compaction line naming it as
+	// keeps_from could not be replayed.
+	cut := len(a.history) - len(recent)
+	if cut+1 < len(a.history) && a.ids[cut] == "" &&
+		recent[0].Role == llm.RoleAssistant && len(recent[0].ToolCalls) == 0 {
+		cut++
+		older, recent = a.history[:cut], a.history[cut:]
+	}
+	summary, usage, err := compact.Summarize(ctx, a.cfg.Provider, ref.ID, older)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		// The failed attempt was billed too, and the same history would fail
+		// again: no retry for the rest of this Run.
+		addUsage(total, usage)
+		*failed = true
+		slog.Warn("compaction failed, continuing without it", "model", ref.ID, "tokens", tokens, "err", err)
+		return nil
+	}
+	// The summary call bills like any other, but it is not a turn: it must not
+	// consume MaxTurns and the caller sees no UsageUpdate for it.
+	addUsage(total, usage)
+
+	keepsFrom := a.ids[cut] // the first message kept whole
+	// The line is stored first: if the session refuses it, nothing in memory
+	// may change, or a resume would rebuild a different history.
+	if err := a.recordCompaction(summary, keepsFrom); err != nil {
+		return err
+	}
+	a.history = compact.Replace(summary, recent)
+	// Replace builds the summary message and, when recent opens with a user
+	// message, an assistant message between them: both are synthetic, so their
+	// ID is empty. Only the kept tail carries record IDs.
+	ids := make([]string, len(a.history))
+	copy(ids[len(a.history)-len(recent):], a.ids[cut:])
+	a.ids = ids
+	// The baseline described the history that was just replaced.
+	a.tracker = compact.Tracker{}
+
+	emit(Compacted{Before: tokens, After: compact.Estimate(a.history, a.cfg.System, specs)})
+	return nil
+}
+
+// recordCompaction persists a compaction line. Without a Recorder there is
+// nothing to persist; without an ID for the first kept message the line could
+// not be replayed, so it is skipped with a warning.
+func (a *Agent) recordCompaction(summary, keepsFrom string) error {
+	if a.cfg.Recorder == nil {
+		return nil
+	}
+	if keepsFrom == "" {
+		slog.Warn("not recording compaction: the first kept message has no record ID")
+		return nil
+	}
+	if _, err := a.cfg.Recorder.Append(RecordCompaction, compactionRecord{Summary: summary, KeepsFrom: keepsFrom}); err != nil {
+		a.recErr = fmt.Errorf("record compaction: %w", err)
+		return a.recErr
+	}
+	return nil
 }
 
 // runTools gives every call a result, in order. It returns a TurnEnd reason
@@ -256,6 +388,7 @@ func (a *Agent) addResult(c llm.ToolCall, res tool.Result, emit func(Event)) err
 // the first failure nothing more is recorded and add keeps returning that error.
 func (a *Agent) add(m llm.Message) (id string, err error) {
 	a.history = append(a.history, m)
+	a.ids = append(a.ids, "")
 	if a.cfg.Recorder == nil {
 		return "", nil
 	}
@@ -266,6 +399,7 @@ func (a *Agent) add(m llm.Message) (id string, err error) {
 		a.recErr = fmt.Errorf("record message: %w", err)
 		return "", a.recErr
 	}
+	a.ids[len(a.ids)-1] = id
 	return id, nil
 }
 
