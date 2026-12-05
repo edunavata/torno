@@ -19,10 +19,13 @@ type response struct {
 
 // call runs one model call. Failures go through decide: the same call is
 // repeated in full (partial output discarded), or repeated on the next model.
-// The usage returned, also with an error, adds up every attempt: a discarded
-// one was billed too. last is only the attempt that produced msg, so it is the
-// prompt size of the request that was actually answered.
-func (a *Agent) call(ctx context.Context, emit func(Event)) (resp response, err error) {
+// A context-length rejection is not a failure of the model but of the request:
+// compact, the loop's own compaction, replaces the history and the same call
+// goes out again, at most once per Run. The usage returned, also with an error,
+// adds up every attempt: a discarded one was billed too. last is only the
+// attempt that produced msg, so it is the prompt size of the request that was
+// actually answered.
+func (a *Agent) call(ctx context.Context, emit func(Event), compact func(context.Context) (bool, error)) (resp response, err error) {
 	var spent llm.Usage
 	defer func() { resp.usage = spent }()
 	for attempt := 0; ; {
@@ -61,6 +64,24 @@ func (a *Agent) call(ctx context.Context, emit func(Event)) (resp response, err 
 				FromPrice: cur.Info.CompletionPrice * 1e6, ToPrice: to.Info.CompletionPrice * 1e6,
 				Reason: err, Discarded: discarded,
 			})
+		case actCompact:
+			// One forced compaction per Run, used up as soon as it is acted on.
+			a.overflowed = true
+			// The compaction and the summary it pays for belong to the loop;
+			// the summary's usage is billed to the Run there, not to this call.
+			ok, cerr := compact(ctx)
+			if cerr != nil {
+				return resp, cerr
+			}
+			if !ok {
+				// Nothing left to compact, or the summarization failed: the
+				// request that was just rejected cannot go out again.
+				return resp, d.err
+			}
+			// The history the failed attempt was sent with is gone, so nothing
+			// it produced can be kept, whether or not it emitted anything.
+			attempt++
+			emit(Retry{Attempt: attempt, Err: err, Discarded: true})
 		default:
 			return resp, d.err
 		}

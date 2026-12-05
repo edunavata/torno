@@ -109,6 +109,9 @@ type Agent struct {
 	busy     atomic.Bool
 	backoff  func(attempt int) time.Duration
 	poolWait time.Duration
+	// overflowed is set when a context-length rejection was answered with a
+	// forced compaction: one per Run, reset by loop.
+	overflowed bool
 }
 
 // New returns an Agent for cfg. HistoryIDs, when given, must not be longer than
@@ -202,10 +205,18 @@ func (a *Agent) loop(ctx context.Context, input string, emit func(Event)) {
 	}
 	malformed := 0
 	compactFailed := false
+	a.overflowed = false
+	// forcedCompact is what call runs when the provider rejects a request the
+	// estimate thought would fit: the same path as the threshold compaction,
+	// with the threshold ignored. It lives here because compaction happens in
+	// the loop and nowhere else.
+	forcedCompact := func(ctx context.Context) (bool, error) {
+		return a.maybeCompact(ctx, &total, emit, &compactFailed, true)
+	}
 	for range a.cfg.MaxTurns {
 		// Compaction happens here and nowhere else: never mid-stream, never
 		// between a tool call and its results, and never as a turn of its own.
-		if err := a.maybeCompact(ctx, &total, emit, &compactFailed); err != nil {
+		if _, err := a.maybeCompact(ctx, &total, emit, &compactFailed, false); err != nil {
 			// A cancelled summarization ends the Run like a cancelled model
 			// call: no Error event, no turn of its own.
 			if ctx.Err() != nil {
@@ -216,7 +227,7 @@ func (a *Agent) loop(ctx context.Context, input string, emit func(Event)) {
 			end(ReasonError)
 			return
 		}
-		resp, err := a.call(ctx, emit)
+		resp, err := a.call(ctx, emit, forcedCompact)
 		addUsage(&total, resp.usage)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -255,17 +266,23 @@ func (a *Agent) loop(ctx context.Context, input string, emit func(Event)) {
 
 // maybeCompact replaces the older part of the history with a model summary when
 // the next request would come close to the current model's context window.
+// force skips that measurement: the provider already rejected the request as too
+// long. It reports whether the history was replaced, which is what tells the
+// caller of a rejected request to send it again.
 //
 // A failed summarization is logged and ignored: the Run continues with the
 // history it already has, without an Error event and without ending the turn.
 // failed remembers that failure, so the remaining turns of the Run do not pay
-// for the same summarization again. A cancelled context is returned as it is,
-// and the caller ends the Run as it does for a cancelled model call. The other
-// error returned is a Recorder failure, which takes the same path as any other
-// recording failure and stops the Run.
-func (a *Agent) maybeCompact(ctx context.Context, total *llm.Usage, emit func(Event), failed *bool) error {
-	if a.cfg.CompactThreshold < 0 || *failed {
-		return nil
+// for the same summarization again; a forced compaction after such a failure
+// compacts nothing and the rejected call is not repeated. A cancelled context is
+// returned as it is, and the caller ends the Run as it does for a cancelled
+// model call. The other error returned is a Recorder failure, which takes the
+// same path as any other recording failure and stops the Run.
+func (a *Agent) maybeCompact(ctx context.Context, total *llm.Usage, emit func(Event), failed *bool, force bool) (bool, error) {
+	// A negative threshold turns compaction off, forced or not: without it a
+	// rejected request ends the Run.
+	if *failed || a.cfg.CompactThreshold < 0 {
+		return false, nil
 	}
 	threshold := a.cfg.CompactThreshold
 	if threshold == 0 {
@@ -274,12 +291,12 @@ func (a *Agent) maybeCompact(ctx context.Context, total *llm.Usage, emit func(Ev
 	ref := a.model()
 	specs := a.cfg.Tools.Specs()
 	tokens := a.tracker.Tokens(a.history, a.cfg.System, specs)
-	if !compact.ShouldCompact(tokens, ref.Info.ContextWindow, threshold) {
-		return nil
+	if !force && !compact.ShouldCompact(tokens, ref.Info.ContextWindow, threshold) {
+		return false, nil
 	}
 	older, recent := compact.Split(a.history, compact.KeepTokens)
 	if older == nil {
-		return nil
+		return false, nil
 	}
 	// Replace puts a synthetic assistant message between a summary and a user
 	// message. When the cut would keep that bridge, it goes with the older part
@@ -294,14 +311,14 @@ func (a *Agent) maybeCompact(ctx context.Context, total *llm.Usage, emit func(Ev
 	summary, usage, err := compact.Summarize(ctx, a.cfg.Provider, ref.ID, older)
 	if err != nil {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return false, ctx.Err()
 		}
 		// The failed attempt was billed too, and the same history would fail
 		// again: no retry for the rest of this Run.
 		addUsage(total, usage)
 		*failed = true
-		slog.Warn("compaction failed, continuing without it", "model", ref.ID, "tokens", tokens, "err", err)
-		return nil
+		slog.Warn("compaction failed", "model", ref.ID, "tokens", tokens, "err", err)
+		return false, nil
 	}
 	// The summary call bills like any other, but it is not a turn: it must not
 	// consume MaxTurns and the caller sees no UsageUpdate for it.
@@ -311,7 +328,7 @@ func (a *Agent) maybeCompact(ctx context.Context, total *llm.Usage, emit func(Ev
 	// The line is stored first: if the session refuses it, nothing in memory
 	// may change, or a resume would rebuild a different history.
 	if err := a.recordCompaction(summary, keepsFrom); err != nil {
-		return err
+		return false, err
 	}
 	a.history = compact.Replace(summary, recent)
 	// Replace builds the summary message and, when recent opens with a user
@@ -324,7 +341,7 @@ func (a *Agent) maybeCompact(ctx context.Context, total *llm.Usage, emit func(Ev
 	a.tracker = compact.Tracker{}
 
 	emit(Compacted{Before: tokens, After: compact.Estimate(a.history, a.cfg.System, specs)})
-	return nil
+	return true, nil
 }
 
 // recordCompaction persists a compaction line. Without a Recorder there is

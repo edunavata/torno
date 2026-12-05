@@ -450,7 +450,7 @@ func TestSecondCompactSkipsBridge(t *testing.T) {
 		total  llm.Usage
 		failed bool
 	)
-	if err := a.maybeCompact(context.Background(), &total, func(e Event) { evs = append(evs, e) }, &failed); err != nil {
+	if _, err := a.maybeCompact(context.Background(), &total, func(e Event) { evs = append(evs, e) }, &failed, false); err != nil {
 		t.Fatalf("maybeCompact: %v", err)
 	}
 
@@ -502,7 +502,7 @@ func TestCompactAfterResumeRecords(t *testing.T) {
 		total  llm.Usage
 		failed bool
 	)
-	if err := a.maybeCompact(context.Background(), &total, func(e Event) { evs = append(evs, e) }, &failed); err != nil {
+	if _, err := a.maybeCompact(context.Background(), &total, func(e Event) { evs = append(evs, e) }, &failed, false); err != nil {
 		t.Fatalf("maybeCompact: %v", err)
 	}
 
@@ -524,5 +524,288 @@ func TestCompactAfterResumeRecords(t *testing.T) {
 	}
 	if total.InputTokens != 50 {
 		t.Errorf("input tokens = %d, want the summary's 50", total.InputTokens)
+	}
+}
+
+// overflowErr is what a provider returns when a request is bigger than the
+// model's window.
+func overflowErr() error {
+	return &llm.ProviderError{
+		Kind: llm.KindContextLength, Status: 400,
+		Message: "This model's maximum context length is 20000 tokens",
+	}
+}
+
+// overflowModel has a window wide enough that the threshold compaction never
+// fires: an overflow test has to reach the provider with the history untouched.
+func overflowModel() ModelRef {
+	return ModelRef{ID: "m", Info: catalog.Model{ContextWindow: 100000}}
+}
+
+// bigResumedHistory is a resumed history with an older part worth summarizing:
+// its first message alone is bigger than compact.KeepTokens.
+func bigResumedHistory() ([]llm.Message, []string) {
+	return []llm.Message{{Role: llm.RoleUser, Content: strings.Repeat("x", bigResultRunes)}},
+		[]string{"L7"}
+}
+
+// retriesOf returns the Retry events of a Run.
+func retriesOf(evs []Event) []Retry {
+	var out []Retry
+	for _, e := range evs {
+		if r, ok := e.(Retry); ok {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// errOf returns the error of the first Error event.
+func errOf(t *testing.T, evs []Event) error {
+	t.Helper()
+	for _, e := range evs {
+		if e, ok := e.(Error); ok {
+			return e.Err
+		}
+	}
+	t.Fatal("no Error event")
+	return nil
+}
+
+// TestOverflowCompactsAndRetries: a context-length rejection is not a failure of
+// the model but of the request. The Agent compacts once, ignoring the threshold,
+// and sends the same call again.
+func TestOverflowCompactsAndRetries(t *testing.T) {
+	history, ids := bigResumedHistory()
+	rejected := false
+	p := &fakeProvider{
+		scripts: [][]step{
+			{text("the summary"), usageStep(50, 2)}, // the summarizer's own request
+			{text("done"), usageStep(20, 1), fin(llm.FinishStop)},
+		},
+		openErr: func(llm.Request) error {
+			if rejected {
+				return nil
+			}
+			rejected = true
+			return overflowErr()
+		},
+	}
+	r := &fakeRecorder{}
+	a := newAgent(t, p, Config{Model: overflowModel(), Recorder: r, History: history, HistoryIDs: ids})
+	evs := drain(t, a, context.Background(), "go")
+
+	// The rejected call, the summary, and the same call again.
+	if len(p.reqs) != 3 {
+		t.Fatalf("requests = %d, want 3 (call, summary, retry): %+v", len(p.reqs), p.reqs)
+	}
+	// The first request was the history as it was: nothing was compacted before
+	// the provider rejected it.
+	if got := p.reqs[0].Messages; len(got) != 2 || got[0].Content != history[0].Content || got[1].Content != "go" {
+		t.Errorf("first request = %+v, want the uncompacted history", got)
+	}
+	// The summarizer got the older part and no tools.
+	if got := p.reqs[1]; len(got.Messages) != 2 || got.Messages[0].Content != history[0].Content || len(got.Tools) != 0 {
+		t.Errorf("summary request = %+v, want the older part and no tools", got)
+	}
+	// The retried call was sent with the summary in front of the kept tail.
+	next := p.reqs[2].Messages
+	if len(next) != 3 || !strings.HasPrefix(next[0].Content, compact.SummaryPrefix) ||
+		!strings.Contains(next[0].Content, "the summary") {
+		t.Fatalf("retried request = %+v, want a summary first", next)
+	}
+	if next[1].Role != llm.RoleAssistant || next[2].Role != llm.RoleUser || next[2].Content != "go" {
+		t.Errorf("kept tail = %+v, want the bridge and the user message", next[1:])
+	}
+	validHistory(t, a.history)
+
+	// One forced compaction and one retry, and the Run finishes normally.
+	if n := count[Compacted](evs); n != 1 {
+		t.Errorf("Compacted events = %d, want 1", n)
+	}
+	if retries := retriesOf(evs); len(retries) != 1 || !retries[0].Discarded || retries[0].Wait != 0 {
+		t.Errorf("Retry events = %+v, want one discarded retry without a wait", retries)
+	}
+	if n := count[Error](evs); n != 0 {
+		t.Errorf("Error events = %d, want 0", n)
+	}
+	if te := endOf(t, evs); te.Reason != llm.FinishStop {
+		t.Errorf("reason = %q, want %q", te.Reason, llm.FinishStop)
+	}
+	// The summary is billed to the Run like any other call.
+	if in := endOf(t, evs).Usage.InputTokens; in != 70 {
+		t.Errorf("input tokens = %d, want 70 (50 summary + 20 retry)", in)
+	}
+	// The compaction is recorded, and names the first kept message.
+	if recs := compactionRecs(r); len(recs) != 1 || recs[0].Summary != "the summary" || recs[0].KeepsFrom != "L1" {
+		t.Errorf("compaction records = %+v, want the summary with keeps_from L1", recs)
+	}
+}
+
+// TestOverflowOnlyOncePerRun: the forced compaction is spent by the first
+// rejection of a Run. A second one is fatal, whether it is the retry of the same
+// call or a later turn.
+func TestOverflowOnlyOncePerRun(t *testing.T) {
+	t.Run("the retry is rejected again", func(t *testing.T) {
+		history, ids := bigResumedHistory()
+		p := &fakeProvider{
+			scripts: [][]step{{text("the summary"), usageStep(50, 2)}},
+			openErr: func(req llm.Request) error {
+				if len(req.Tools) == 0 { // the summarizer's request carries no tools
+					return nil
+				}
+				return overflowErr()
+			},
+		}
+		a := newAgent(t, p, Config{Model: overflowModel(), History: history, HistoryIDs: ids}, okTool("echo"))
+		evs := drain(t, a, context.Background(), "go")
+
+		// No second compaction: call, summary, retry.
+		if len(p.reqs) != 3 {
+			t.Fatalf("requests = %d, want 3: %+v", len(p.reqs), p.reqs)
+		}
+		if n := count[Compacted](evs); n != 1 {
+			t.Errorf("Compacted events = %d, want 1", n)
+		}
+		if retries := retriesOf(evs); len(retries) != 1 {
+			t.Errorf("Retry events = %d, want 1 (nothing is retried without a compaction)", len(retries))
+		}
+		if n := count[Error](evs); n != 1 {
+			t.Errorf("Error events = %d, want 1", n)
+		}
+		var pe *llm.ProviderError
+		if err := errOf(t, evs); !errors.As(err, &pe) || pe.Kind != llm.KindContextLength {
+			t.Errorf("error = %v, want the context-length rejection", err)
+		}
+		if te := endOf(t, evs); te.Reason != ReasonError {
+			t.Errorf("reason = %q, want %q", te.Reason, ReasonError)
+		}
+	})
+
+	t.Run("a later turn is rejected", func(t *testing.T) {
+		history, ids := bigResumedHistory()
+		calls := 0
+		p := &fakeProvider{
+			scripts: [][]step{
+				{text("the summary"), usageStep(50, 2)}, // the summarizer's own request
+				{call("c1", "echo", `{}`), fin(llm.FinishToolCalls)},
+				{text("done"), fin(llm.FinishStop)},
+			},
+			openErr: func(llm.Request) error {
+				calls++
+				if calls == 1 || calls == 4 { // the two turns, not the summarizer
+					return overflowErr()
+				}
+				return nil
+			},
+		}
+		echo := okTool("echo")
+		a := newAgent(t, p, Config{Model: overflowModel(), History: history, HistoryIDs: ids}, echo)
+		evs := drain(t, a, context.Background(), "go")
+
+		// The first rejection compacted and its call went through; the second
+		// rejection of the same Run ends it without a second summary.
+		if len(p.reqs) != 4 {
+			t.Fatalf("requests = %d, want 4 (call, summary, retry, call): %+v", len(p.reqs), p.reqs)
+		}
+		if n := count[Compacted](evs); n != 1 {
+			t.Errorf("Compacted events = %d, want 1", n)
+		}
+		if retries := retriesOf(evs); len(retries) != 1 {
+			t.Errorf("Retry events = %d, want 1", len(retries))
+		}
+		if echo.ran != 1 {
+			t.Errorf("tool ran %d times, want 1 (the retried call's tool)", echo.ran)
+		}
+		if n := count[Error](evs); n != 1 {
+			t.Errorf("Error events = %d, want 1", n)
+		}
+		if te := endOf(t, evs); te.Reason != ReasonError {
+			t.Errorf("reason = %q, want %q", te.Reason, ReasonError)
+		}
+	})
+}
+
+// TestOverflowNothingToCompact: with nothing older than the recent window to
+// summarize there is no compaction to run, so the rejected call is not repeated.
+func TestOverflowNothingToCompact(t *testing.T) {
+	p := &fakeProvider{openErr: func(llm.Request) error { return overflowErr() }}
+	a := newAgent(t, p, Config{Model: overflowModel()})
+	evs := drain(t, a, context.Background(), "go")
+
+	if len(p.reqs) != 1 {
+		t.Fatalf("requests = %d, want 1 (no summary, no retry): %+v", len(p.reqs), p.reqs)
+	}
+	if n := count[Compacted](evs); n != 0 {
+		t.Errorf("Compacted events = %d, want 0", n)
+	}
+	if retries := retriesOf(evs); len(retries) != 0 {
+		t.Errorf("Retry events = %d, want 0", len(retries))
+	}
+	if n := count[Error](evs); n != 1 {
+		t.Errorf("Error events = %d, want 1", n)
+	}
+	var pe *llm.ProviderError
+	if err := errOf(t, evs); !errors.As(err, &pe) || pe.Kind != llm.KindContextLength {
+		t.Errorf("error = %v, want the context-length rejection", err)
+	}
+	if te := endOf(t, evs); te.Reason != ReasonError {
+		t.Errorf("reason = %q, want %q", te.Reason, ReasonError)
+	}
+	// The history is what the rejected call was sent with, plus the interrupted
+	// marker a Run that ends with an error leaves behind.
+	if len(a.history) != 2 || a.history[0].Content != "go" || a.history[1].Content != llm.InterruptedText {
+		t.Errorf("history = %+v, want the user message alone", a.history)
+	}
+}
+
+// TestOverflowCompactFails: when the summarization a rejection needs fails, the
+// rejected call is not repeated and the Run ends with the provider's error.
+func TestOverflowCompactFails(t *testing.T) {
+	history, ids := bigResumedHistory()
+	rejected := false
+	p := &fakeProvider{
+		scripts: [][]step{
+			{usageStep(7, 0), {err: perr(llm.KindTransient, 0)}}, // the summarizer fails, billed
+		},
+		openErr: func(llm.Request) error {
+			if rejected {
+				return nil
+			}
+			rejected = true
+			return overflowErr()
+		},
+	}
+	a := newAgent(t, p, Config{Model: overflowModel(), History: history, HistoryIDs: ids})
+	evs := drain(t, a, context.Background(), "go")
+
+	if len(p.reqs) != 2 {
+		t.Fatalf("requests = %d, want 2 (call, failed summary): %+v", len(p.reqs), p.reqs)
+	}
+	if n := count[Compacted](evs); n != 0 {
+		t.Errorf("Compacted events = %d, want 0", n)
+	}
+	if retries := retriesOf(evs); len(retries) != 0 {
+		t.Errorf("Retry events = %d, want 0 (nothing was compacted)", len(retries))
+	}
+	if n := count[Error](evs); n != 1 {
+		t.Errorf("Error events = %d, want 1", n)
+	}
+	var pe *llm.ProviderError
+	if err := errOf(t, evs); !errors.As(err, &pe) || pe.Kind != llm.KindContextLength {
+		t.Errorf("error = %v, want the context-length rejection", err)
+	}
+	if te := endOf(t, evs); te.Reason != ReasonError {
+		t.Errorf("reason = %q, want %q", te.Reason, ReasonError)
+	}
+	// The failed summarization was billed to the Run anyway.
+	if in := endOf(t, evs).Usage.InputTokens; in != 7 {
+		t.Errorf("input tokens = %d, want 7", in)
+	}
+	// The history still holds what the rejected call was sent with, plus the
+	// interrupted marker a Run that ends with an error leaves behind.
+	if len(a.history) != 3 || a.history[0].Content != history[0].Content ||
+		a.history[1].Content != "go" || a.history[2].Content != llm.InterruptedText {
+		t.Errorf("history = %+v, want the uncompacted one and [interrupted]", a.history)
 	}
 }

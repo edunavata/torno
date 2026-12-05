@@ -24,6 +24,7 @@ const (
 	actFail action = iota
 	actRetry
 	actFallback
+	actCompact // compact the history once, then send the same call again
 )
 
 type decision struct {
@@ -76,6 +77,13 @@ func (a *Agent) decide(err error, attempt int) decision {
 		}
 	case llm.KindModelUnavailable:
 		return fallback
+	case llm.KindContextLength:
+		// The request is bigger than the window, not the model broken: compact
+		// once and send the same call again. call sets overflowed when it acts
+		// on this, so a second rejection of the same Run is fatal.
+		if !a.overflowed {
+			return decision{action: actCompact, err: err}
+		}
 	}
 	return decision{action: actFail, err: err}
 }
