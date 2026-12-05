@@ -106,3 +106,30 @@ One entry per decision: date, task, context, decision, alternatives, why, revers
 - Alternatives: make every git diff/log/show ask.
 - Why: the program itself must be defined in git config, which a cloned repository does not bring, and .git/ is a protected path.
 - Reversible: yes.
+
+## D-016 2026-12-05 T28: no usable sandbox means nothing runs (Edu)
+- Context: bubblewrap may be missing or blocked (for example by AppArmor on Ubuntu).
+- Decision: torno checks bwrap at startup. If it is unusable, it does not start and prints a visible message with the risk and the two ways out: install bubblewrap, or set `sandbox = "off"` in the user config. It never installs anything. A one-time confirmation will come with the TUI; in -p mode there is none.
+- Alternatives: warn and run unsandboxed.
+- Why: a silent fallback lets the user believe they are protected when they are not.
+- Reversible: yes.
+
+## D-017 2026-12-05 T28: Codex workspace-write model (Edu)
+- Context: what the sandbox allows.
+- Decision: writes only in the working directory and /tmp; protected paths (.git, .torno, .claude, AGENTS.md, CLAUDE.md, .envrc, .github/workflows, .vscode) are read-only inside it; network off by default, `sandbox_network = true` in the user config turns it on. The project config cannot set `sandbox` or `sandbox_network`.
+- Alternatives: network on by default.
+- Why: same model as Codex; a cloned repository must not be able to turn the sandbox off.
+- Reversible: yes.
+
+## D-018 2026-12-05 T28: Linux only for now (Edu)
+- Context: design.md planned bubblewrap on Linux and Seatbelt on macOS.
+- Decision: only bubblewrap now; Seatbelt is a later task.
+- Alternatives: both platforms at once.
+- Why: development is on Fedora and CI is Ubuntu, so Seatbelt could not be tested.
+- Reversible: yes.
+
+## D-019 2026-12-05 T28: sandbox details
+- Context: technical choices inside the sandbox.
+- Decision: `--new-session` against TIOCSTI keystroke injection; `--unshare-all` with `--die-with-parent`, so killing the process group still stops everything; GOCACHE moves to /tmp/torno-go-build because the host cache is read-only; CI installs bubblewrap and lifts the AppArmor user namespace restriction so the sandbox tests really run.
+- Known limit: a protected path that does not exist yet (for example .git before `git init`) is not mounted read-only, so the command that creates it can write into it during that call.
+- Reversible: yes.

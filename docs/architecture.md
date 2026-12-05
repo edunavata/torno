@@ -43,3 +43,19 @@ flowchart TD
 ```
 
 A symlink inside an allowed folder cannot carry that permission to a file outside it, because allow rules only look at where the link really points. Deny and ask rules look at both names, so a deny on the real file holds even through a link and even in bypass mode. Relative rules are matched against the project root and against its resolved form, so they keep working when the root itself lives under a symlink. For bash, deny and ask rules also match the end of a command, so wrappers such as `timeout 5` or `exec` cannot hide a denied `git push`.
+
+## Bash sandbox (after H2b wave 4)
+
+```mermaid
+flowchart TD
+    A["torno starts"] --> B{"sandbox setting in user config"}
+    B -->|off| C["bash runs unsandboxed, one warning"]
+    B -->|on, default| D{"bwrap usable?"}
+    D -->|no| E["refuse to start, explain risk and the two ways out"]
+    D -->|yes| F["each bash call runs inside bwrap"]
+    F --> G["write: working directory and /tmp only"]
+    F --> H["protected paths read-only"]
+    F --> I["network off unless sandbox_network = true"]
+```
+
+Permission rules decide whether a command may run; the sandbox limits what it can do once it runs, so a command that slips past the rules still cannot write outside the project or reach the network. The sandbox is on by default and only the user config can turn it off; the project config cannot touch it. If bubblewrap cannot run, torno stops instead of silently running without protection.
