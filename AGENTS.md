@@ -14,6 +14,7 @@ Tasks in TASKS.md. Do only the task you are asked to do.
 5. Git: follow the Git workflow section.
 
 ## Git workflow
+- After `git pull`, re-read AGENTS.md before starting.
 - Starting task Tn: `git pull --ff-only` on main, then a worktree `../torno-tn` on branch `tn-<slug>`.
 - Work only in that worktree. When done: `make check`, summary, proposed commit, then WAIT for OK.
 - With OK: commit, push, `gh run watch`. If CI is green: rebase on main if needed.

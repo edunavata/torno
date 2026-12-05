@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/edunavata/torno/internal/id"
+	"github.com/edunavata/torno/internal/llm"
 )
 
 // Version is the line format version written by this package.
@@ -164,4 +165,69 @@ func read(r io.Reader) ([]Line, int64, error) {
 		}
 		lines = append(lines, l)
 	}
+}
+
+// Recorder adapts a Writer to the agent's Recorder: it returns the line ID.
+type Recorder struct{ w *Writer }
+
+// Recorder returns an adapter that persists agent messages in w.
+func (w *Writer) Recorder() Recorder { return Recorder{w} }
+
+// Append writes one line and returns its ID.
+func (r Recorder) Append(typ string, v any) (string, error) {
+	l, err := r.w.Append(typ, v)
+	return l.ID, err
+}
+
+// Messages returns the conversation stored in lines.
+func Messages(lines []Line) ([]llm.Message, error) {
+	var msgs []llm.Message
+	for _, l := range lines {
+		if l.Type != TypeMessage {
+			continue
+		}
+		var m llm.Message
+		if err := json.Unmarshal(l.Data, &m); err != nil {
+			return nil, fmt.Errorf("decode message line %s: %w", l.ID, err)
+		}
+		msgs = append(msgs, m)
+	}
+	return msgs, nil
+}
+
+// Repair makes a conversation valid: every tool call that has no result among
+// the tool messages right after its assistant message gets an error result,
+// placed just after that group. It checks all assistant messages, so a session
+// edited by hand or damaged still resumes. A result that belongs at the end of
+// the history is also appended to w; one in the middle only exists in the
+// returned slice, because the file is append-only. Repair is deterministic, so
+// repairing the same file again gives the same history without growing it.
+func Repair(w *Writer, msgs []llm.Message) ([]llm.Message, error) {
+	out := make([]llm.Message, 0, len(msgs))
+	for i := 0; i < len(msgs); {
+		m := msgs[i]
+		out = append(out, m)
+		i++
+		if m.Role != llm.RoleAssistant || len(m.ToolCalls) == 0 {
+			continue
+		}
+		have := map[string]bool{}
+		for ; i < len(msgs) && msgs[i].Role == llm.RoleTool; i++ {
+			have[msgs[i].ToolCallID] = true
+			out = append(out, msgs[i])
+		}
+		for _, c := range m.ToolCalls {
+			if have[c.ID] {
+				continue
+			}
+			r := llm.Message{Role: llm.RoleTool, ToolCallID: c.ID, Content: "interrupted: the session ended before this tool call finished"}
+			if i == len(msgs) {
+				if _, err := w.Append(TypeMessage, r); err != nil {
+					return nil, fmt.Errorf("repair session: %w", err)
+				}
+			}
+			out = append(out, r)
+		}
+	}
+	return out, nil
 }

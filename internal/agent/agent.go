@@ -5,9 +5,11 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"time"
 
+	"github.com/edunavata/torno/internal/checkpoint"
 	"github.com/edunavata/torno/internal/llm"
 	"github.com/edunavata/torno/internal/llm/backoff"
 	"github.com/edunavata/torno/internal/llm/catalog"
@@ -28,6 +30,21 @@ var ErrBusy = errors.New("agent: run already in progress")
 
 var errTooManyMalformed = errors.New("agent: too many consecutive malformed tool calls")
 
+// RecordMessage is the record type under which the Agent stores each message.
+// It must equal session.TypeMessage.
+const RecordMessage = "message"
+
+// Recorder persists complete messages (v is an llm.Message) and returns the ID
+// of the stored record. A session satisfies it.
+type Recorder interface {
+	Append(typ string, v any) (id string, err error)
+}
+
+// Checkpointer marks the start of a user turn. A session's file backups satisfy it.
+type Checkpointer interface {
+	Begin(id string) error
+}
+
 // Config wires an Agent. Before and After are optional hooks around every tool
 // call (permissions plug in here); nil allows everything.
 type Config struct {
@@ -39,6 +56,10 @@ type Config struct {
 	SessionID  string // sent to the provider for prompt caching
 	MaxRetries int    // retries per model call on transient errors and rate limits
 	MaxTurns   int    // model calls per Run; 0 means DefaultMaxTurns
+
+	History     []llm.Message // conversation to resume; every tool call must have a result
+	Recorder    Recorder      // optional: persists every complete message
+	Checkpoints Checkpointer  // optional: Begin is called with the ID of each user message
 
 	Before func(ctx context.Context, call llm.ToolCall) (Decision, error)
 	After  func(ctx context.Context, call llm.ToolCall, res tool.Result)
@@ -57,6 +78,7 @@ type Agent struct {
 	history  []llm.Message
 	chain    []ModelRef // Config.Model then Config.Fallbacks
 	cur      int        // index in chain; sticky: once switched, the Agent stays
+	recErr   error      // first Recorder failure; recording stops and later Runs fail
 	busy     atomic.Bool
 	backoff  func(attempt int) time.Duration
 	poolWait time.Duration
@@ -69,6 +91,7 @@ func New(cfg Config) *Agent {
 	}
 	return &Agent{
 		cfg:      cfg,
+		history:  append([]llm.Message(nil), cfg.History...),
 		exec:     executor{tools: cfg.Tools, before: cfg.Before, after: cfg.After},
 		backoff:  backoff.Delay,
 		poolWait: poolRetryWait,
@@ -112,9 +135,22 @@ func (a *Agent) Run(ctx context.Context, input string) (<-chan Event, error) {
 
 func (a *Agent) loop(ctx context.Context, input string, emit func(Event)) {
 	emit(TurnStart{})
-	a.history = append(a.history, llm.Message{Role: llm.RoleUser, Content: input})
 	var total llm.Usage
 	end := func(reason string) { emit(TurnEnd{Usage: total, Reason: reason}) }
+	cp, err := a.add(llm.Message{Role: llm.RoleUser, Content: input})
+	if err == nil && a.cfg.Checkpoints != nil && cp != "" {
+		if err = a.cfg.Checkpoints.Begin(cp); err != nil {
+			err = fmt.Errorf("begin checkpoint: %w", err)
+		}
+	}
+	if err != nil {
+		emit(Error{err})
+		end(ReasonError)
+		return
+	}
+	if cp != "" {
+		ctx = checkpoint.WithID(ctx, cp)
+	}
 	malformed := 0
 	for range a.cfg.MaxTurns {
 		resp, err := a.call(ctx, emit)
@@ -132,7 +168,12 @@ func (a *Agent) loop(ctx context.Context, input string, emit func(Event)) {
 		}
 		addUsage(&total, resp.usage)
 		emit(UsageUpdate{resp.usage})
-		a.history = append(a.history, resp.msg)
+		if _, err := a.add(resp.msg); err != nil {
+			emit(Error{err})
+			a.fill(resp.msg.ToolCalls, "not run: session write failed", nil)
+			end(ReasonError)
+			return
+		}
 		if len(resp.msg.ToolCalls) == 0 {
 			if resp.finish == "" {
 				resp.finish = llm.FinishStop
@@ -161,7 +202,11 @@ func (a *Agent) runTools(ctx context.Context, calls []llm.ToolCall, malformed *i
 		if ctx.Err() != nil {
 			res = errResult("cancelled by user")
 		}
-		a.addResult(c, res, emit)
+		if err := a.addResult(c, res, emit); err != nil {
+			a.fill(calls[i+1:], "not run: session write failed", emit)
+			emit(Error{err})
+			return ReasonError
+		}
 		if c.Malformed {
 			*malformed++
 		} else {
@@ -179,15 +224,38 @@ func (a *Agent) runTools(ctx context.Context, calls []llm.ToolCall, malformed *i
 	return ""
 }
 
+// fill gives every call an error result. Persistence errors are ignored: the
+// caller is already stopping the Run. A nil emit sends no events.
 func (a *Agent) fill(calls []llm.ToolCall, msg string, emit func(Event)) {
 	for _, c := range calls {
-		a.addResult(c, errResult("%s", msg), emit)
+		_ = a.addResult(c, errResult("%s", msg), emit)
 	}
 }
 
-func (a *Agent) addResult(c llm.ToolCall, res tool.Result, emit func(Event)) {
-	a.history = append(a.history, llm.Message{Role: llm.RoleTool, ToolCallID: c.ID, Content: res.Content})
-	emit(ToolResult{Call: c, Result: res})
+func (a *Agent) addResult(c llm.ToolCall, res tool.Result, emit func(Event)) error {
+	_, err := a.add(llm.Message{Role: llm.RoleTool, ToolCallID: c.ID, Content: res.Content})
+	if emit != nil {
+		emit(ToolResult{Call: c, Result: res})
+	}
+	return err
+}
+
+// add appends a complete message to the history and records it. The message
+// stays in memory even if recording fails, so the history remains valid; after
+// the first failure nothing more is recorded and add keeps returning that error.
+func (a *Agent) add(m llm.Message) (id string, err error) {
+	a.history = append(a.history, m)
+	if a.cfg.Recorder == nil {
+		return "", nil
+	}
+	if a.recErr != nil {
+		return "", a.recErr
+	}
+	if id, err = a.cfg.Recorder.Append(RecordMessage, m); err != nil {
+		a.recErr = fmt.Errorf("record message: %w", err)
+		return "", a.recErr
+	}
+	return id, nil
 }
 
 func addUsage(t *llm.Usage, u llm.Usage) {

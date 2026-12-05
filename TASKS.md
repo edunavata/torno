@@ -26,8 +26,8 @@ Compaction is H3, not here.
 - [x] T14 `Shell` interface `Run(ctx, Cmd{Command, Dir, Timeout, Env}) (Result{Output, ExitCode, TimedOut}, error)` + `bash` tool: Setpgid, kill whole process group on timeout/cancel, stdin closed, truncated output. Done when: tests for timeout and cancel kill grandchildren, stdin closed, huge output truncated, no leaked goroutines. (CC, after T5)
 - [x] T15 internal/instructions: load AGENTS.md (global ~/.config/torno/AGENTS.md, then repo root down to cwd; root = first dir with .git, no repo = cwd only; 32 KiB cap, truncate + warn) into `SystemPrompt`. Done when: test with temp tree. (OC, after T6)
 - [ ] T16 internal/session: JSONL with `"v":1` and `type`, write/read, ids. Done when: roundtrip test; future-version line tolerated. (CC, after T2)
-- [ ] T17 session: `Snapshotter` implementation, file backup before edit/write, tied to the session. Done when: after an edit the original is restorable. (CC, after T13, T16)
-- [ ] T18 agent+session: persist turns, resume, repair interrupted session (tool_calls without result). Done when: test cuts mid-turn and resumes with valid history. (CC, after T16)
+- [x] T17 session: `Snapshotter` implementation, file backup before edit/write, tied to the session. Done when: after an edit the original is restorable. (CC, after T13, T16)
+- [x] T18 agent+session: persist turns, resume, repair interrupted session (tool_calls without result). Done when: test cuts mid-turn and resumes with valid history. (CC, after T16)
 - [ ] T19 cmd/torno: flags `--allow`, `--permission-mode`, `--resume`, `--continue`; session id in json output. `--continue` picks the newest session in the project dir and must check that the meta `cwd` matches (`session.Dir` can collide: `/a-b` vs `/a/b`). Done when: flag tests and `make check`. (OC, after T12, T14, T18)
 - [ ] T20 H2 review against "done" criteria + e2e with fake provider: fix broken test with `--allow "Bash(go test *)"`, deny blocks `git push` after `&&`, interrupted session resumes. (Chat, after all)
 

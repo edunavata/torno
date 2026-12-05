@@ -1,0 +1,240 @@
+package session
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"path/filepath"
+	"testing"
+
+	"github.com/edunavata/torno/internal/agent"
+	"github.com/edunavata/torno/internal/llm"
+	"github.com/edunavata/torno/internal/tool"
+)
+
+func TestRecordMessageType(t *testing.T) {
+	if agent.RecordMessage != TypeMessage {
+		t.Fatalf("agent.RecordMessage = %q, session.TypeMessage = %q", agent.RecordMessage, TypeMessage)
+	}
+}
+
+// script replays chunks per Stream call.
+type script struct {
+	turns [][]llm.Chunk
+	reqs  []llm.Request
+}
+
+func (s *script) Stream(_ context.Context, req llm.Request) (llm.Stream, error) {
+	s.reqs = append(s.reqs, req)
+	if len(s.turns) == 0 {
+		return nil, errors.New("no script left")
+	}
+	c := s.turns[0]
+	s.turns = s.turns[1:]
+	return &chunks{c}, nil
+}
+
+type chunks struct{ c []llm.Chunk }
+
+func (s *chunks) Close() error { return nil }
+func (s *chunks) Next() (llm.Chunk, error) {
+	if len(s.c) == 0 {
+		return llm.Chunk{}, io.EOF
+	}
+	c := s.c[0]
+	s.c = s.c[1:]
+	return c, nil
+}
+
+type echoTool struct{}
+
+func (echoTool) Spec() llm.ToolSpec                   { return llm.ToolSpec{Name: "echo"} }
+func (echoTool) ReadOnly() bool                       { return true }
+func (echoTool) PermissionKey(json.RawMessage) string { return "" }
+func (echoTool) Run(context.Context, json.RawMessage) (tool.Result, error) {
+	return tool.Result{Content: "ok"}, nil
+}
+
+func toolCall(id string) llm.Chunk {
+	return llm.Chunk{ToolCall: &llm.ToolCall{ID: id, Name: "echo", Input: json.RawMessage(`{}`)}}
+}
+
+// cutRecorder stops persisting after n appends, like a crash at that point.
+type cutRecorder struct {
+	Recorder
+	n int
+}
+
+func (c *cutRecorder) Append(typ string, v any) (string, error) {
+	if c.n == 0 {
+		return "", errors.New("crash")
+	}
+	c.n--
+	return c.Recorder.Append(typ, v)
+}
+
+func run(t *testing.T, a *agent.Agent, input string) {
+	t.Helper()
+	ch, err := a.Run(context.Background(), input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range ch {
+	}
+}
+
+func newAgent(p llm.Provider, hist []llm.Message, r agent.Recorder) *agent.Agent {
+	reg := tool.NewRegistry()
+	if err := reg.Register(echoTool{}); err != nil {
+		panic(err)
+	}
+	return agent.New(agent.Config{Provider: p, Tools: reg, History: hist, Recorder: r})
+}
+
+// checkValid fails unless every tool call has a result in the group of tool
+// messages right after its assistant message.
+func checkValid(t *testing.T, msgs []llm.Message) {
+	t.Helper()
+	for i, m := range msgs {
+		have := map[string]bool{}
+		for j := i + 1; len(m.ToolCalls) > 0 && j < len(msgs) && msgs[j].Role == llm.RoleTool; j++ {
+			have[msgs[j].ToolCallID] = true
+		}
+		for _, c := range m.ToolCalls {
+			if !have[c.ID] {
+				t.Fatalf("tool call %s at message %d has no result: %+v", c.ID, i, msgs)
+			}
+		}
+	}
+}
+
+func TestResumeAfterCutMidTurn(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "s.jsonl")
+	w, err := Create(dir, "s", Meta{CWD: "/p"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// user and assistant (two tool calls) reach the file; the process dies before any result.
+	p := &script{turns: [][]llm.Chunk{{toolCall("c1"), toolCall("c2")}}}
+	run(t, newAgent(p, nil, &cutRecorder{w.Recorder(), 2}), "go")
+	w.Close()
+
+	w, lines, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	msgs, err := Messages(lines)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 2 || msgs[1].Role != llm.RoleAssistant {
+		t.Fatalf("persisted = %+v", msgs)
+	}
+	if msgs, err = Repair(w, msgs); err != nil {
+		t.Fatal(err)
+	}
+	checkValid(t, msgs)
+	if len(msgs) != 4 || !hasPrefix(msgs[2].Content, "interrupted") {
+		t.Fatalf("repaired = %+v", msgs)
+	}
+
+	// The agent continues from the repaired history and keeps recording.
+	p2 := &script{turns: [][]llm.Chunk{{{Text: "back"}}}}
+	run(t, newAgent(p2, msgs, w.Recorder()), "continue")
+	if got := p2.reqs[0].Messages; len(got) != 5 {
+		t.Fatalf("model saw %d messages, want 5", len(got))
+	}
+	checkValid(t, p2.reqs[0].Messages)
+
+	// Reading the file again gives the same valid history, and repairing it is a no-op.
+	lines, err = Read(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, _ := Messages(lines)
+	checkValid(t, again)
+	if len(again) != 6 || again[5].Content != "back" {
+		t.Errorf("final history = %+v", again)
+	}
+	if fixed, _ := Repair(w, again); len(fixed) != len(again) {
+		t.Error("repair of a valid history changed it")
+	}
+}
+
+func hasPrefix(s, p string) bool { return len(s) >= len(p) && s[:len(p)] == p }
+
+func TestRepair(t *testing.T) {
+	call := func(ids ...string) llm.Message {
+		m := llm.Message{Role: llm.RoleAssistant}
+		for _, id := range ids {
+			m.ToolCalls = append(m.ToolCalls, llm.ToolCall{ID: id, Name: "echo"})
+		}
+		return m
+	}
+	res := func(id string) llm.Message { return llm.Message{Role: llm.RoleTool, ToolCallID: id, Content: "ok"} }
+	user := llm.Message{Role: llm.RoleUser, Content: "q"}
+	tests := []struct {
+		name string
+		in   []llm.Message
+		want int // added messages
+	}{
+		{"empty", nil, 0},
+		{"no tool calls", []llm.Message{user, {Role: llm.RoleAssistant, Content: "a"}}, 0},
+		{"complete", []llm.Message{user, call("a"), res("a")}, 0},
+		{"all missing", []llm.Message{user, call("a", "b")}, 2},
+		{"one missing", []llm.Message{user, call("a", "b"), res("a")}, 1},
+		{"user message after cut", []llm.Message{user, call("a")}, 1},
+		{"gap in the middle", []llm.Message{user, call("a", "b"), res("a"), user, call("c"), res("c")}, 1},
+		{"several damaged groups", []llm.Message{user, call("a"), user, call("b", "c"), res("c"), user, call("d")}, 3},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			w, err := Create(t.TempDir(), "s", Meta{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer w.Close()
+			got, err := Repair(w, tt.in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got)-len(tt.in) != tt.want {
+				t.Errorf("added %d, want %d", len(got)-len(tt.in), tt.want)
+			}
+			checkValid(t, got)
+		})
+	}
+}
+
+func TestRepairMiddle(t *testing.T) {
+	user := llm.Message{Role: llm.RoleUser, Content: "q"}
+	call := llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{ID: "a"}, {ID: "b"}}}
+	msgs := []llm.Message{user, call, {Role: llm.RoleTool, ToolCallID: "a", Content: "ok"}, user, {Role: llm.RoleAssistant, Content: "end"}}
+	dir := t.TempDir()
+	w, err := Create(dir, "s", Meta{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	got, err := Repair(w, msgs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The synthetic result sits right after its group, before the next user message.
+	if len(got) != 6 || got[3].Role != llm.RoleTool || got[3].ToolCallID != "b" || got[4].Role != llm.RoleUser {
+		t.Fatalf("repaired = %+v", got)
+	}
+	// A gap in the middle is not written: the file only has the meta line.
+	lines, err := Read(filepath.Join(dir, "s.jsonl"))
+	if err != nil || len(lines) != 1 {
+		t.Fatalf("file changed: %d lines, err %v", len(lines), err)
+	}
+	// Repairing the repaired history changes nothing.
+	again, _ := Repair(w, got)
+	if len(again) != len(got) {
+		t.Errorf("not idempotent: %d vs %d", len(again), len(got))
+	}
+}
