@@ -92,3 +92,17 @@ One entry per decision: date, task, context, decision, alternatives, why, revers
 - Alternatives: drop CI on main (saves Actions minutes only, close-task does not wait for it); stack a whole wave under one CI run (intermediate commits would have no CI of their own).
 - Why: halves the wait; the main run is a cheap safety net for any push that skips the scripts.
 - Reversible: yes.
+
+## D-014 2026-12-05 T27: cd is read-only, later paths are checked against every cd target
+- Context: models chain `cd X && grep ...` constantly, and every such call was denied in -p mode because cd was never read-only.
+- Decision: `cd <one literal path>` is read-only when its target passes the read path checks. Every later relative path and redirect target in the same command is checked against the root and against each cd target seen so far, strongest answer wins. `cd` alone, `cd -`, cd with options or a dynamic target still ask. CDPATH is removed from the shell environment.
+- Alternatives: keep cd non-read-only; track the real working directory per subcommand (`;`, `&&`, `||`, subshells).
+- Why: checking against every possible directory is a superset of the real one, so a symlink under the cd target cannot escape; it never guesses the cwd.
+- Reversible: yes.
+
+## D-015 2026-12-05 T27: plain git diff/log/show stay read-only
+- Context: git can run a textconv program configured for a path in gitattributes even without --textconv.
+- Decision: only --ext-diff and --textconv (and their abbreviations) make git diff/log/show not read-only.
+- Alternatives: make every git diff/log/show ask.
+- Why: the program itself must be defined in git config, which a cloned repository does not bring, and .git/ is a protected path.
+- Reversible: yes.
