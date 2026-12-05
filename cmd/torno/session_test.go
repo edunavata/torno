@@ -1,0 +1,148 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/edunavata/torno/internal/config"
+	"github.com/edunavata/torno/internal/llm"
+	"github.com/edunavata/torno/internal/permission"
+	"github.com/edunavata/torno/internal/session"
+	"github.com/edunavata/torno/internal/shell"
+	"github.com/edunavata/torno/internal/tool"
+	"github.com/edunavata/torno/internal/tool/builtin"
+)
+
+func mk(t *testing.T, dir, id, cwd string, age time.Duration) {
+	t.Helper()
+	w, err := session.Create(dir, id, session.Meta{CWD: cwd})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+	mt := time.Now().Add(-age)
+	if err := os.Chtimes(filepath.Join(dir, id+".jsonl"), mt, mt); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFindSession(t *testing.T) {
+	dir := t.TempDir()
+	mk(t, dir, "mine-old", "/a/b", 3*time.Hour)
+	mk(t, dir, "mine-new", "/a/b", 2*time.Hour)
+	mk(t, dir, "other-newest", "/a-b", time.Hour) // same Dir, different cwd
+	if err := os.WriteFile(filepath.Join(dir, "bad.jsonl"), []byte("not json\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name, cwd, resume string
+		cont              bool
+		want              string
+		wantErr           bool
+	}{
+		{"new session", "/a/b", "", false, "", false},
+		{"continue skips other cwd", "/a/b", "", true, "mine-new", false},
+		{"continue none matches", "/x", "", true, "", true},
+		{"resume ok", "/a/b", "mine-old", false, "mine-old", false},
+		{"resume wrong cwd", "/a/b", "other-newest", false, "", true},
+		{"resume missing", "/a/b", "nope", false, "", true},
+		{"resume path traversal", "/a/b", "../x", false, "", true},
+		{"both flags", "/a/b", "mine-old", true, "", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := findSession(dir, tt.cwd, tt.resume, tt.cont)
+			if (err != nil) != tt.wantErr || got != tt.want {
+				t.Errorf("got %q, %v; want %q, err=%v", got, err, tt.want, tt.wantErr)
+			}
+		})
+	}
+	t.Run("continue with no dir", func(t *testing.T) {
+		if _, err := findSession(filepath.Join(dir, "missing"), "/a/b", "", true); err == nil {
+			t.Error("want error")
+		}
+	})
+}
+
+func TestPermMode(t *testing.T) {
+	for _, tt := range []struct{ flag, cfg, want string }{
+		{"", "", ""}, {"", "plan", "plan"}, {"bypass", "plan", "bypass"},
+	} {
+		if got := permMode(tt.flag, tt.cfg); got != tt.want {
+			t.Errorf("permMode(%q,%q) = %q", tt.flag, tt.cfg, got)
+		}
+	}
+}
+
+func TestStringList(t *testing.T) {
+	var l stringList
+	_ = l.Set("Bash(go test *)")
+	_ = l.Set("Read")
+	if len(l) != 2 || l.String() != "Bash(go test *),Read" {
+		t.Errorf("%v", l)
+	}
+}
+
+func TestNewChecker(t *testing.T) {
+	cwd := t.TempDir()
+	reg := tool.NewRegistry()
+	if err := reg.Register(builtin.NewBash(cwd, shell.Local{})); err != nil {
+		t.Fatal(err)
+	}
+	call := func(cmd string) llm.ToolCall {
+		in, _ := json.Marshal(map[string]string{"command": cmd})
+		return llm.ToolCall{ID: "1", Name: "bash", Input: in}
+	}
+	tests := []struct {
+		name  string
+		perms config.Permissions
+		mode  string
+		allow []string
+		cmd   string
+		want  permission.Kind
+	}{
+		{"no rule asks", config.Permissions{}, "", nil, "go test ./...", permission.Ask},
+		{"--allow turns ask into allow", config.Permissions{}, "", []string{"Bash(go test *)"}, "go test ./...", permission.Allow},
+		{"--allow does not widen", config.Permissions{}, "", []string{"Bash(go test *)"}, "go vet ./...", permission.Ask},
+		{"config deny beats --allow", config.Permissions{Deny: []string{"Bash(go test *)"}}, "", []string{"Bash(go test *)"}, "go test ./...", permission.Deny},
+		{"--permission-mode overrides config", config.Permissions{Mode: "bypass"}, "plan", nil, "go test ./...", permission.Deny},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, err := newChecker(reg, cwd, tt.perms, tt.mode, tt.allow)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := c.Check(call(tt.cmd)).Kind; got != tt.want {
+				t.Errorf("Check = %v, want %v", got, tt.want)
+			}
+		})
+	}
+	if _, err := newChecker(reg, cwd, config.Permissions{}, "nope", nil); err == nil {
+		t.Error("invalid mode accepted")
+	}
+	if _, err := newChecker(reg, cwd, config.Permissions{}, "", []string{"Bash(("}); err == nil {
+		t.Error("malformed --allow rule accepted")
+	}
+}
+
+func TestReadMetaFirstLineOnly(t *testing.T) {
+	dir := t.TempDir()
+	mk(t, dir, "s", "/a/b", 0)
+	// Garbage after the meta line must not matter: only line one is read.
+	f, err := os.OpenFile(filepath.Join(dir, "s.jsonl"), os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.WriteString("not json\n")
+	f.Close()
+	if m, err := readMeta(filepath.Join(dir, "s.jsonl")); err != nil || m.CWD != "/a/b" {
+		t.Errorf("meta = %+v, %v", m, err)
+	}
+	if got, err := findSession(dir, "/a/b", "", true); err != nil || got != "s" {
+		t.Errorf("continue = %q, %v", got, err)
+	}
+}

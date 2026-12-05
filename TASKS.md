@@ -28,7 +28,7 @@ Compaction is H3, not here.
 - [ ] T16 internal/session: JSONL with `"v":1` and `type`, write/read, ids. Done when: roundtrip test; future-version line tolerated. (CC, after T2)
 - [x] T17 session: `Snapshotter` implementation, file backup before edit/write, tied to the session. Done when: after an edit the original is restorable. (CC, after T13, T16)
 - [x] T18 agent+session: persist turns, resume, repair interrupted session (tool_calls without result). Done when: test cuts mid-turn and resumes with valid history. (CC, after T16)
-- [ ] T19 cmd/torno: flags `--allow`, `--permission-mode`, `--resume`, `--continue`; session id in json output. `--continue` picks the newest session in the project dir and must check that the meta `cwd` matches (`session.Dir` can collide: `/a-b` vs `/a/b`). Done when: flag tests and `make check`. (OC, after T12, T14, T18)
+- [x] T19 cmd/torno: flags `--allow`, `--permission-mode`, `--resume`, `--continue`; session id in json output. `--continue` picks the newest session in the project dir and must check that the meta `cwd` matches (`session.Dir` can collide: `/a-b` vs `/a/b`). Done when: flag tests and `make check`. (OC, after T12, T14, T18)
 - [ ] T20 H2 review against "done" criteria + e2e with fake provider: fix broken test with `--allow "Bash(go test *)"`, deny blocks `git push` after `&&`, interrupted session resumes. (Chat, after all)
 
 Order: T10, T11, T12 | T13, T14, T15, T16 in parallel after their deps | T17, T18 | T19 | T20.

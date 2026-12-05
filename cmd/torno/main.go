@@ -19,6 +19,7 @@ import (
 	"github.com/edunavata/torno/internal/llm/catalog"
 	"github.com/edunavata/torno/internal/llm/openai"
 	"github.com/edunavata/torno/internal/permission"
+	"github.com/edunavata/torno/internal/session"
 	"github.com/edunavata/torno/internal/shell"
 	"github.com/edunavata/torno/internal/tool"
 	"github.com/edunavata/torno/internal/tool/builtin"
@@ -35,14 +36,35 @@ func run() int {
 		format   = flag.String("output-format", headless.FormatText, "output format: text or json")
 		debug    = flag.Bool("debug", false, "debug logging")
 		quiet    = flag.Bool("quiet", false, "do not print the usage line (text format)")
+		permFlag = flag.String("permission-mode", "", "permission mode: default, acceptEdits, plan or bypass (default: config)")
+		resume   = flag.String("resume", "", "resume session `id`")
+		cont     = flag.Bool("continue", false, "resume the newest session of this directory")
+		allow    stringList
 	)
+	flag.Var(&allow, "allow", "allow `rule` without asking, e.g. \"Bash(go test *)\" (repeatable)")
 	flag.Parse()
 	if *prompt == "" || (*format != headless.FormatText && *format != headless.FormatJSON) {
-		fmt.Fprintln(os.Stderr, "usage: torno -p task [--model alias] [--max-turns n] [--output-format text|json] [--debug] [--quiet]")
+		fmt.Fprintln(os.Stderr, "usage: torno -p task [--model alias] [--max-turns n] [--output-format text|json] [--allow rule] [--permission-mode m] [--resume id | --continue] [--debug] [--quiet]")
 		return 2
 	}
 
-	sessionID := id.New()
+	cwd, err := os.Getwd()
+	if err != nil {
+		return fail(fmt.Errorf("working directory: %w", err))
+	}
+	state, err := stateDir()
+	if err != nil {
+		return fail(fmt.Errorf("state dir: %w", err))
+	}
+	sessDir := session.Dir(filepath.Join(state, "sessions"), cwd)
+	sessionID, err := findSession(sessDir, cwd, *resume, *cont)
+	if err != nil {
+		return fail(err)
+	}
+	resumed := sessionID != ""
+	if !resumed {
+		sessionID = id.New()
+	}
 	closeLog, err := setupLogging(sessionID, *debug)
 	if err != nil {
 		return fail(err)
@@ -56,7 +78,10 @@ func run() int {
 		stop()
 	}()
 
-	a, modelID, err := build(ctx, *model, *maxTurns, sessionID)
+	a, modelID, closeSession, err := build(ctx, buildOpts{
+		alias: *model, maxTurns: *maxTurns, sessionID: sessionID, resumed: resumed, sessDir: sessDir,
+		permMode: *permFlag, allow: allow,
+	})
 	if err != nil {
 		return headless.Fail(os.Stdout, *format, err, *model, sessionID)
 	}
@@ -64,6 +89,7 @@ func run() int {
 	if *quiet {
 		summary = nil
 	}
+	defer closeSession()
 	return headless.Run(ctx, os.Stdout, summary, *format, a.Run, *prompt, modelID, sessionID)
 }
 
@@ -72,27 +98,40 @@ func fail(err error) int {
 	return 1
 }
 
-// build wires config, provider, catalog check and tools into an Agent.
-func build(ctx context.Context, alias string, maxTurns int, sessionID string) (*agent.Agent, string, error) {
+type buildOpts struct {
+	alias     string
+	maxTurns  int
+	sessionID string
+	resumed   bool   // reopen sessionID instead of creating it
+	sessDir   string // per-project session directory
+	permMode  string // --permission-mode, "" for config
+	allow     []string
+}
+
+// build wires config, provider, catalog check, tools and the session into an
+// Agent. The session is opened last, so a failed build leaves no file behind.
+// The returned func closes the session.
+func build(ctx context.Context, o buildOpts) (*agent.Agent, string, func(), error) {
+	alias, maxTurns, sessionID := o.alias, o.maxTurns, o.sessionID
 	cwd, err := os.Getwd()
 	if err != nil {
-		return nil, "", fmt.Errorf("working directory: %w", err)
+		return nil, "", nil, fmt.Errorf("working directory: %w", err)
 	}
 	cfg, err := config.Load(cwd)
 	if err != nil {
-		return nil, "", fmt.Errorf("load config: %w", err)
+		return nil, "", nil, fmt.Errorf("load config: %w", err)
 	}
 	if alias == "" {
 		alias = cfg.DefaultModel
 	}
 	provider, ids, err := cfg.Chain(alias)
 	if err != nil {
-		return nil, "", err
+		return nil, "", nil, err
 	}
 	p := cfg.Providers[provider]
 	key, err := p.APIKey()
 	if err != nil {
-		return nil, "", err
+		return nil, "", nil, err
 	}
 	retries := 0
 	if p.MaxRetries != nil {
@@ -102,33 +141,32 @@ func build(ctx context.Context, alias string, maxTurns int, sessionID string) (*
 
 	cachePath, err := catalog.DefaultPath()
 	if err != nil {
-		return nil, "", err
+		return nil, "", nil, err
 	}
 	chain, err := agent.ResolveModels(ctx, ids, catalog.New(client.ListModels, cachePath).Get)
 	if err != nil {
-		return nil, "", err
+		return nil, "", nil, err
 	}
 
 	reg := tool.NewRegistry()
 	files := builtin.NewFileState() // per agent, so reads never leak across sessions
+	snaps, err := session.NewSnapshots(filepath.Join(o.sessDir, sessionID+".backups"))
+	if err != nil {
+		return nil, "", nil, err
+	}
+	snap := snaps.Tool()
 	for _, t := range []tool.Tool{
 		builtin.NewRead(cwd, files), builtin.NewGlob(cwd), builtin.NewGrep(cwd),
-		builtin.NewEdit(cwd, files, nil), builtin.NewWrite(cwd, files, nil), // nil Snapshotter until sessions exist
+		builtin.NewEdit(cwd, files, snap), builtin.NewWrite(cwd, files, snap),
 		builtin.NewBash(cwd, shell.Local{}),
 	} {
 		if err := reg.Register(t); err != nil {
-			return nil, "", err
+			return nil, "", nil, err
 		}
 	}
-	mode, err := permission.ParseMode(cfg.Permissions.Mode)
+	checker, err := newChecker(reg, cwd, cfg.Permissions, o.permMode, o.allow)
 	if err != nil {
-		return nil, "", fmt.Errorf("config: %w", err)
-	}
-	checker, err := permission.New(mode, reg, cwd, permission.Rules{
-		Allow: cfg.Permissions.Allow, Ask: cfg.Permissions.Ask, Deny: cfg.Permissions.Deny,
-	})
-	if err != nil {
-		return nil, "", fmt.Errorf("config: %w", err)
+		return nil, "", nil, err
 	}
 	var global string
 	if home, err := os.UserHomeDir(); err == nil {
@@ -136,13 +174,18 @@ func build(ctx context.Context, alias string, maxTurns int, sessionID string) (*
 	}
 	instr, err := instructions.Load(ctx, cwd, global)
 	if err != nil {
-		return nil, "", err
+		return nil, "", nil, err
+	}
+	w, history, err := openSession(o, cwd, chain[0].ID)
+	if err != nil {
+		return nil, "", nil, err
 	}
 	return agent.New(agent.Config{
 		Before:   permission.Before(checker),
 		Provider: client, Tools: reg, Model: chain[0], Fallbacks: chain[1:], SessionID: sessionID,
 		System: agent.SystemPrompt(cwd, reg, instr), MaxRetries: retries, MaxTurns: maxTurns,
-	}), chain[0].ID, nil
+		History: history, Recorder: w.Recorder(), Checkpoints: snaps,
+	}), chain[0].ID, func() { w.Close() }, nil
 }
 
 // setupLogging sends JSON logs to a per-session file and warnings to stderr.
@@ -153,16 +196,12 @@ func setupLogging(sessionID string, debug bool) (func(), error) {
 		level, errLevel = slog.LevelDebug, slog.LevelDebug
 	}
 	h := slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: errLevel})
-	dir := os.Getenv("XDG_STATE_HOME")
-	if dir == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			slog.SetDefault(slog.New(h))
-			return func() {}, nil // no home: stderr only
-		}
-		dir = filepath.Join(home, ".local", "state")
+	dir, err := stateDir()
+	if err != nil {
+		slog.SetDefault(slog.New(h))
+		return func() {}, nil // no home: stderr only
 	}
-	dir = filepath.Join(dir, "torno", "logs")
+	dir = filepath.Join(dir, "logs")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, fmt.Errorf("log dir: %w", err)
 	}
