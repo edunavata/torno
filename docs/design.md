@@ -104,20 +104,26 @@ The two mature models are Claude Code's and Codex's, and they combine well:
 
 The Go standard is **Bubble Tea** with Lip Gloss and Bubbles from Charm. v2 of all three shipped on February 23, 2026, with a much faster renderer, and Crush uses it in production ([Charm announcement](https://charm.land/blog/v2/)).
 
-### Chosen models (verified December 4, 2026)
+### Chosen models (prices from the catalog cache, December 5, 2026)
 
-All are currently available on OpenRouter. Prices per million tokens.
+All are currently available on OpenRouter. Prices per million tokens, taken
+from `~/.cache/torno/models.json`. Roles: `coder` writes code and `explorer`
+reads and searches, and both are chosen with `--model`; `sonnet` runs only
+when named explicitly, never as a fallback.
 
 | Model | OpenRouter slug | Input | Output | Context | Note |
 | --- | --- | --- | --- | --- | --- |
-| [Gemma 4 31B](https://openrouter.ai/google/gemma-4-31b-it%3Afree?view=api) | `google/gemma-4-31b-it:free` | free | free | 262K | Native tool calling; Google AI Studio only |
-| [Nemotron 3.5 Super VL](https://openrouter.ai/nvidia/nemotron-3.5-super-vl:free) | `nvidia/nemotron-3.5-super-vl:free` | free | free | 1M | NVIDIA logs prompts: do not send confidential data |
-| [GLM 5.3 Flash](https://openrouter.ai/compare/xiaomi/mimo-v2.6-flash/z-ai/glm-5.3-flash/deepseek/deepseek-v4.1-flash) | `z-ai/glm-5.3-flash` | $0.036 | $0.082 | 1M | Price recently increased |
-| DeepSeek V4.1 Flash | `deepseek/deepseek-v4.1-flash` | $0.050 | $0.200 | 1M | Automatic caching |
-| MiMo-V2.6-Flash | `xiaomi/mimo-v2.6-flash` | $0.10 | $0.28 | 1M |  |
-| [Claude Sonnet 5.5](https://openrouter.ai/anthropic/claude-sonnet-5.5/llms.txt) | `anthropic/claude-sonnet-5.5` | $2 | $10 |  | Requires `cache_control` for caching |
+| [Gemma 4 31B](https://openrouter.ai/google/gemma-4-31b-it%3Afree?view=api) | `google/gemma-4-31b-it:free` | free | free | 262K | `gemma-free`; native tool calling |
+| [Nemotron 3.5 Super VL](https://openrouter.ai/nvidia/nemotron-3.5-super-vl:free) | `nvidia/nemotron-3.5-super-vl:free` | free | free | 1M | `nemotron-free`; NVIDIA logs prompts: do not send confidential data |
+| [GLM 5.3 Flash](https://openrouter.ai/compare/xiaomi/mimo-v2.6-flash/z-ai/glm-5.3-flash/deepseek/deepseek-v4.1-flash) | `z-ai/glm-5.3-flash` | $0.15 | $0.50 | 1M | `glm-flash`, the default alias |
+| DeepSeek V4.1 Flash | `deepseek/deepseek-v4.1-flash` | $0.0503 | $0.48 | 1M | `coder`; automatic caching |
+| MiniMax M3.1 Flash | `minimax/minimax-m3.1-flash` | $0.075 | $0.30 | 1M | `explorer`; `overrides` double the price for part of the day |
+| MiMo-V2.6-Flash | `xiaomi/mimo-v2.6-flash` | $0.14 | $0.28 | 1M | `mimo-flash`; cheapest paid fallback |
+| [Claude Sonnet 5.5](https://openrouter.ai/anthropic/claude-sonnet-5.5/llms.txt) | `anthropic/claude-sonnet-5.5` | $2 | $10 | 1M | `--model sonnet` only, never a fallback |
 
-Nemotron's page does not confirm tool support; we must check `supported_parameters` in OpenRouter's model catalog before using it.
+The same cache answers what the pages do not: every model above lists `tools`
+in `supported_parameters`, and `reasoning.supported_efforts` gives the efforts
+each one accepts.
 
 ## 2. Proposed architecture
 
@@ -260,7 +266,7 @@ api_key_env = "OPENROUTER_API_KEY"
 [models.glm-flash]
 provider = "openrouter"
 id = "z-ai/glm-5.3-flash"
-fallback = ["deepseek-flash"]
+fallback = ["mimo-flash"]
 
 [permissions]
 mode = "default"
