@@ -16,3 +16,19 @@ Tool: CC = Claude Code (Sonnet), OC = OpenCode (free), Chat = claude.ai (Opus).
 - [x] T7 internal/ui/headless and cmd/torno: -p mode, slog logs (OC, after T6)
 - [x] T9 provider errors: classification, retry policy owned by agent, model fallback (CC)
 - [x] T8 Milestone review against the "done" criteria (Chat)
+
+## H2. Writing, bash, and permissions (docs/design.md §4)
+Compaction is H3, not here.
+- [x] T10 internal/permission: modes (default, acceptEdits, plan, bypass), `Tool(pattern)` rules, order deny>ask>allow, deny from any layer beats allow from another. Done when: table tests per mode and per layer order. (CC, after T1)
+- [ ] T11 permission: compound bash parsing with mvdan.cc/sh/v3 + built-in read-only list (ls, cat, pwd, git status/diff/log). Done when: `git status && git push` with deny `Bash(git push *)` is Deny; `sh -c` limitation documented. (CC, after T10)
+- [ ] T12 permission: protected paths (.git/, .torno/), outside-cwd always Ask; `permission.Checker` adapted as the agent `Before` hook (single point); `PermissionRequest` event; in `-p` Ask becomes Deny with reason to the model; `[permissions]` in config. Done when: agent test with fake provider sees the denial as `Result{IsError}`. (CC, after T10, T11)
+- [ ] T13 builtin `edit` (exact replace; error on 0 or >1 matches) and `write`: file must have been read earlier in the session; fail if changed on disk since that read (mtime/hash); preserve CRLF/LF; atomic write (temp+rename); `PermissionKey`; inject a 1-method `Snapshotter` called before writing. Done when: table tests for success, ambiguous, missing, unread, stale, CRLF kept, rename atomicity, snapshot called before write. (CC, after T5)
+- [ ] T14 `Shell` interface `Run(ctx, Cmd{Command, Dir, Timeout, Env}) (Result{Output, ExitCode, TimedOut}, error)` + `bash` tool: Setpgid, kill whole process group on timeout/cancel, stdin closed, truncated output. Done when: tests for timeout and cancel kill grandchildren, stdin closed, huge output truncated, no leaked goroutines. (CC, after T5)
+- [ ] T15 internal/instructions: load AGENTS.md (cwd up to root) into `SystemPrompt`. Done when: test with temp tree. (OC, after T6)
+- [ ] T16 internal/session: JSONL with `"v":1` and `type`, write/read, ids. Done when: roundtrip test; future-version line tolerated. (CC, after T2)
+- [ ] T17 session: `Snapshotter` implementation, file backup before edit/write, tied to the session. Done when: after an edit the original is restorable. (CC, after T13, T16)
+- [ ] T18 agent+session: persist turns, resume, repair interrupted session (tool_calls without result). Done when: test cuts mid-turn and resumes with valid history. (CC, after T16)
+- [ ] T19 cmd/torno: flags `--allow`, `--permission-mode`, `--resume`, `--continue`; session id in json output. Done when: flag tests and `make check`. (OC, after T12, T14, T18)
+- [ ] T20 H2 review against "done" criteria + e2e with fake provider: fix broken test with `--allow "Bash(go test *)"`, deny blocks `git push` after `&&`, interrupted session resumes. (Chat, after all)
+
+Order: T10, T11, T12 | T13, T14, T15, T16 in parallel after their deps | T17, T18 | T19 | T20.

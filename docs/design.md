@@ -315,7 +315,7 @@ The HTTP client, configuration format, and TUI can be changed later at low cost.
 
 ### Permissions in v0
 
-- **Modes:** `default` (prompts before editing and before non-read-only bash), `acceptEdits` (edits without prompting, bash still prompts), `plan` (read-only), and `bypass` (everything allowed, for containers only). These are Claude Code's with the same meanings.
+- **Modes:** `default` (prompts before editing and before non-read-only bash), `acceptEdits` (edits without prompting, bash still prompts), `plan` (read-only), and `bypass` (everything allowed, for containers only; `deny` rules still apply, as the emergency brake). These are Claude Code's with the same meanings.
 - **Rules:** `allow`, `ask`, and `deny` lists in config, of the form `Tool(pattern)`. Evaluation order: deny, then ask, then allow. A deny from any config layer beats an allow from another.
 - **Compound bash:** every subcommand must be allowed; one matching a deny or ask is enough for it to apply.
 - **Built-in read-only:** `ls`, `cat`, `pwd`, `git status`, `git diff`, `git log`, and similar commands do not prompt.
