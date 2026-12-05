@@ -168,3 +168,10 @@ One entry per decision: date, task, context, decision, alternatives, why, revers
 - Alternatives: limit only the free to paid step.
 - Why: otherwise a fallback list or a cloned repository could make an expensive model run without the user choosing it.
 - Reversible: yes.
+
+## D-025 2026-12-05 T49: the four T48 interpretations
+- Context: T48's spec (and T49's report) left four points open; the T48 code resolves them and states the reading in its own comments.
+- Decision: (1) turns, usage, compactions and `session_path` are read from the final `result` line of the stream, never counted from the events ("Turns, usage, compactions and the session path come from the final result line, not from counting events"). (2) A run is ok only when the result line exists, `is_error` is false and the subtype is not `error_max_turns`: both fields are checked because the harness reads `is_error` today while T47's exit codes follow the subtype ("is_error is what the harness reads today and the subtype is what the exit codes follow, so both are checked"). (3) The dollar budget is enforced from the stream: the `usage_update` costs are summed and compared with the result's `total_cost_usd`, the larger of the two is the spent amount, and the run is cancelled as soon as the budget is passed ("the stream is cancelled as soon as the streamed cost passes maxCost"; "keep the larger of the two, so a total that only counts the last call cannot hide the spent budget"). (4) The runner cancels the run but does not try to reap the process tree, so `cmd.WaitDelay` bounds how long a grandchild that keeps the pipes open can hold `Wait` ("A grandchild that outlives the killed process must not hold the pipes open and hang Wait").
+- Alternatives: read the values from the events and count them; trust `total_cost_usd` alone; wait for the whole process tree, or kill it.
+- Why: one authoritative line keeps the report consistent with torno's own totals, a max-turn run must not count as a pass, and the budget must stop a run before it spends more.
+- Reversible: yes.
