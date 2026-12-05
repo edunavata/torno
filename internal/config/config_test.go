@@ -120,6 +120,28 @@ func TestAPIKey(t *testing.T) {
 	}
 }
 
+func TestChainEfforts(t *testing.T) {
+	c, err := load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Models["a"] = Model{Provider: "openrouter", ID: "v/a", Fallback: []string{"b", "c"}, ReasoningEffort: "high"}
+	c.Models["b"] = Model{Provider: "openrouter", ID: "v/b", ReasoningEffort: "low"}
+	c.Models["c"] = Model{Provider: "openrouter", ID: "v/c"}
+	tests := []struct{ name, in, want string }{
+		{"alias then fallbacks, each its own", "a", "high,low,"},
+		{"raw id has none", "vendor/name", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, _, efforts, err := c.Chain(tt.in)
+			if err != nil || strings.Join(efforts, ",") != tt.want {
+				t.Fatalf("efforts = %q, %v, want %q", efforts, err, tt.want)
+			}
+		})
+	}
+}
+
 func TestChain(t *testing.T) {
 	c, err := load()
 	if err != nil {
@@ -143,15 +165,58 @@ func TestChain(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			prov, ids, err := c.Chain(tt.in)
+			prov, ids, efforts, err := c.Chain(tt.in)
 			if tt.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Fatalf("err = %v, want %q", err, tt.wantErr)
 				}
 				return
 			}
+			if len(efforts) != len(ids) {
+				t.Fatalf("%d efforts for %d ids", len(efforts), len(ids))
+			}
 			if err != nil || prov != tt.wantProv || strings.Join(ids, ",") != tt.want {
 				t.Fatalf("got %q %v %v, want %q %q", prov, ids, err, tt.wantProv, tt.want)
+			}
+		})
+	}
+}
+
+func TestReasoningEffort(t *testing.T) {
+	tests := []struct {
+		name, effort, wantErr string
+	}{
+		{"unset", "", ""},
+		{"none", "none", ""},
+		{"minimal", "minimal", ""},
+		{"low", "low", ""},
+		{"medium", "medium", ""},
+		{"high", "high", ""},
+		{"xhigh", "xhigh", ""},
+		{"max", "max", ""},
+		{"invalid", "extreme", `models.mine: reasoning_effort "extreme"`},
+		{"wrong case", "High", `reasoning_effort "High"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			body := "[models.mine]\nprovider = \"openrouter\"\nid = \"v/m\"\nfallback = [\"gemma-free\"]\n"
+			if tt.effort != "" {
+				body += "reasoning_effort = \"" + tt.effort + "\"\n"
+			}
+			c, err := load(write(t, t.TempDir(), "u.toml", body), noProject)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want containing %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil || c.Models["mine"].ReasoningEffort != tt.effort {
+				t.Fatalf("got %+v, %v", c.Models["mine"], err)
+			}
+			// Each element of the chain carries its own effort; the fallback has none here.
+			_, ids, efforts, err := c.Chain("mine")
+			if err != nil || len(ids) != len(efforts) || efforts[0] != tt.effort || efforts[1] != "" {
+				t.Fatalf("Chain = %v %q %v", ids, efforts, err)
 			}
 		})
 	}
@@ -212,6 +277,7 @@ func TestProjectLayer(t *testing.T) {
 		{"mode acceptEdits", "[permissions]\nmode = \"acceptEdits\"\n", "permissions.mode"},
 		{"redefined default alias", "[models.glm-flash]\nprovider = \"openrouter\"\nid = \"x/y\"\n", "models.glm-flash"},
 		{"redefined user alias", "[models.mine-x]\nprovider = \"mine\"\nid = \"x/y\"\n", "models.mine-x"},
+		{"reasoning_effort", "[models.new]\nprovider = \"openrouter\"\nid = \"x/y\"\nreasoning_effort = \"high\"\n", "models.new.reasoning_effort"},
 		{"allow_paid_fallback", "[models.new]\nprovider = \"openrouter\"\nid = \"x/y\"\nallow_paid_fallback = true\n", "models.new.allow_paid_fallback"},
 		{"alias on unknown provider", "[models.new]\nprovider = \"nope\"\nid = \"x/y\"\n", "unknown provider"},
 	}

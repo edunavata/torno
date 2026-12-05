@@ -71,8 +71,9 @@ type Config struct {
 
 // ModelRef is a model of the fallback chain with its catalog data.
 type ModelRef struct {
-	ID   string
-	Info catalog.Model
+	ID     string
+	Info   catalog.Model
+	Effort string // reasoning effort sent with requests to this model; "" is the provider default
 }
 
 // Agent keeps the conversation in memory across Run calls.

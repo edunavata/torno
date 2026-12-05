@@ -57,28 +57,32 @@ type Model struct {
 	// AllowPaidFallback lets a free model of this alias's chain fall back to a
 	// cheap paid one. User layer only.
 	AllowPaidFallback bool `toml:"allow_paid_fallback"`
+	// ReasoningEffort is sent with every request to this model. Empty means the
+	// provider default. User layer only: effort changes cost.
+	ReasoningEffort string `toml:"reasoning_effort"`
 }
 
 // Chain returns the provider name and the model ids to try, in order: the model
 // name (a config alias, or a raw "vendor/name" id on the default model's
 // provider) followed by its fallbacks. A fallback must use the same provider.
-func (c *Config) Chain(name string) (provider string, ids []string, err error) {
+// efforts holds each id's reasoning effort ("" for a raw id).
+func (c *Config) Chain(name string) (provider string, ids, efforts []string, err error) {
 	m, ok := c.Models[name]
 	if !ok {
 		if !strings.Contains(name, "/") {
-			return "", nil, fmt.Errorf("unknown model %q (use a config alias or a raw id like vendor/name)", name)
+			return "", nil, nil, fmt.Errorf("unknown model %q (use a config alias or a raw id like vendor/name)", name)
 		}
-		return c.Models[c.DefaultModel].Provider, []string{name}, nil
+		return c.Models[c.DefaultModel].Provider, []string{name}, []string{""}, nil
 	}
-	ids = []string{m.ID}
+	ids, efforts = []string{m.ID}, []string{m.ReasoningEffort}
 	for _, f := range m.Fallback {
 		fm := c.Models[f]
 		if fm.Provider != m.Provider {
-			return "", nil, fmt.Errorf("model %q: fallback %q uses provider %q, not %q", name, f, fm.Provider, m.Provider)
+			return "", nil, nil, fmt.Errorf("model %q: fallback %q uses provider %q, not %q", name, f, fm.Provider, m.Provider)
 		}
-		ids = append(ids, fm.ID)
+		ids, efforts = append(ids, fm.ID), append(efforts, fm.ReasoningEffort)
 	}
-	return m.Provider, ids, nil
+	return m.Provider, ids, efforts, nil
 }
 
 // APIKey returns the key from the provider's environment variable.
@@ -184,6 +188,9 @@ func (c *Config) checkProject(l Config, md toml.MetaData, name string) error {
 		if md.IsDefined("models", n, "allow_paid_fallback") {
 			return fmt.Errorf("config %s: models.%s.allow_paid_fallback: project config may not set it", name, n)
 		}
+		if md.IsDefined("models", n, "reasoning_effort") {
+			return fmt.Errorf("config %s: models.%s.reasoning_effort: project config may not set it", name, n)
+		}
 		if _, ok := c.Models[n]; ok {
 			return fmt.Errorf("config %s: models.%s: project config may not redefine an existing alias", name, n)
 		}
@@ -261,6 +268,11 @@ func (c *Config) validate() error {
 		}
 		if m.ID == "" {
 			return fmt.Errorf("config: model %q has no id", name)
+		}
+		switch m.ReasoningEffort {
+		case "", "none", "minimal", "low", "medium", "high", "xhigh", "max":
+		default:
+			return fmt.Errorf(`config: models.%s: reasoning_effort %q must be one of none, minimal, low, medium, high, xhigh, max`, name, m.ReasoningEffort)
 		}
 		for _, f := range m.Fallback {
 			if _, ok := c.Models[f]; !ok {

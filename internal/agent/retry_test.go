@@ -278,3 +278,37 @@ func TestFallbackDropsForeignReasoning(t *testing.T) {
 		t.Errorf("history was modified: %+v", h)
 	}
 }
+
+// Every request carries the effort of the current model, also after a fallback.
+func TestRequestsCarryTheCurrentModelsEffort(t *testing.T) {
+	withEffort := func(id, effort string) ModelRef { r := ref(id, true); r.Effort = effort; return r }
+	tests := []struct {
+		name      string
+		primary   ModelRef
+		fallbacks []ModelRef
+		failA     bool
+		want      string // "model:effort" per request
+	}{
+		{"primary effort", withEffort("a", "high"), nil, false, "a:high"},
+		{"raw id has none", ref("a", true), nil, false, "a:"},
+		{"fallback uses its own", withEffort("a", "high"), []ModelRef{withEffort("b", "low")}, true, "a:high,b:low"},
+		{"fallback without effort does not inherit", withEffort("a", "high"), []ModelRef{ref("b", true)}, true, "a:high,b:"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := &fakeProvider{scripts: [][]step{{text("ok"), fin("stop")}}}
+			if tt.failA {
+				p.openErr = failModel("a", perr(llm.KindModelUnavailable, 0))
+			}
+			a := newAgent(t, p, Config{Model: tt.primary, Fallbacks: tt.fallbacks, MaxRetries: 5})
+			drain(t, a, context.Background(), "go")
+			var got []string
+			for _, r := range p.reqs {
+				got = append(got, r.Model+":"+r.Reasoning)
+			}
+			if strings.Join(got, ",") != tt.want {
+				t.Fatalf("requests = %v, want %s", got, tt.want)
+			}
+		})
+	}
+}

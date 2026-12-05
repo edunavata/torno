@@ -38,7 +38,11 @@ func TestResolveModels(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := ResolveModels(context.Background(), tt.ids, get)
+			efforts := make([]string, len(tt.ids))
+			for i, id := range tt.ids {
+				efforts[i] = "e-" + id
+			}
+			got, err := ResolveModels(context.Background(), tt.ids, efforts, get)
 			if tt.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Fatalf("err = %v, want %q", err, tt.wantErr)
@@ -51,6 +55,9 @@ func TestResolveModels(t *testing.T) {
 			var ids []string
 			for _, m := range got {
 				ids = append(ids, m.ID)
+				if m.Effort != "e-"+m.ID { // skipped ids must not shift the efforts
+					t.Errorf("effort of %s = %q", m.ID, m.Effort)
+				}
 			}
 			if strings.Join(ids, ",") != strings.Join(tt.want, ",") {
 				t.Fatalf("ids = %v, want %v", ids, tt.want)
@@ -66,7 +73,7 @@ func TestResolveModelsCatalogDownIsFatal(t *testing.T) {
 	get := func(context.Context, string) (catalog.Model, error) {
 		return catalog.Model{}, errors.New("network down")
 	}
-	if _, err := ResolveModels(context.Background(), []string{"a", "b"}, get); err == nil || !strings.Contains(err.Error(), "network down") {
+	if _, err := ResolveModels(context.Background(), []string{"a", "b"}, []string{"", ""}, get); err == nil || !strings.Contains(err.Error(), "network down") {
 		t.Fatalf("err = %v", err)
 	}
 }

@@ -129,7 +129,7 @@ func build(ctx context.Context, o buildOpts) (*agent.Agent, string, func(), erro
 	if alias == "" {
 		alias = cfg.DefaultModel
 	}
-	provider, ids, err := cfg.Chain(alias)
+	provider, ids, efforts, err := cfg.Chain(alias)
 	if err != nil {
 		return nil, "", nil, err
 	}
@@ -148,7 +148,7 @@ func build(ctx context.Context, o buildOpts) (*agent.Agent, string, func(), erro
 	if err != nil {
 		return nil, "", nil, err
 	}
-	chain, err := agent.ResolveModels(ctx, ids, catalog.New(client.ListModels, cachePath).Get)
+	chain, err := agent.ResolveModels(ctx, ids, efforts, catalog.New(client.ListModels, cachePath).Get)
 	if err != nil {
 		return nil, "", nil, err
 	}

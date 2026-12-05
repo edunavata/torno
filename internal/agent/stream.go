@@ -25,7 +25,7 @@ func (a *Agent) call(ctx context.Context, emit func(Event)) (resp response, err 
 	defer func() { resp.usage = spent }()
 	for attempt := 0; ; {
 		cur := a.model()
-		resp, err = a.consume(ctx, a.request(cur.ID), emit)
+		resp, err = a.consume(ctx, a.request(cur), emit)
 		if resp.usage.CostUSD == 0 {
 			resp.usage.CostUSD = cur.Info.Cost(resp.usage)
 		}
@@ -61,7 +61,8 @@ func (a *Agent) call(ctx context.Context, emit func(Event)) (resp response, err 
 
 // request builds the model call for model. Reasoning and ProviderData are only
 // valid for the model that produced them, so they are dropped for any other.
-func (a *Agent) request(model string) llm.Request {
+func (a *Agent) request(ref ModelRef) llm.Request {
+	model := ref.ID
 	msgs := append([]llm.Message(nil), a.history...)
 	for i, m := range msgs {
 		if m.Role == llm.RoleAssistant && m.Model != "" && m.Model != model {
@@ -70,6 +71,7 @@ func (a *Agent) request(model string) llm.Request {
 	}
 	return llm.Request{
 		Model:     model,
+		Reasoning: ref.Effort,
 		System:    a.cfg.System,
 		Messages:  msgs,
 		Tools:     a.cfg.Tools.Specs(),

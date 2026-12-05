@@ -12,7 +12,8 @@ import (
 // ResolveModels looks every id up with get (the catalog) and keeps the ones
 // that exist and support tools, in order. Invalid ids, and fallbacks (not the
 // first id) priced above MaxFallbackCompletionPrice, are skipped with a warning; it is an error only if none is left or the catalog is unavailable.
-func ResolveModels(ctx context.Context, ids []string, get func(context.Context, string) (catalog.Model, error)) ([]ModelRef, error) {
+// efforts[i] is the reasoning effort of ids[i] and travels with the model.
+func ResolveModels(ctx context.Context, ids, efforts []string, get func(context.Context, string) (catalog.Model, error)) ([]ModelRef, error) {
 	var out []ModelRef
 	for i, id := range ids {
 		m, err := get(ctx, id)
@@ -27,7 +28,7 @@ func ResolveModels(ctx context.Context, ids []string, get func(context.Context, 
 			slog.Warn("skipping fallback: completion price above the ceiling", "model", id,
 				"price_per_1m", m.CompletionPrice*1e6, "ceiling_per_1m", MaxFallbackCompletionPrice*1e6)
 		default:
-			out = append(out, ModelRef{ID: id, Info: m})
+			out = append(out, ModelRef{ID: id, Info: m, Effort: efforts[i]})
 		}
 	}
 	if len(out) == 0 {
