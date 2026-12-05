@@ -14,6 +14,7 @@ import (
 
 	"github.com/edunavata/torno/internal/agent"
 	"github.com/edunavata/torno/internal/config"
+	"github.com/edunavata/torno/internal/instructions"
 	"github.com/edunavata/torno/internal/llm/catalog"
 	"github.com/edunavata/torno/internal/llm/openai"
 	"github.com/edunavata/torno/internal/permission"
@@ -129,10 +130,18 @@ func build(ctx context.Context, alias string, maxTurns int, sessionID string) (*
 	if err != nil {
 		return nil, "", fmt.Errorf("config: %w", err)
 	}
+	var global string
+	if home, err := os.UserHomeDir(); err == nil {
+		global = filepath.Join(home, ".config", "torno", "AGENTS.md")
+	}
+	instr, err := instructions.Load(ctx, cwd, global)
+	if err != nil {
+		return nil, "", err
+	}
 	return agent.New(agent.Config{
 		Before:   permission.Before(checker),
 		Provider: client, Tools: reg, Model: chain[0], Fallbacks: chain[1:], SessionID: sessionID,
-		System: agent.SystemPrompt(cwd, reg), MaxRetries: retries, MaxTurns: maxTurns,
+		System: agent.SystemPrompt(cwd, reg, instr), MaxRetries: retries, MaxTurns: maxTurns,
 	}), chain[0].ID, nil
 }
 

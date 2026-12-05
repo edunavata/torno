@@ -24,10 +24,15 @@ Rules:
 - Stop once the task is answered.`
 
 // SystemPrompt returns the system prompt for a session in cwd with the given tools.
-func SystemPrompt(cwd string, tools *tool.Registry) string {
+// instr (AGENTS.md text, may be empty) goes last so the fixed prefix stays cacheable.
+func SystemPrompt(cwd string, tools *tool.Registry, instr string) string {
 	var names []string
 	for _, s := range tools.Specs() {
 		names = append(names, s.Name)
 	}
-	return fmt.Sprintf(systemPrompt, cwd, runtime.GOOS, strings.Join(names, ", "))
+	p := fmt.Sprintf(systemPrompt, cwd, runtime.GOOS, strings.Join(names, ", "))
+	if instr != "" {
+		p += "\n\nProject instructions (the closest file takes precedence; the user's message overrides them):\n\n" + instr
+	}
+	return p
 }
