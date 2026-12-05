@@ -35,6 +35,7 @@ func run() int {
 		maxTurns = flag.Int("max-turns", 0, "model calls per run (0: config max_turns)")
 		format   = flag.String("output-format", headless.FormatText, "output format: text, json or stream-json")
 		debug    = flag.Bool("debug", false, "debug logging")
+		verbose  = flag.Bool("v", false, "print one line per agent event to stderr")
 		quiet    = flag.Bool("quiet", false, "do not print the usage line (text format)")
 		permFlag = flag.String("permission-mode", "", "permission mode: default, acceptEdits, plan or bypass (default: config)")
 		resume   = flag.String("resume", "", "resume session `id`")
@@ -42,9 +43,10 @@ func run() int {
 		allow    stringList
 	)
 	flag.Var(&allow, "allow", "allow `rule` without asking, e.g. \"Bash(go test *)\" (repeatable)")
+	flag.BoolVar(verbose, "verbose", false, "print one line per agent event to stderr")
 	flag.Parse()
 	if *prompt == "" || !validFormat(*format) {
-		fmt.Fprintln(os.Stderr, "usage: torno -p task [--model alias] [--max-turns n] [--output-format text|json|stream-json] [--allow rule] [--permission-mode m] [--resume id | --continue] [--debug] [--quiet]")
+		fmt.Fprintln(os.Stderr, "usage: torno -p task [--model alias] [--max-turns n] [--output-format text|json|stream-json] [--allow rule] [--permission-mode m] [--resume id | --continue] [--debug] [--quiet] [-v]")
 		return 2
 	}
 
@@ -90,8 +92,19 @@ func run() int {
 	if *quiet {
 		summary = nil
 	}
+	var verboseLog *headless.Verbose
+	if *verbose {
+		verboseLog = headless.NewVerbose(os.Stderr, isTTY(os.Stderr))
+	}
 	defer closeSession()
-	return headless.Run(ctx, os.Stdout, summary, *format, a.Run, *prompt, modelID, sessionID, sessionPath)
+	return headless.Run(ctx, os.Stdout, summary, *format, verboseLog, a.Run, *prompt, modelID, sessionID, sessionPath)
+}
+
+// isTTY reports whether f is a terminal, so the verbose lines may use colors.
+// Colors are never sent to a pipe or a file.
+func isTTY(f *os.File) bool {
+	info, err := f.Stat()
+	return err == nil && info.Mode()&os.ModeCharDevice != 0
 }
 
 // validFormat reports whether the flag selects a supported output format.

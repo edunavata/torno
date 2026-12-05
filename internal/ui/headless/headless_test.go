@@ -96,7 +96,7 @@ func TestRun(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var buf bytes.Buffer
-			got := Run(context.Background(), &buf, nil, tt.format, tt.run, "p", "m", "sid", "sp")
+			got := Run(context.Background(), &buf, nil, tt.format, nil, tt.run, "p", "m", "sid", "sp")
 			if got != tt.wantExit {
 				t.Fatalf("exit = %d, want %d", got, tt.wantExit)
 			}
@@ -129,7 +129,7 @@ func TestRun(t *testing.T) {
 func runOnce(t *testing.T, format string, run RunFunc) (int, result) {
 	t.Helper()
 	var out bytes.Buffer
-	code := Run(context.Background(), &out, nil, format, run, "p", "m", "sid", "sp")
+	code := Run(context.Background(), &out, nil, format, nil, run, "p", "m", "sid", "sp")
 	if format == FormatText {
 		return code, result{}
 	}
@@ -263,7 +263,7 @@ func TestRunNumDenials(t *testing.T) {
 
 func TestRunJSONUsageAndTurns(t *testing.T) {
 	var buf bytes.Buffer
-	Run(context.Background(), &buf, nil, FormatJSON, events(agent.UsageUpdate{}, agent.UsageUpdate{},
+	Run(context.Background(), &buf, nil, FormatJSON, nil, events(agent.UsageUpdate{}, agent.UsageUpdate{},
 		agent.TurnEnd{Usage: llm.Usage{InputTokens: 7, CostUSD: 0.25}, Reason: "stop"}), "p", "m", "s", "sp")
 	var r result
 	if err := json.Unmarshal(buf.Bytes(), &r); err != nil {
@@ -291,7 +291,7 @@ func TestRunModelFallbackAndErrorField(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var buf bytes.Buffer
-			Run(context.Background(), &buf, nil, FormatJSON, tt.run, "p", "m", "sid", "sp")
+			Run(context.Background(), &buf, nil, FormatJSON, nil, tt.run, "p", "m", "sid", "sp")
 			var r result
 			if err := json.Unmarshal(buf.Bytes(), &r); err != nil {
 				t.Fatal(err)
@@ -314,7 +314,7 @@ func TestRunModelFallbackLogsPrices(t *testing.T) {
 	defer slog.SetDefault(prev)
 
 	var out bytes.Buffer
-	code := Run(context.Background(), &out, nil, FormatText,
+	code := Run(context.Background(), &out, nil, FormatText, nil,
 		events(agent.ModelFallback{From: "a", To: "b", FromPrice: 0, ToPrice: 0.2, Reason: errors.New("429")},
 			agent.TextDelta{Text: "ok"}, agent.TurnEnd{Reason: "stop"}),
 		"p", "a", "sid", "sp")
@@ -346,7 +346,7 @@ func TestFailSameSchema(t *testing.T) {
 		return ks
 	}
 	var ok, fail bytes.Buffer
-	Run(context.Background(), &ok, nil, FormatJSON, events(agent.TurnEnd{Reason: "stop"}), "p", "m", "sid", "sp")
+	Run(context.Background(), &ok, nil, FormatJSON, nil, events(agent.TurnEnd{Reason: "stop"}), "p", "m", "sid", "sp")
 	if code := Fail(&fail, FormatJSON, errors.New("no usable model"), "m", "sid", "sp"); code != ExitError {
 		t.Fatalf("exit = %d", code)
 	}
@@ -379,7 +379,7 @@ func TestRunSummaryLine(t *testing.T) {
 			if tt.summary {
 				sw = &sum
 			}
-			Run(context.Background(), &out, sw, tt.format, events(agent.TextDelta{Text: "x"}, end), "p", "m", "sid", "sp")
+			Run(context.Background(), &out, sw, tt.format, nil, events(agent.TextDelta{Text: "x"}, end), "p", "m", "sid", "sp")
 			if sum.String() != tt.want {
 				t.Fatalf("summary = %q, want %q", sum.String(), tt.want)
 			}
@@ -392,7 +392,7 @@ func TestRunDeniesPermissionRequests(t *testing.T) {
 	run := events(agent.PermissionRequest{Call: llm.ToolCall{Name: "bash"}, Reply: reply},
 		agent.TextDelta{Text: "ok"}, agent.TurnEnd{Reason: "stop"})
 	var out, errw bytes.Buffer
-	if code := Run(context.Background(), &out, &errw, FormatText, run, "p", "m", "s", "sp"); code != ExitOK {
+	if code := Run(context.Background(), &out, &errw, FormatText, nil, run, "p", "m", "s", "sp"); code != ExitOK {
 		t.Fatalf("exit = %d", code)
 	}
 	d := <-reply
@@ -438,7 +438,7 @@ func TestStreamJSONOneEventPerLine(t *testing.T) {
 	}
 	run := events(append(streamed, agent.TurnEnd{Reason: "stop"})...)
 	var out bytes.Buffer
-	if code := Run(context.Background(), &out, nil, FormatStreamJSON, run, "p", "m", "sid", "sp"); code != ExitOK {
+	if code := Run(context.Background(), &out, nil, FormatStreamJSON, nil, run, "p", "m", "sid", "sp"); code != ExitOK {
 		t.Fatalf("exit = %d", code)
 	}
 
@@ -458,7 +458,7 @@ func TestStreamJSONOneEventPerLine(t *testing.T) {
 func TestStreamJSONErrorResult(t *testing.T) {
 	boom := errors.New("provider exploded")
 	var out bytes.Buffer
-	code := Run(context.Background(), &out, nil, FormatStreamJSON,
+	code := Run(context.Background(), &out, nil, FormatStreamJSON, nil,
 		events(agent.TextDelta{Text: "partial"}, agent.Error{Err: boom}, agent.TurnEnd{Reason: agent.ReasonError}),
 		"p", "m", "sid", "sp")
 	if code != ExitError {
@@ -476,7 +476,7 @@ func TestStreamJSONErrorResult(t *testing.T) {
 
 func TestStreamJSONCompaction(t *testing.T) {
 	var out bytes.Buffer
-	Run(context.Background(), &out, nil, FormatStreamJSON,
+	Run(context.Background(), &out, nil, FormatStreamJSON, nil,
 		events(agent.Compacted{Before: 1000, After: 200}, agent.TurnEnd{Reason: "stop"}), "p", "m", "sid", "sp")
 
 	var compacted int
@@ -504,7 +504,7 @@ func TestStreamJSONCompaction(t *testing.T) {
 
 func TestStreamJSONSessionPath(t *testing.T) {
 	var out bytes.Buffer
-	Run(context.Background(), &out, nil, FormatStreamJSON,
+	Run(context.Background(), &out, nil, FormatStreamJSON, nil,
 		events(agent.TextDelta{Text: "ok"}, agent.TurnEnd{Reason: "stop"}), "p", "m", "sid", "/state/sessions/p/sid.jsonl")
 
 	lines := streamLines(t, out.Bytes())

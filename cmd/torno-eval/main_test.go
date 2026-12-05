@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -207,14 +208,68 @@ func TestRunWritesReports(t *testing.T) {
 	}
 }
 
+// TestRunPrintsProgress checks the one progress line stderr gets per run, in
+// order, and that stdout stays a clean JSONL stream.
+func TestRunPrintsProgress(t *testing.T) {
+	requireTools(t)
+	root := t.TempDir()
+	writeScenario(t, root, "one")
+	writeScenario(t, root, "two")
+
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"--tasks", root, "--torno", fakeTorno(t), "--models", "a,b"}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("run = %d, want 0; stderr: %s", code, stderr.String())
+	}
+
+	// The progress lines are not on stdout.
+	out := reportLines(stdout.String())
+	if len(out) != 4 {
+		t.Fatalf("stdout lines = %d, want 4:\n%s", len(out), stdout.String())
+	}
+	for _, line := range out {
+		var m map[string]any
+		if err := json.Unmarshal([]byte(line), &m); err != nil {
+			t.Errorf("stdout line %q is not JSON: %v", line, err)
+		}
+	}
+
+	var prog []string
+	for _, line := range reportLines(stderr.String()) {
+		if strings.HasPrefix(line, "[") {
+			prog = append(prog, line)
+		}
+	}
+	want := []string{
+		"[1/4] one a: pass 2 turns $0.0010",
+		"[2/4] one b: pass 2 turns $0.0010",
+		"[3/4] two a: pass 2 turns $0.0010",
+		"[4/4] two b: pass 2 turns $0.0010",
+	}
+	if !slices.Equal(prog, want) {
+		t.Errorf("progress = %q, want %q", prog, want)
+	}
+}
+
+// reportLines splits a report into its non-empty trimmed lines.
+func reportLines(report string) []string {
+	var out []string
+	for _, line := range strings.Split(report, "\n") {
+		if s := strings.TrimSpace(line); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 func TestRunReportsFailure(t *testing.T) {
 	requireTools(t)
 	root := t.TempDir()
 	writeScenario(t, root, "one")
 	writeFile(t, filepath.Join(root, "one", "verify.sh"), "#!/usr/bin/env bash\nexit 1\n")
 
-	var stdout bytes.Buffer
-	code := run([]string{"--tasks", root, "--torno", fakeTorno(t), "--models", "a"}, &stdout, io.Discard)
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"--tasks", root, "--torno", fakeTorno(t), "--models", "a"}, &stdout, &stderr)
 	if code != 0 {
 		t.Fatalf("run = %d, want 0: a failed run belongs to the report", code)
 	}
@@ -227,6 +282,9 @@ func TestRunReportsFailure(t *testing.T) {
 	}
 	if got.Pass || !strings.Contains(got.Error, "verify.sh") {
 		t.Errorf("result = %+v, want a failed verify.sh", got)
+	}
+	if want := "[1/1] one a: fail 2 turns $0.0010"; !strings.Contains(stderr.String(), want) {
+		t.Errorf("stderr = %q, want the progress line %q", stderr.String(), want)
 	}
 }
 

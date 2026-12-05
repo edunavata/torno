@@ -81,9 +81,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 		MaxCostUSD: opt.MaxCost, Timeout: opt.Timeout,
 	}
 	var rs []eval.Result
+	total := len(scs) * runsPerScenario(opt.Models)
+	done := 0
 	for _, sc := range scs {
 		got := eval.Run(ctx, sc, o)
 		rs = append(rs, got...)
+		for _, r := range got {
+			done++
+			progress(stderr, done, total, r)
+		}
 		if err := eval.WriteJSONL(out, got); err != nil {
 			fmt.Fprintf(stderr, "torno-eval: %v\n", err)
 			return 1
@@ -97,6 +103,28 @@ func run(args []string, stdout, stderr io.Writer) int {
 	// JSONL stream when no --jsonl file was given.
 	eval.WriteTable(stderr, rs)
 	return 0
+}
+
+// progress writes the one-line report of a finished run: its place in the
+// queue, the scenario, the model, pass or fail, turns and cost. The table and
+// the progress lines are for a human, so they go to stderr: stdout stays a
+// clean JSONL stream when no --jsonl file was given.
+func progress(w io.Writer, i, total int, r eval.Result) {
+	verdict := "fail"
+	if r.Pass {
+		verdict = "pass"
+	}
+	fmt.Fprintf(w, "[%d/%d] %s %s: %s %d turns $%.4f\n",
+		i, total, r.Scenario, r.Model, verdict, r.Turns, r.Usage.CostUSD)
+}
+
+// runsPerScenario is how many results one scenario produces: one per --models
+// entry, or one when the flag was empty and the model comes from the config.
+func runsPerScenario(models []string) int {
+	if len(models) == 0 {
+		return 1
+	}
+	return len(models)
 }
 
 // parse reads the command line and writes the usage and the diagnostics of a

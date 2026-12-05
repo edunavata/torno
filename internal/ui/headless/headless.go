@@ -63,8 +63,10 @@ type result struct {
 // Run sends prompt through run and writes only the answer (text), the result
 // object (json) or one envelope line per event plus the result object
 // (stream-json) to w. Warnings and errors go to slog. In text mode a final
-// usage line goes to summary, unless it is nil. It returns the process exit code.
-func Run(ctx context.Context, w, summary io.Writer, format string, run RunFunc, prompt, model, sessionID, sessionPath string) int {
+// usage line goes to summary, unless it is nil. verbose, when not nil, gets one
+// line per event and never touches w, so the machine-readable formats stay
+// clean. It returns the process exit code.
+func Run(ctx context.Context, w, summary io.Writer, format string, verbose *Verbose, run RunFunc, prompt, model, sessionID, sessionPath string) int {
 	start := time.Now()
 	ch, err := run(ctx, prompt)
 	if err != nil {
@@ -80,6 +82,7 @@ func Run(ctx context.Context, w, summary io.Writer, format string, run RunFunc, 
 		end         agent.TurnEnd
 	)
 	for e := range ch {
+		verbose.event(e)
 		if format == FormatStreamJSON && streamErr == nil {
 			if err := writeEvent(w, e); err != nil {
 				streamErr = fmt.Errorf("write event: %w", err)
@@ -119,6 +122,7 @@ func Run(ctx context.Context, w, summary io.Writer, format string, run RunFunc, 
 			end = e
 		}
 	}
+	verbose.flush() // a channel that closed without TurnEnd may leave a text block
 	res := result{
 		Type: "result", Subtype: subSuccess, Result: text.String(), NumTurns: turns,
 		NumDenials: denials, NumCompactions: compactions,
