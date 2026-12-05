@@ -21,11 +21,15 @@ const (
 	FormatStreamJSON = "stream-json"
 )
 
-// Exit codes.
+// Exit codes. They follow the run's end reason only: a denied permission is
+// counted, never signalled, so no run reaches ExitPermissionDenied today.
+// ExitCancelled follows the SIGINT convention.
 const (
-	ExitOK        = 0
-	ExitError     = 1
-	ExitCancelled = 130 // SIGINT convention
+	ExitOK               = 0
+	ExitError            = 1
+	ExitMaxTurns         = 2
+	ExitPermissionDenied = 3
+	ExitCancelled        = 130
 )
 
 // Result subtypes, as in `claude -p --output-format json`.
@@ -124,7 +128,7 @@ func Run(ctx context.Context, w, summary io.Writer, format string, run RunFunc, 
 	exit := ExitOK
 	switch end.Reason {
 	case agent.ReasonMaxTurns:
-		res.Subtype, exit = subMaxTurns, ExitError
+		res.Subtype, exit = subMaxTurns, ExitMaxTurns
 		res.Error = fmt.Sprintf("max turns reached (%d)", turns)
 	case agent.ReasonCancelled:
 		res.Subtype, exit = subCancelled, ExitCancelled

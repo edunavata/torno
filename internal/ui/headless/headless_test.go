@@ -68,7 +68,7 @@ func TestRun(t *testing.T) {
 			run: events(agent.TextDelta{Text: "cut"}, agent.TurnEnd{Reason: "length"}),
 		},
 		{
-			name: "json max turns", format: FormatJSON, wantExit: ExitError, wantSub: "error_max_turns",
+			name: "json max turns", format: FormatJSON, wantExit: ExitMaxTurns, wantSub: "error_max_turns",
 			run: events(agent.TurnEnd{Reason: agent.ReasonMaxTurns}),
 		},
 		{
@@ -119,6 +119,143 @@ func TestRun(t *testing.T) {
 			if r.Type != "result" || r.Subtype != tt.wantSub || r.IsError != (tt.wantExit != 0) ||
 				r.Result != tt.wantRes || r.Model != "m" || r.SessionID != "sid" {
 				t.Fatalf("result = %+v", r)
+			}
+		})
+	}
+}
+
+// runOnce runs one fake run in format and returns the exit code plus, for the
+// formats that encode a result object, the decoded one.
+func runOnce(t *testing.T, format string, run RunFunc) (int, result) {
+	t.Helper()
+	var out bytes.Buffer
+	code := Run(context.Background(), &out, nil, format, run, "p", "m", "sid", "sp")
+	if format == FormatText {
+		return code, result{}
+	}
+	lines := streamLines(t, out.Bytes())
+	var r result
+	if err := json.Unmarshal(lines[len(lines)-1], &r); err != nil {
+		t.Fatal(err)
+	}
+	return code, r
+}
+
+// denied builds a run that asks permission n times and ends with end, with a
+// fresh reply channel per call so the run can be replayed per format.
+func denied(n int, end agent.Event) RunFunc {
+	return func(context.Context, string) (<-chan agent.Event, error) {
+		es := make([]agent.Event, 0, n+1)
+		for range n {
+			es = append(es, agent.PermissionRequest{Call: llm.ToolCall{Name: "bash"}, Reply: make(chan agent.Decision, 1)})
+		}
+		es = append(es, end)
+		ch := make(chan agent.Event, len(es))
+		for _, e := range es {
+			ch <- e
+		}
+		close(ch)
+		return ch, nil
+	}
+}
+
+// allFormats is the set every exit-code test walks, so text and both JSON
+// encodings agree on the code.
+var allFormats = []string{FormatText, FormatJSON, FormatStreamJSON}
+
+func TestRunExitCodeOK(t *testing.T) {
+	tests := []struct {
+		name string
+		run  RunFunc
+	}{
+		{"answer", events(agent.TextDelta{Text: "ok"}, agent.TurnEnd{Reason: "stop"})},
+		{"tool round trip", events(agent.ToolCallStart{}, agent.ToolResult{}, agent.TextDelta{Text: "ok"},
+			agent.UsageUpdate{}, agent.TurnEnd{Reason: "stop"})},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, format := range allFormats {
+				code, res := runOnce(t, format, tt.run)
+				if code != ExitOK {
+					t.Fatalf("%s: exit = %d, want %d", format, code, ExitOK)
+				}
+				if format != FormatText && (res.Subtype != "success" || res.IsError || res.Error != "") {
+					t.Fatalf("%s: result = %+v", format, res)
+				}
+			}
+		})
+	}
+}
+
+func TestRunExitCodeError(t *testing.T) {
+	tests := []struct {
+		name string
+		run  RunFunc
+	}{
+		{"agent error", events(agent.TextDelta{Text: "partial"}, agent.Error{Err: errors.New("boom")},
+			agent.TurnEnd{Reason: agent.ReasonError})},
+		{"channel closes without TurnEnd", events()},
+		{"truncated", events(agent.TextDelta{Text: "cut"}, agent.TurnEnd{Reason: "length"})},
+		{"run fails to start", func(context.Context, string) (<-chan agent.Event, error) { return nil, agent.ErrBusy }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, format := range allFormats {
+				code, res := runOnce(t, format, tt.run)
+				if code != ExitError {
+					t.Fatalf("%s: exit = %d, want %d", format, code, ExitError)
+				}
+				if format != FormatText && (res.Subtype != "error_during_execution" || !res.IsError || res.Error == "") {
+					t.Fatalf("%s: result = %+v", format, res)
+				}
+			}
+		})
+	}
+}
+
+func TestRunExitCodeMaxTurns(t *testing.T) {
+	for _, format := range allFormats {
+		code, res := runOnce(t, format, events(agent.TurnEnd{Reason: agent.ReasonMaxTurns}))
+		if code != ExitMaxTurns {
+			t.Fatalf("%s: exit = %d, want %d", format, code, ExitMaxTurns)
+		}
+		if format != FormatText && (res.Subtype != "error_max_turns" || !res.IsError) {
+			t.Fatalf("%s: result = %+v", format, res)
+		}
+	}
+}
+
+func TestRunExitCodeCancelled(t *testing.T) {
+	for _, format := range allFormats {
+		code, res := runOnce(t, format, events(agent.TurnEnd{Reason: agent.ReasonCancelled}))
+		if code != ExitCancelled {
+			t.Fatalf("%s: exit = %d, want %d", format, code, ExitCancelled)
+		}
+		if format != FormatText && (res.Subtype != "cancelled" || !res.IsError) {
+			t.Fatalf("%s: result = %+v", format, res)
+		}
+	}
+}
+
+func TestRunNumDenials(t *testing.T) {
+	tests := []struct {
+		name     string
+		end      agent.Event
+		wantCode int
+	}{
+		{"denials do not change the code", agent.TurnEnd{Reason: "stop"}, ExitOK},
+		{"the end reason still decides", agent.TurnEnd{Reason: agent.ReasonMaxTurns}, ExitMaxTurns},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, format := range allFormats {
+				code, res := runOnce(t, format, denied(2, tt.end))
+				if code != tt.wantCode {
+					t.Fatalf("%s: exit = %d, want %d", format, code, tt.wantCode)
+				}
+				if format != FormatText && res.NumDenials != 2 {
+					t.Fatalf("%s: num_denials = %d, want 2", format, res.NumDenials)
+				}
 			}
 		})
 	}
