@@ -21,6 +21,7 @@ var defaults []byte
 // Config is the merged configuration.
 type Config struct {
 	DefaultModel string              `toml:"default_model"`
+	MaxTurns     int                 `toml:"max_turns"` // model calls per run, 1..500
 	Providers    map[string]Provider `toml:"providers"`
 	Models       map[string]Model    `toml:"models"`
 	Permissions  Permissions         `toml:"permissions"`
@@ -170,6 +171,13 @@ func decode(data []byte, c *Config, name string, project bool) error {
 			return fmt.Errorf("config %s: compaction.threshold %v must be -1 (disabled) or between 0 and 1", name, t)
 		}
 	}
+	// max_turns is checked per layer too, so a layer cannot set an out-of-range
+	// value that merge would drop anyway.
+	if md.IsDefined("max_turns") {
+		if n := l.MaxTurns; n < 1 || n > 500 {
+			return fmt.Errorf("config %s: max_turns %d must be between 1 and 500", name, n)
+		}
+	}
 	c.merge(l)
 	if project && l.DefaultModel != "" {
 		c.DefaultModelFromProject = true
@@ -226,6 +234,10 @@ func (c *Config) checkProject(l Config, md toml.MetaData, name string) error {
 func (c *Config) merge(l Config) {
 	if l.DefaultModel != "" {
 		c.DefaultModel = l.DefaultModel
+	}
+	// 0 means no layer set it: the embedded default stands.
+	if l.MaxTurns != 0 {
+		c.MaxTurns = l.MaxTurns
 	}
 	if l.Permissions.Mode != "" {
 		c.Permissions.Mode = l.Permissions.Mode

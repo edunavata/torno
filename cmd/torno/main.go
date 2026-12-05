@@ -32,7 +32,7 @@ func run() int {
 	var (
 		prompt   = flag.String("p", "", "run `task` non-interactively and print the answer")
 		model    = flag.String("model", "", "model alias from config, or a raw id like vendor/name (default: default_model)")
-		maxTurns = flag.Int("max-turns", 0, "model calls per run (0: default)")
+		maxTurns = flag.Int("max-turns", 0, "model calls per run (0: config max_turns)")
 		format   = flag.String("output-format", headless.FormatText, "output format: text or json")
 		debug    = flag.Bool("debug", false, "debug logging")
 		quiet    = flag.Bool("quiet", false, "do not print the usage line (text format)")
@@ -112,7 +112,7 @@ type buildOpts struct {
 // Agent. The session is opened last, so a failed build leaves no file behind.
 // The returned func closes the session.
 func build(ctx context.Context, o buildOpts) (*agent.Agent, string, func(), error) {
-	alias, maxTurns, sessionID := o.alias, o.maxTurns, o.sessionID
+	alias, sessionID := o.alias, o.sessionID
 	cwd, err := os.Getwd()
 	if err != nil {
 		return nil, "", nil, fmt.Errorf("working directory: %w", err)
@@ -199,7 +199,7 @@ func build(ctx context.Context, o buildOpts) (*agent.Agent, string, func(), erro
 	a, err := agent.New(tuning(cfg, alias, agent.Config{
 		Before:   permission.Before(checker),
 		Provider: client, Tools: reg, Model: chain[0], Fallbacks: chain[1:], SessionID: sessionID,
-		System: agent.SystemPrompt(cwd, reg, instr), MaxRetries: retries, MaxTurns: maxTurns,
+		System: agent.SystemPrompt(cwd, reg, instr), MaxRetries: retries, MaxTurns: maxTurnsFor(o.maxTurns, cfg),
 		History: history, HistoryIDs: historyIDs, Recorder: w.Recorder(), Checkpoints: snaps,
 	}))
 	if err != nil {
@@ -215,6 +215,15 @@ func tuning(cfg *config.Config, alias string, ac agent.Config) agent.Config {
 	ac.AllowPaidFallback = cfg.Models[alias].AllowPaidFallback
 	ac.CompactThreshold = cfg.Compaction.Threshold
 	return ac
+}
+
+// maxTurnsFor returns the turn limit handed to the agent: the --max-turns flag
+// when it was given, else the merged config value.
+func maxTurnsFor(flagValue int, cfg *config.Config) int {
+	if flagValue != 0 {
+		return flagValue
+	}
+	return cfg.MaxTurns
 }
 
 // checkProjectDefault refuses a default model the project config chose when it

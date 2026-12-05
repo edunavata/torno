@@ -364,6 +364,42 @@ func TestCompactionThreshold(t *testing.T) {
 	}
 }
 
+func TestMaxTurnsConfig(t *testing.T) {
+	tests := []struct {
+		name, body, wantErr string
+		want                int
+	}{
+		{"default", "", "", 50},
+		{"valid", "max_turns = 120\n", "", 120},
+		{"lower bound", "max_turns = 1\n", "", 1},
+		{"upper bound", "max_turns = 500\n", "", 500},
+		{"zero", "max_turns = 0\n", "max_turns 0", 0},
+		{"501", "max_turns = 501\n", "max_turns 501", 0},
+		{"negative", "max_turns = -1\n", "max_turns -1", 0},
+		{"not a number", "max_turns = \"50\"\n", "parse config", 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, err := load(write(t, t.TempDir(), "u.toml", tt.body), noProject)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want containing %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil || c.MaxTurns != tt.want {
+				t.Fatalf("max_turns = %d, %v; want %d", c.MaxTurns, err, tt.want)
+			}
+		})
+	}
+	// The project layer may set it too; the last layer wins.
+	user := write(t, t.TempDir(), "u.toml", "max_turns = 75\n")
+	p := write(t, t.TempDir(), "p.toml", "max_turns = 25\n")
+	if c, err := load(user, p); err != nil || c.MaxTurns != 25 {
+		t.Fatalf("project layer: max_turns = %d, %v; want 25", c.MaxTurns, err)
+	}
+}
+
 func TestCompactionProjectLayerRejected(t *testing.T) {
 	user := write(t, t.TempDir(), "user.toml", "[compaction]\nthreshold = 0.5\n")
 	c, err := load(user, noProject)

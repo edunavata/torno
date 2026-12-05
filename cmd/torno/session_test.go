@@ -225,6 +225,34 @@ func TestCompactThresholdReachesAgent(t *testing.T) {
 	}
 }
 
+func TestMaxTurnsFlagOverrides(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	path := filepath.Join(home, ".config", "torno", "config.toml")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("max_turns = 120\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// No flag: build hands the agent the config value.
+	ac := tuning(cfg, cfg.DefaultModel, agent.Config{MaxTurns: maxTurnsFor(0, cfg)})
+	if ac.MaxTurns != 120 {
+		t.Errorf("config max_turns ignored: agent.Config.MaxTurns = %d, want 120", ac.MaxTurns)
+	}
+	// Flag given: it wins.
+	if got := maxTurnsFor(7, cfg); got != 7 {
+		t.Errorf("maxTurnsFor(7) = %d, want 7", got)
+	}
+	if got := maxTurnsFor(500, cfg); got != 500 {
+		t.Errorf("maxTurnsFor(500) = %d, want 500", got)
+	}
+}
+
 func TestCheckProjectDefault(t *testing.T) {
 	price := func(p float64) agent.ModelRef {
 		return agent.ModelRef{ID: "v/m", Info: catalog.Model{CompletionPrice: p}}

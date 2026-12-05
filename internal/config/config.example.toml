@@ -10,6 +10,11 @@
 
 default_model = "glm-flash"
 
+# max_turns is how many model calls a run may make before it stops with
+# "max_turns" (1 to 500). Both the user and the project layer may set it; the
+# --max-turns flag overrides whichever wins.
+max_turns = 50
+
 [providers.openrouter]
 base_url    = "https://openrouter.ai/api/v1"
 api_key_env = "OPENROUTER_API_KEY"
