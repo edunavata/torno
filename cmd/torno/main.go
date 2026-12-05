@@ -19,6 +19,7 @@ import (
 	"github.com/edunavata/torno/internal/llm/catalog"
 	"github.com/edunavata/torno/internal/llm/openai"
 	"github.com/edunavata/torno/internal/permission"
+	"github.com/edunavata/torno/internal/shell"
 	"github.com/edunavata/torno/internal/tool"
 	"github.com/edunavata/torno/internal/tool/builtin"
 	"github.com/edunavata/torno/internal/ui/headless"
@@ -113,6 +114,7 @@ func build(ctx context.Context, alias string, maxTurns int, sessionID string) (*
 	for _, t := range []tool.Tool{
 		builtin.NewRead(cwd, files), builtin.NewGlob(cwd), builtin.NewGrep(cwd),
 		builtin.NewEdit(cwd, files, nil), builtin.NewWrite(cwd, files, nil), // nil Snapshotter until sessions exist
+		builtin.NewBash(cwd, shell.Local{}),
 	} {
 		if err := reg.Register(t); err != nil {
 			return nil, "", err

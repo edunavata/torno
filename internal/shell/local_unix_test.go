@@ -1,0 +1,135 @@
+//go:build unix
+
+package shell
+
+import (
+	"context"
+	"os"
+	"runtime"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+func alive(pid int) bool { return syscall.Kill(pid, 0) == nil }
+
+func waitDead(t *testing.T, pid int) {
+	t.Helper()
+	for i := 0; i < 100; i++ {
+		if !alive(pid) {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("grandchild %d still alive", pid)
+}
+
+// grandchild starts a background sleep and prints its pid.
+const grandchild = `sleep 60 & echo $!; wait`
+
+func readPID(t *testing.T, out string) int {
+	t.Helper()
+	pid, err := strconv.Atoi(strings.TrimSpace(strings.SplitN(out, "\n", 2)[0]))
+	if err != nil {
+		t.Fatalf("no pid in %q", out)
+	}
+	return pid
+}
+
+func TestRun(t *testing.T) {
+	tests := []struct {
+		name string
+		cmd  Cmd
+		want Result
+	}{
+		{"ok", Cmd{Command: "echo hi"}, Result{Output: "hi\n"}},
+		{"exit code", Cmd{Command: "echo x; exit 3"}, Result{Output: "x\n", ExitCode: 3}},
+		{"stderr merged", Cmd{Command: "echo e >&2"}, Result{Output: "e\n"}},
+		{"stdin closed", Cmd{Command: "cat; echo done"}, Result{Output: "done\n"}},
+		{"env", Cmd{Command: "echo $PAGER $FOO", Env: []string{"FOO=bar"}}, Result{Output: "cat bar\n"}},
+		{"dir", Cmd{Command: "pwd", Dir: "/"}, Result{Output: "/\n"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := Local{}.Run(context.Background(), tt.cmd)
+			if err != nil || got != tt.want {
+				t.Fatalf("got %+v, %v; want %+v", got, err, tt.want)
+			}
+		})
+	}
+}
+
+func TestTimeoutKillsGrandchildren(t *testing.T) {
+	res, err := Local{}.Run(context.Background(), Cmd{Command: grandchild, Timeout: 300 * time.Millisecond})
+	if err != nil || !res.TimedOut {
+		t.Fatalf("got %+v, %v; want TimedOut", res, err)
+	}
+	waitDead(t, readPID(t, res.Output))
+}
+
+func TestCancelKillsGrandchildren(t *testing.T) {
+	// A file carries the pid: cancelled runs return no output.
+	pidFile := t.TempDir() + "/pid"
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		for {
+			if b, _ := os.ReadFile(pidFile); strings.HasSuffix(string(b), "\n") {
+				cancel()
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+	_, err := Local{}.Run(ctx, Cmd{Command: "sleep 60 & echo $! > " + pidFile + "; wait"})
+	if err == nil || ctx.Err() == nil {
+		t.Fatalf("want ctx error, got %v", err)
+	}
+	b, _ := os.ReadFile(pidFile)
+	waitDead(t, readPID(t, string(b)))
+}
+
+func TestBackgroundLeftoverKilled(t *testing.T) {
+	res, err := Local{}.Run(context.Background(), Cmd{Command: "sleep 60 & echo $!"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitDead(t, readPID(t, res.Output))
+}
+
+func TestHugeOutputKeepsHeadAndTail(t *testing.T) {
+	res, err := Local{}.Run(context.Background(), Cmd{Command: "echo START; head -c 50000000 /dev/zero | tr '\\0' a; echo END"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Output) > MaxOutput+100 || !strings.HasPrefix(res.Output, "START\n") ||
+		!strings.HasSuffix(res.Output, "END\n") || !strings.Contains(res.Output, "[truncated:") {
+		t.Fatalf("bad output: len=%d head=%q tail=%q", len(res.Output), res.Output[:10], res.Output[len(res.Output)-10:])
+	}
+}
+
+func TestCappedRing(t *testing.T) {
+	w := &capped{limit: 10}
+	for _, s := range []string{"abc", "defgh", "ijklmnop", "q"} {
+		w.Write([]byte(s))
+	}
+	if got, want := w.String(), "abcde\n[truncated: 7 bytes omitted from the middle]\nmnopq"; got != want {
+		t.Fatalf("got %q want %q", got, want)
+	}
+}
+
+func TestNoLeakedGoroutines(t *testing.T) {
+	before := runtimeGoroutines()
+	for i := 0; i < 5; i++ {
+		Local{}.Run(context.Background(), Cmd{Command: grandchild, Timeout: 100 * time.Millisecond})
+	}
+	for i := 0; i < 100 && runtimeGoroutines() > before; i++ {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if after := runtimeGoroutines(); after > before {
+		t.Fatalf("goroutines: %d before, %d after", before, after)
+	}
+}
+
+func runtimeGoroutines() int { return runtime.NumGoroutine() }
