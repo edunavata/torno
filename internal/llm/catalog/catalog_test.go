@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -37,9 +38,13 @@ func TestGet(t *testing.T) {
 		want      Model
 	}{
 		{"no cache fetches and caches", nil, 0, fetchOK, "z-ai/glm-5.3-flash", true, nil, "",
-			Model{200000, 65536, 3e-7, 1.2e-6, 6e-8, true, false}},
+			Model{ContextWindow: 200000, MaxOutputTokens: 65536, PromptPrice: 3e-7, CompletionPrice: 1.2e-6,
+				CacheReadPrice: 6e-8, SupportsTools: true, SupportsReasoning: true,
+				ReasoningEfforts: []string{"max", "high", "low"}}},
 		{"fresh cache skips fetch", raw, time.Hour, fetchFail, "z-ai/glm-5.3-flash", false, nil, "",
-			Model{200000, 65536, 3e-7, 1.2e-6, 6e-8, true, false}},
+			Model{ContextWindow: 200000, MaxOutputTokens: 65536, PromptPrice: 3e-7, CompletionPrice: 1.2e-6,
+				CacheReadPrice: 6e-8, SupportsTools: true, SupportsReasoning: true,
+				ReasoningEfforts: []string{"max", "high", "low"}}},
 		{"stale cache refetches", raw, 25 * time.Hour, fetchOK, "nvidia/no-tools", true, nil, "",
 			Model{ContextWindow: 128000, Free: true}},
 		{"stale cache and fetch fails uses cache", raw, 25 * time.Hour, fetchFail, "nvidia/no-tools", true, nil, "",
@@ -49,7 +54,7 @@ func TestGet(t *testing.T) {
 		{"no cache and fetch fails errors", nil, 0, fetchFail, "x", true, nil, "network down", Model{}},
 		{"no cache and invalid fetch errors", nil, 0, fetchGarbage, "x", true, nil, "invalid model list", Model{}},
 		{"real free model, no cache price", raw, time.Hour, fetchFail, "google/gemma-4-31b-it:free", false, nil, "",
-			Model{ContextWindow: 262144, MaxOutputTokens: 32768, SupportsTools: true, Free: true}},
+			Model{ContextWindow: 262144, MaxOutputTokens: 32768, SupportsTools: true, Free: true, SupportsReasoning: true}},
 		{"unknown model", raw, time.Hour, fetchFail, "nope/nope", false, ErrNotFound, "", Model{}},
 	}
 	for _, tt := range tests {
@@ -84,7 +89,7 @@ func TestGet(t *testing.T) {
 					t.Fatalf("err = %v, want %q", err, tt.wantErrS)
 				}
 			default:
-				if err != nil || got != tt.want {
+				if err != nil || !reflect.DeepEqual(got, tt.want) {
 					t.Fatalf("got %+v, %v; want %+v", got, err, tt.want)
 				}
 			}

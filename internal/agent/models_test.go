@@ -11,11 +11,11 @@ import (
 
 func TestResolveModels(t *testing.T) {
 	cat := map[string]catalog.Model{
-		"ok1":    {SupportsTools: true},
-		"ok2":    {SupportsTools: true, Free: true},
+		"ok1":    {SupportsTools: true, SupportsReasoning: true},
+		"ok2":    {SupportsTools: true, SupportsReasoning: true, Free: true},
 		"notool": {},
-		"cheap":  {SupportsTools: true, CompletionPrice: MaxFallbackCompletionPrice},
-		"dear":   {SupportsTools: true, CompletionPrice: MaxFallbackCompletionPrice * 2},
+		"cheap":  {SupportsTools: true, SupportsReasoning: true, CompletionPrice: MaxFallbackCompletionPrice},
+		"dear":   {SupportsTools: true, SupportsReasoning: true, CompletionPrice: MaxFallbackCompletionPrice * 2},
 	}
 	get := func(_ context.Context, id string) (catalog.Model, error) {
 		if m, ok := cat[id]; ok {
@@ -75,5 +75,54 @@ func TestResolveModelsCatalogDownIsFatal(t *testing.T) {
 	}
 	if _, err := ResolveModels(context.Background(), []string{"a", "b"}, []string{"", ""}, get); err == nil || !strings.Contains(err.Error(), "network down") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestResolveModelsReasoningEffort(t *testing.T) {
+	cat := map[string]catalog.Model{
+		"listed":    {SupportsTools: true, SupportsReasoning: true, ReasoningEfforts: []string{"max", "high", "low"}},
+		"unlisted":  {SupportsTools: true, SupportsReasoning: true},
+		"noreason":  {SupportsTools: true},
+		"plain":     {SupportsTools: true, Free: true},
+		"expensive": {SupportsTools: true, SupportsReasoning: true, CompletionPrice: MaxFallbackCompletionPrice * 2},
+	}
+	get := func(_ context.Context, id string) (catalog.Model, error) {
+		if m, ok := cat[id]; ok {
+			return m, nil
+		}
+		return catalog.Model{}, catalog.ErrNotFound
+	}
+	tests := []struct {
+		name       string
+		ids        []string
+		efforts    []string
+		wantErr    string
+		wantLast   string // last kept id, when there is no error
+		wantEffort string // its effort
+	}{
+		{"effort in the list", []string{"listed"}, []string{"high"}, "", "listed", "high"},
+		{"effort not in the list", []string{"listed"}, []string{"medium"}, "does not support reasoning_effort \"medium\" (supported: max, high, low)", "", ""},
+		{"no list accepts any effort", []string{"unlisted"}, []string{"medium"}, "", "unlisted", "medium"},
+		{"model without reasoning", []string{"noreason"}, []string{"high"}, "model noreason does not support reasoning; remove its reasoning_effort \"high\"", "", ""},
+		{"no effort on a model without reasoning", []string{"noreason"}, []string{""}, "", "noreason", ""},
+		{"bad effort on a fallback fails too", []string{"plain", "noreason"}, []string{"", "low"}, "model noreason does not support reasoning", "", ""},
+		{"skipped fallback is not checked", []string{"plain", "expensive"}, []string{"", "bogus"}, "", "plain", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := ResolveModels(context.Background(), tt.ids, tt.efforts, get)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if last := got[len(got)-1]; last.ID != tt.wantLast || last.Effort != tt.wantEffort {
+				t.Fatalf("last = %+v, want id %q effort %q", last, tt.wantLast, tt.wantEffort)
+			}
+		})
 	}
 }

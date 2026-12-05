@@ -29,6 +29,12 @@ type Model struct {
 	CacheReadPrice  float64
 	SupportsTools   bool
 	Free            bool // prompt and completion prices are both explicitly 0
+	// SupportsReasoning is true when the provider accepts the reasoning
+	// parameter for this model.
+	SupportsReasoning bool
+	// ReasoningEfforts are the efforts the model accepts, in the provider's
+	// order. Empty means the provider does not list them.
+	ReasoningEfforts []string
 }
 
 // Catalog resolves models by id.
@@ -129,6 +135,9 @@ type wireList struct {
 		TopProvider struct {
 			MaxCompletionTokens *int `json:"max_completion_tokens"`
 		} `json:"top_provider"`
+		Reasoning struct {
+			SupportedEfforts []string `json:"supported_efforts"`
+		} `json:"reasoning"`
 		SupportedParameters []string `json:"supported_parameters"`
 	} `json:"data"`
 }
@@ -143,11 +152,13 @@ func parse(raw []byte) (map[string]Model, error) {
 		m := Model{
 			ContextWindow: d.ContextLength,
 			// Unparseable or empty prices are 0 (free or unknown).
-			PromptPrice:     price(d.Pricing.Prompt),
-			CompletionPrice: price(d.Pricing.Completion),
-			CacheReadPrice:  price(d.Pricing.InputCacheRead),
-			SupportsTools:   slices.Contains(d.SupportedParameters, "tools"),
-			Free:            isZero(d.Pricing.Prompt) && isZero(d.Pricing.Completion),
+			PromptPrice:       price(d.Pricing.Prompt),
+			CompletionPrice:   price(d.Pricing.Completion),
+			CacheReadPrice:    price(d.Pricing.InputCacheRead),
+			SupportsTools:     slices.Contains(d.SupportedParameters, "tools"),
+			Free:              isZero(d.Pricing.Prompt) && isZero(d.Pricing.Completion),
+			SupportsReasoning: slices.Contains(d.SupportedParameters, "reasoning"),
+			ReasoningEfforts:  d.Reasoning.SupportedEfforts,
 		}
 		if d.TopProvider.MaxCompletionTokens != nil {
 			m.MaxOutputTokens = *d.TopProvider.MaxCompletionTokens
