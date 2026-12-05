@@ -142,34 +142,49 @@ func New(mode Mode, tools *tool.Registry, layers ...Rules) (*Checker, error) {
 	return c, nil
 }
 
-// Check answers Allow, Ask or Deny for call. Order: deny rules, plan mode,
-// bypass, ask rules, allow rules, then the mode default. An unknown tool asks:
-// the executor reports it to the model anyway.
+// Check answers Allow, Ask or Deny for call. Bash commands are split into
+// subcommands and each one is decided on its own (see bash.go); the strongest
+// answer wins. An unknown tool asks: the executor reports it to the model anyway.
 func (c *Checker) Check(call llm.ToolCall) Decision {
 	t, known := c.tools.Get(call.Name)
-	key := ""
-	if known {
-		key = t.PermissionKey(call.Input)
+	if !known {
+		return c.decide(call.Name, "", false)
 	}
-	if r, ok := first(c.den, call.Name, key); ok {
+	key := t.PermissionKey(call.Input)
+	if call.Name != bashTool {
+		return c.decide(call.Name, key, t.ReadOnly())
+	}
+	out := Decision{Kind: Allow}
+	for _, s := range subcommands(key) {
+		if d := c.decide(call.Name, s.text, s.readOnly); d.Kind > out.Kind || out.Reason == "" {
+			out = d
+		}
+	}
+	return out
+}
+
+// decide order: deny rules, plan mode, bypass, ask rules, allow rules, then
+// the mode default.
+func (c *Checker) decide(name, key string, readOnly bool) Decision {
+	if r, ok := first(c.den, name, key); ok {
 		return Decision{Deny, "denied by rule " + r.src}
 	}
 	switch {
-	case c.mode == ModePlan && !(known && t.ReadOnly()):
+	case c.mode == ModePlan && !readOnly:
 		return Decision{Deny, "plan mode is read-only"}
 	case c.mode == ModeBypass:
 		return Decision{Allow, "bypass mode"}
 	}
-	if r, ok := first(c.ask, call.Name, key); ok {
+	if r, ok := first(c.ask, name, key); ok {
 		return Decision{Ask, "ask rule " + r.src}
 	}
-	if r, ok := first(c.allow, call.Name, key); ok {
+	if r, ok := first(c.allow, name, key); ok {
 		return Decision{Allow, "allowed by rule " + r.src}
 	}
 	switch {
-	case known && t.ReadOnly():
-		return Decision{Allow, "read-only tool"}
-	case c.mode == ModeAcceptEdits && (call.Name == "edit" || call.Name == "write"):
+	case readOnly:
+		return Decision{Allow, "read-only"}
+	case c.mode == ModeAcceptEdits && (name == "edit" || name == "write"):
 		return Decision{Allow, "acceptEdits mode"}
 	}
 	return Decision{Ask, "no rule allows this call"}

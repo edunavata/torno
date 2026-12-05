@@ -17,7 +17,8 @@ Tasks in TASKS.md. Do only the task you are asked to do.
 - Starting task Tn: `git pull --ff-only` on main, then a worktree `../torno-tn` on branch `tn-<slug>`.
 - Work only in that worktree. When done: `make check`, summary, proposed commit, then WAIT for OK.
 - With OK: commit, push, `gh run watch`. If CI is green: rebase on main if needed,
-  `git merge --ff-only` into main, push main, remove worktree and branch.
+  `git merge --ff-only` into main, push main, remove worktree, local branch, and remote branch
+  (`git push origin --delete tn-<slug>`).
 - Never force-push, never rewrite main, never merge with red CI.
 - The pre-push hook (`make check`) stays on.
 

@@ -5,7 +5,9 @@
       "Bash(make fmt)",
       "Bash(go test *)",
       "Bash(go build *)",
-      "Bash(go vet *)"
+      "Bash(go vet *)",
+      "Bash(git push origin --delete t*)",
+      "Bash(git worktree remove *)"
     ],
     "deny": [
       "Bash(git push *)",
