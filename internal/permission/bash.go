@@ -24,6 +24,7 @@ type subcommand struct {
 	readOnly bool
 	args     []string // literal arguments after the command name, for path checks
 	writes   []string // destinations of write redirections; dynamic if unresolvable
+	reads    []string // sources of input redirections; dynamic if unresolvable
 }
 
 // subcommands lists every command in cmd, including those nested in
@@ -41,25 +42,25 @@ func subcommands(cmd string) []subcommand {
 		if !ok {
 			return true
 		}
-		writes := writeTargets(st.Redirs)
+		writes, reads := writeTargets(st.Redirs), readTargets(st.Redirs)
 		switch c := st.Cmd.(type) {
 		case *syntax.CallExpr:
 			if len(c.Args) == 0 { // bare assignments: X=1 changes the environment of what follows
-				out = append(out, subcommand{text: stmtText(pr, st, cmd), writes: writes})
+				out = append(out, subcommand{text: stmtText(pr, st, cmd), writes: writes, reads: reads})
 				break
 			}
 			words := wordTexts(pr, c.Args)
 			text, rawText := normalizeCommand(words)
 			lits := literals(c.Args)
 			ro := len(writes) == 0 && len(c.Assigns) == 0 && readOnlyCmd(lits)
-			out = append(out, subcommand{text, rawText, ro, lits[1:], writes})
+			out = append(out, subcommand{text, rawText, ro, lits[1:], writes, reads})
 		case nil, *syntax.BinaryCmd, *syntax.Subshell, *syntax.Block:
 			// containers: their inner statements are visited on their own
-			if len(writes) > 0 {
-				out = append(out, subcommand{text: "<redirect>", writes: writes})
+			if len(writes) > 0 || len(reads) > 0 {
+				out = append(out, subcommand{text: "<redirect>", readOnly: len(writes) == 0, writes: writes, reads: reads})
 			}
 		default: // export, declare, let, loops, ...: never read-only
-			out = append(out, subcommand{text: stmtText(pr, st, cmd), writes: writes})
+			out = append(out, subcommand{text: stmtText(pr, st, cmd), writes: writes, reads: reads})
 		}
 		return true
 	})
@@ -86,6 +87,23 @@ func writeTargets(rs []*syntax.Redirect) []string {
 	for _, r := range rs {
 		if t, ok := writeTarget(r); ok {
 			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// readTargets returns the source of every input redirection in rs (< and <>),
+// using dynamic when the target is not a literal.
+func readTargets(rs []*syntax.Redirect) []string {
+	var out []string
+	for _, r := range rs {
+		if r.Op != syntax.RdrIn && r.Op != syntax.RdrInOut {
+			continue
+		}
+		if t, ok := literal(r.Word); ok {
+			out = append(out, t)
+		} else {
+			out = append(out, dynamic)
 		}
 	}
 	return out
@@ -264,28 +282,57 @@ func literals(words []*syntax.Word) []string {
 	return out
 }
 
-// literal returns the value of a word made only of plain and quoted text.
+// literal returns what bash passes to the program for a word made only of plain
+// and quoted text: backslash escapes are resolved. $'...' and $"..." are not literal.
 func literal(w *syntax.Word) (string, bool) {
 	var b strings.Builder
 	for _, p := range w.Parts {
 		switch p := p.(type) {
 		case *syntax.Lit:
-			b.WriteString(p.Value)
+			b.WriteString(unescape(p.Value, ""))
 		case *syntax.SglQuoted:
+			if p.Dollar {
+				return "", false
+			}
 			b.WriteString(p.Value)
 		case *syntax.DblQuoted:
+			if p.Dollar {
+				return "", false
+			}
 			for _, q := range p.Parts {
 				l, ok := q.(*syntax.Lit)
 				if !ok {
 					return "", false
 				}
-				b.WriteString(l.Value)
+				b.WriteString(unescape(l.Value, "$`\"\\"))
 			}
 		default:
 			return "", false
 		}
 	}
 	return b.String(), true
+}
+
+// unescape resolves backslashes in s: backslash-newline disappears and \c becomes c,
+// for any c when only is empty, otherwise only for c in only (other backslashes stay).
+func unescape(s, only string) string {
+	if !strings.Contains(s, `\`) {
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) {
+			if c := s[i+1]; c == '\n' || only == "" || strings.IndexByte(only, c) >= 0 {
+				i++
+				if c != '\n' {
+					b.WriteByte(c)
+				}
+				continue
+			}
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
 }
 
 var readOnlyCmds = map[string]bool{
@@ -299,7 +346,7 @@ var findWrites = []string{"-exec", "-execdir", "-ok", "-okdir", "-delete", "-fpr
 // Everything not listed is not read-only.
 func readOnlyCmd(args []string) bool {
 	for _, a := range args {
-		if a == dynamic || strings.Contains(a, "{") || isOtherTilde(a) { // $VAR, $(...), `...`, braces, ~user: unknowable
+		if a == dynamic || strings.Contains(a, "{") || isOtherTilde(a) || shortOptPath(a) { // $VAR, $(...), `...`, braces, ~user: unknowable
 			return false
 		}
 		if strings.HasPrefix(a, "--") {
@@ -353,6 +400,15 @@ func hasPrefix(args []string, prefixes ...string) bool {
 	return slices.ContainsFunc(args, func(a string) bool {
 		return slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(a, p) })
 	})
+}
+
+// shortOptPath reports a short option with a path-looking value attached (-f/x,
+// -f./x, -f~/x): the command reads the file but the path is not its own argument.
+func shortOptPath(a string) bool {
+	if len(a) < 3 || a[0] != '-' || a[1] == '-' {
+		return false
+	}
+	return strings.Contains(a, "/") || a[2] == '.' || a[2] == '~'
 }
 
 func isOtherTilde(a string) bool {

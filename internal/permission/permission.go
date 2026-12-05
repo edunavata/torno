@@ -195,8 +195,13 @@ func (c *Checker) Check(call llm.ToolCall) Decision {
 		if d.Kind > out.Kind || out.Reason == "" {
 			out = d
 		}
+		for _, r := range s.reads {
+			if rd := c.decideRedirect("read", r); rd.Kind > out.Kind || out.Reason == "" {
+				out = rd
+			}
+		}
 		for _, w := range s.writes {
-			wd := c.decideWrite(w)
+			wd := c.decideRedirect("write", w)
 			if wd.Kind > out.Kind || out.Reason == "" {
 				out = wd
 			}
@@ -212,24 +217,67 @@ func (c *Checker) decideBash(s subcommand) Decision {
 	return c.decideKeys(bashTool, s.readOnly, s.text)
 }
 
-func (c *Checker) decideWrite(w string) Decision {
-	if w == dynamic {
-		d := c.decide("write", "", false)
-		if d.Kind < Ask && c.mode != ModeBypass {
-			return Decision{Ask, "redirect target cannot be resolved"}
-		}
-		return d
+// decideRedirect decides a redirect target (name is "read" or "write") like the
+// matching tool. A target with glob characters is decided as the literal path and
+// as every path it may expand to (bash expands it when exactly one file matches);
+// a glob that cannot be resolved inside the working directory asks.
+func (c *Checker) decideRedirect(name, r string) Decision {
+	if r == dynamic {
+		return c.unresolved(name, "redirect target cannot be resolved")
 	}
 	home, _ := os.UserHomeDir()
-	target, ok, reason := c.resolveArgPath(w, home)
+	t, ok, reason := c.resolveArgPath(r, home)
 	if !ok {
-		d := c.decide("write", "", false)
-		if d.Kind < Ask && c.mode != ModeBypass {
-			return Decision{Ask, reason}
-		}
-		return d
+		return c.unresolved(name, reason)
 	}
-	return c.decide("write", target, false)
+	targets, resolved := []string{t}, true
+	if hasGlob(r) { // r, not t: resolving t already folded a .. after a glob
+		targets, resolved = c.globCandidates(t)
+		resolved = resolved && !globEscapes(r)
+	}
+	out := Decision{Kind: Allow}
+	for _, p := range targets {
+		d := c.decide(name, p, name == "read")
+		if rule, ok := first(c.den, name, realPath(filepath.Clean(p), 0)); ok {
+			d = Decision{Deny, "denied by rule " + rule.src}
+		}
+		if d.Kind > out.Kind || out.Reason == "" {
+			out = d
+		}
+	}
+	if !resolved && out.Kind < Ask {
+		return Decision{Ask, "glob target cannot be resolved inside the working directory"}
+	}
+	return out
+}
+
+// unresolved decides a target that cannot be resolved: ask, or what the mode says.
+func (c *Checker) unresolved(name, reason string) Decision {
+	d := c.decide(name, "", false)
+	if d.Kind < Ask && c.mode != ModeBypass {
+		return Decision{Ask, reason}
+	}
+	return d
+}
+
+// globCandidates returns the glob pattern p, the paths it matches or, when none
+// match, those its glob-containing parents match. ok is false if p cannot be resolved.
+func (c *Checker) globCandidates(p string) (paths []string, ok bool) {
+	clean := filepath.Clean(p)
+	paths = []string{clean}
+	matches, err := filepath.Glob(clean)
+	if err != nil {
+		return paths, false
+	}
+	paths = append(paths, matches...)
+	for cur := filepath.Dir(clean); len(matches) == 0 && hasGlob(cur); cur = filepath.Dir(cur) {
+		if matches, err = filepath.Glob(cur); err != nil {
+			return paths, false
+		}
+		paths = append(paths, matches...)
+		matches = nil
+	}
+	return paths, true
 }
 
 // decide order: deny rules, plan mode, protected paths (ask, even in bypass),

@@ -2,8 +2,80 @@ package permission
 
 import (
 	"encoding/json"
+	"path/filepath"
+	"strings"
 	"testing"
+
+	"mvdan.cc/sh/v3/syntax"
 )
+
+func TestCheckRedirectGlobs(t *testing.T) {
+	cwd := t.TempDir()
+	mustWrite(t, filepath.Join(cwd, ".env"))
+	mustWrite(t, filepath.Join(cwd, ".git", "hooks", "keep"))
+	mustWrite(t, filepath.Join(cwd, "a.go"))
+	denyEnv := []Rules{{Deny: []string{"Read(.env)", "Write(.env)"}}}
+	tests := []struct {
+		name   string
+		mode   Mode
+		layers []Rules
+		cmd    string
+		want   Kind
+	}{
+		{"read glob hits denied file", ModeDefault, denyEnv, "cat < .en[v]", Deny},
+		{"read glob hits denied file in bypass", ModeBypass, denyEnv, "cat < .en[v]", Deny},
+		{"read glob star hits denied file", ModeBypass, denyEnv, "cat < .e*", Deny},
+		{"write glob hits denied file", ModeBypass, denyEnv, "echo x > .en[v]", Deny},
+		{"write glob into protected dir asks in bypass", ModeBypass, nil, "echo x > .gi[t]/hooks/x", Ask},
+		{"write glob matching existing protected file asks", ModeBypass, nil, "echo x > .gi[t]/hooks/kee[p]", Ask},
+		{"read glob inside stays allowed", ModeDefault, nil, "cat < *.go", Allow},
+		{"read glob with no match stays allowed", ModeDefault, nil, "cat < *.nomatch", Allow},
+		{"read glob dotdot after glob asks", ModeBypass, nil, "cat < */../x", Ask},
+		{"read bad glob asks", ModeBypass, nil, "cat < [", Ask},
+		{"write glob dotdot after glob asks", ModeBypass, nil, "echo x > */../x", Ask},
+		{"read glob outside asks", ModeDefault, nil, "cat < /etc/host*", Ask},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := New(tc.mode, registry(t), cwd, tc.layers...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := c.Check(call("bash", bashCall(tc.cmd))); got.Kind != tc.want {
+				t.Errorf("Check(%q) = %v (%s), want %v", tc.cmd, got.Kind, got.Reason, tc.want)
+			}
+		})
+	}
+}
+
+func TestLiteral(t *testing.T) {
+	tests := []struct {
+		src  string
+		want string
+		ok   bool
+	}{
+		{`a\ b`, "a b", true},
+		{`\.env`, ".env", true},
+		{"a\\\nb", "ab", true},
+		{`"a\$b"`, "a$b", true},
+		{`"a\\b"`, `a\b`, true},
+		{`"a\qb"`, `a\qb`, true},
+		{`'a\qb'`, `a\qb`, true},
+		{`$'a'`, "", false},
+		{`$"a"`, "", false},
+		{`"a$b"`, "", false},
+	}
+	for _, tc := range tests {
+		f, err := syntax.NewParser().Parse(strings.NewReader("x "+tc.src), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, ok := literal(f.Stmts[0].Cmd.(*syntax.CallExpr).Args[1])
+		if got != tc.want || ok != tc.ok {
+			t.Errorf("literal(%s) = %q, %v; want %q, %v", tc.src, got, ok, tc.want, tc.ok)
+		}
+	}
+}
 
 func bashCall(cmd string) string {
 	b, _ := json.Marshal(map[string]string{"command": cmd})
@@ -139,6 +211,37 @@ func TestCheckBash(t *testing.T) {
 		{"allow echo + redirect to /dev/null allowed", ModeDefault, allowEcho, "echo x > /dev/null", Allow},
 		{"allow echo + deny Write wins", ModeDefault, []Rules{{Allow: []string{"Bash(echo *)"}, Deny: []string{"Write(.env)"}}}, "echo x > .env", Deny},
 		{"allow echo + subshell redirect to protected asks", ModeAcceptEdits, allowEcho, "(echo x) > .torno/config.toml", Ask},
+		// shell word unescaping
+		{"escaped absolute path asks", ModeDefault, nil, `cat \/etc\/passwd`, Ask},
+		{"escaped deny Read", ModeDefault, []Rules{{Deny: []string{"Read(.env)"}}}, `cat \.env`, Deny},
+		{"dquote keeps other backslashes", ModeDefault, []Rules{{Deny: []string{"Read(.env)"}}}, `cat ".\env"`, Allow},
+		{"escaped redirect to protected not allowed", ModeAcceptEdits, allowTest, `go test > \.git/hooks/x`, Ask},
+		{"escaped redirect to protected in bypass asks", ModeBypass, nil, `echo x > \.git/hooks/pre-commit`, Ask},
+		{"escaped append outside asks", ModeAcceptEdits, allowEcho, `echo x >> \/home/x/.bashrc`, Ask},
+		{"escaped git push denied in bypass", ModeBypass, denyPush, `g\it push`, Deny},
+		{"escaped newline joins word", ModeBypass, denyPush, "gi\\\nt push", Deny},
+		{"dollar-quote is not read-only", ModeDefault, nil, `echo $'\x41'`, Ask},
+		{"dollar-dquote is not read-only", ModeDefault, nil, `echo $"a"`, Ask},
+		{"file -f path not read-only", ModeDefault, nil, "file -f/etc/passwd", Ask},
+		{"file -f./ path not read-only", ModeDefault, nil, "file -f./x", Ask},
+		{"file -f~/ path not read-only", ModeDefault, nil, "file -f~/x", Ask},
+		{"short option with plain value stays read-only", ModeDefault, nil, "head -n5 a", Allow},
+		// input redirects
+		{"input redirect outside asks", ModeDefault, nil, "cat < /etc/passwd", Ask},
+		{"input redirect outside in plan not allowed", ModePlan, nil, "cat < /etc/passwd", Ask},
+		{"input redirect inside in plan allowed", ModePlan, nil, "cat < a", Allow},
+		{"fd input redirect outside asks", ModeDefault, nil, "head -c 100 0</etc/hostname", Ask},
+		{"input redirect beats allow rule", ModeDefault, allowTest, "go test < /etc/passwd", Ask},
+		{"input redirect inside with allow rule", ModeDefault, allowTest, "go test < a", Allow},
+		{"input redirect deny Read", ModeDefault, []Rules{{Deny: []string{"Read(.env)"}}}, "go test < .env", Deny},
+		{"input redirect deny Read beats bypass", ModeBypass, []Rules{{Deny: []string{"Read(.env)"}}}, "echo < .env", Deny},
+		{"input redirect dynamic asks", ModeDefault, nil, "cat < $F", Ask},
+		{"input redirect dynamic bypass allowed", ModeBypass, nil, "cat < $F", Allow},
+		{"read-write redirect deny Read", ModeBypass, []Rules{{Deny: []string{"Read(/etc/**)"}}}, "cat <> /etc/x", Deny},
+		{"read-write redirect protected asks", ModeBypass, nil, "cat <> .git/x", Ask},
+		{"input redirect on subshell outside asks", ModeDefault, nil, "(cat) < /etc/passwd", Ask},
+		{"input redirect on subshell inside allowed", ModeDefault, nil, "(cat) < a", Allow},
+		{"heredoc is not a file read", ModeDefault, nil, "cat <<EOF\nx\nEOF", Allow},
 		// limits and failures
 		{"sh -c not looked into", ModeDefault, nil, `sh -c "git push"`, Ask},
 		{"parse error", ModeDefault, nil, "echo (", Ask},
