@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Ship an approved task in one step: commit the worktree with the given message
-# (plus the attribution line), push, wait for green CI, rebase on origin/main if
-# it moved (and wait for CI again), then close the task into main.
+# (plus the attribution line), rebase on origin/main, push, wait for green CI
+# (again if main moved meanwhile), then close the task into main.
 # Run from the main checkout. Usage: scripts/ship-task.sh <worktree> <message-file>
 # Idempotent: after a failure, fix the cause and run it again.
 set -euo pipefail
@@ -39,12 +39,20 @@ if [ -n "$(git -C "$wt" status --porcelain)" ]; then
 	git -C "$wt" log --oneline -1
 fi
 
-git -C "$wt" push -q -u origin "$branch" # the pre-push hook runs make check
+# Rebase first, so CI runs once on the base that will be merged.
+rebase() {
+	git fetch -q origin
+	git merge-base --is-ancestor origin/main "$branch" && return 0
+	git -C "$wt" rebase -q origin/main || { echo "rebase conflict in $wt: resolve, then rerun" >&2; exit 1; }
+}
+rebase
+# The pre-push hook runs make check. --force-with-lease: a rerun after a rebase.
+git -C "$wt" push -q --force-with-lease -u origin "$branch"
 ci
 
 git fetch -q origin
-if ! git merge-base --is-ancestor origin/main "$branch"; then
-	git -C "$wt" rebase -q origin/main || { echo "rebase conflict in $wt: resolve, then rerun" >&2; exit 1; }
+if ! git merge-base --is-ancestor origin/main "$branch"; then # main moved during CI
+	rebase
 	git -C "$wt" push -q --force-with-lease origin "$branch"
 	ci
 fi

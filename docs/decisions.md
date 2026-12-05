@@ -64,3 +64,31 @@ One entry per decision: date, task, context, decision, alternatives, why, revers
 - Alternatives: keep `commit-msg.sh` with a fallback; manual steps.
 - Why: fewer commands and fewer chances to skip a CI check; `commit-msg.sh` stays for experiments.
 - Reversible: yes.
+
+## D-010 2026-12-05 T21: glob redirect targets are checked on every match
+- Context: bash expands a glob in a redirect target when it matches one file, so `cat < .en[v]` read .env past deny Read(.env).
+- Decision: a redirect target with glob characters is decided on the literal pattern and on every match; a glob that cannot be resolved inside the working directory asks, also in bypass.
+- Alternatives: treat any glob target as dynamic (asks, but bypass would allow it).
+- Why: deny rules and protected paths must hold in every mode.
+- Reversible: yes.
+
+## D-011 2026-12-05 T21: a short option with an attached path is not read-only
+- Context: `file -f/etc/passwd` read a file outside the working directory as a read-only command.
+- Decision: a short option containing "/" or whose attached value starts with "." or "~" makes the command ask. Accepted cost: `grep -e.foo x` asks too.
+- Alternatives: parse each command's flags.
+- Why: generic and fails closed.
+- Reversible: yes.
+
+## D-012 2026-12-05 T26: no "(run cancelled afterwards)" on error results
+- Context: after a cancellation the mark was appended even to results that already said "cancelled".
+- Decision: the mark is added only to successful results that finished before the cancel.
+- Alternatives: tag cancellation results in the executor and skip only those.
+- Why: smallest change; an error result already tells the model the call failed.
+- Reversible: yes.
+
+## D-013 2026-12-05 workflow: rebase before the first push; CI on main kept
+- Context: each shipped task ran CI on a stale base, again after rebasing, and again on main.
+- Decision: ship-task.sh rebases on origin/main before pushing, so one branch CI per task. The CI run on main stays.
+- Alternatives: drop CI on main (saves Actions minutes only, close-task does not wait for it); stack a whole wave under one CI run (intermediate commits would have no CI of their own).
+- Why: halves the wait; the main run is a cheap safety net for any push that skips the scripts.
+- Reversible: yes.
