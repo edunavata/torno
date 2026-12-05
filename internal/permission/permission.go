@@ -18,7 +18,7 @@ type Mode string
 
 const (
 	ModeDefault     Mode = "default"     // prompt before edits and non-read-only calls
-	ModeAcceptEdits Mode = "acceptEdits" // edit and write run without prompting
+	ModeAcceptEdits Mode = "acceptEdits" // edit, write, and the file operations of bash run without prompting
 	ModePlan        Mode = "plan"        // read-only: anything else is denied
 	ModeBypass      Mode = "bypass"      // everything allowed; containers only
 )
@@ -196,10 +196,27 @@ func (c *Checker) Check(call llm.ToolCall) Decision {
 	// A relative path is checked against the root and against every directory a
 	// read-only cd seen so far goes to: the scope of cd (&&, ;, subshell) is not modelled.
 	bases := []string{c.root}
+	// afterLink: an earlier subcommand can leave a link that makes a path a later
+	// one is given resolve elsewhere than it does now, so those paths ask. It also
+	// reaches the path arguments of a read-only command: a symlink mv, cp or ln put
+	// in place is not there at check time, so we cannot decide it.
+	afterLink := false
+	// afterCd: an earlier cd may have changed the shell's working directory, so a
+	// later file operation asks. Direct literal cd targets also add bases below.
+	afterCd := false
 	for _, s := range subcommands(key) {
 		d := c.decideBash(s)
 		if s.readOnly {
 			d = c.checkPaths(d, s.args, bases)
+			if afterLink && len(pathArgs(s.args)) > 0 {
+				d = askIfReadOnly(d, reasonLink)
+			}
+		}
+		if op, ok := fileOp(s); ok {
+			d = c.checkFileOp(d, s, op, bases, afterLink, afterCd)
+		}
+		if makesLink(s) {
+			afterLink = true
 		}
 		if d.Kind > out.Kind || out.Reason == "" {
 			out = d
@@ -217,6 +234,9 @@ func (c *Checker) Check(call llm.ToolCall) Decision {
 		}
 		if s.cd {
 			bases = append(bases, c.cdDirs(s.args[0], bases)...)
+		}
+		if stateChangingCommand(s) == "cd" {
+			afterCd = true
 		}
 	}
 	return out
@@ -255,22 +275,160 @@ func (c *Checker) decideBash(s subcommand) Decision {
 }
 
 // decideRedirect decides a redirect target (name is "read" or "write") like the
-// matching tool. A target with glob characters is decided as the literal path and
-// as every path it may expand to (bash expands it when exactly one file matches);
-// a glob that cannot be resolved inside the working directory asks.
+// matching tool.
 func (c *Checker) decideRedirect(name, r string, bases []string) Decision {
+	return c.decideTarget(name, r, bases, false)
+}
+
+// decideFileArg decides one path argument of a bash file operation: like the
+// target of a write, but a glob matching nothing asks too, because the shell
+// decides at run time whether it removes the pattern itself or the files.
+func (c *Checker) decideFileArg(r string, bases []string) Decision {
+	return c.decideTarget("write", r, bases, true)
+}
+
+// decideFileArgWithBashAllow lets an explicit Bash allow replace only the
+// default-mode ask for an otherwise plain in-root write path. Path rules,
+// protected paths, and the working-directory boundary still take precedence.
+func (c *Checker) decideFileArgWithBashAllow(r string, bases []string, explicitBashAllow bool) Decision {
+	if !explicitBashAllow || !plainPath(r) {
+		return c.decideFileArg(r, bases)
+	}
 	out := Decision{Kind: Allow}
 	for _, base := range bases {
-		if d := c.decideRedirectIn(name, r, base); d.Kind > out.Kind || out.Reason == "" {
+		d := c.decideTargetIn("write", r, base, true)
+		if d.Kind == Ask && d.Reason == reasonNoRule {
+			d = Decision{Allow, "explicit Bash allow"}
+		}
+		out = stronger(out, d)
+	}
+	return out
+}
+
+// checkFileOp folds the decision for a bash file operation into d: the command
+// writes every path it is given, so those paths decide it, and the mode default
+// of the bash command itself does not apply to them (rm in acceptEdits is
+// allowed like the write it is).
+//
+// The automatic allowance is deliberately narrow. It is only granted to a
+// plain operation (see plainFileOp): a bare command word, plain literal paths,
+// no recursive or dereferencing flag, and no earlier command of the line that
+// may have changed what a path means (ln, mv, cp, cd). An explicit Bash allow
+// keeps its normal effect. In either case, paths are still decided first, so a
+// protected path or one outside the working directory keeps its own reason,
+// and a deny rule still wins. Bypass mode is not narrowed: it is not a security
+// decision, only a container opt-in.
+func (c *Checker) checkFileOp(d Decision, s subcommand, op string, bases []string, afterLink, afterCd bool) Decision {
+	implicitBashDecision := d.Reason == reasonNoRule
+	explicitBashAllow := c.mode == ModeDefault && d.Kind == Allow && strings.HasPrefix(d.Reason, "allowed by rule ")
+	if implicitBashDecision {
+		d = Decision{} // the mode default of the command does not apply to its paths
+	}
+	fd := c.decideFileOp(op, s.args, bases, explicitBashAllow)
+	if afterLink {
+		fd = stronger(fd, Decision{Ask, reasonLink})
+	}
+	if afterCd {
+		fd = stronger(fd, Decision{Ask, reasonCd})
+	}
+	if c.mode != ModeBypass && implicitBashDecision {
+		if ok, why := plainFileOp(op, s); !ok {
+			fd = stronger(fd, Decision{Ask, why})
+		}
+	}
+	return stronger(d, fd)
+}
+
+// decideFileOp decides the path arguments of a file operation run by bash (rm,
+// mv, cp, mkdir, touch): each one is decided like the path of a write tool and
+// the strongest answer wins, so a command touching one path outside the working
+// directory, a protected path or an unresolvable one asks. mv and cp are decided
+// on their source and their destination, and on where each source lands when the
+// destination is an existing directory. rm with no path asks, and so does rm of
+// the working directory itself: recursing there would remove everything the run
+// owns.
+func (c *Checker) decideFileOp(op string, args, bases []string, explicitBashAllow bool) Decision {
+	paths := fileOpPaths(op, args)
+	if len(paths) == 0 {
+		return Decision{Ask, op + " without a path argument"}
+	}
+	out := Decision{Kind: Allow}
+	for _, a := range paths {
+		if op == "rm" && c.namesRoot(a, bases) {
+			return Decision{Ask, "rm of the working directory"}
+		}
+		out = stronger(out, c.decideFileArgWithBashAllow(a, bases, explicitBashAllow))
+	}
+	if op == "mv" || op == "cp" {
+		if srcs, dst, ok := fileOpSources(op, args); ok {
+			out = stronger(out, c.decideLanding(srcs, dst, bases, explicitBashAllow))
+		}
+	}
+	return out
+}
+
+// decideLanding decides where each source of mv or cp lands when the destination
+// names an existing directory: dst/basename(src), the path the command actually
+// writes. A link at that path (or at dst) is resolved like any other path, so
+// copying into a directory is not a way around the checks.
+func (c *Checker) decideLanding(srcs []string, dst string, bases []string, explicitBashAllow bool) Decision {
+	home, _ := os.UserHomeDir()
+	out := Decision{Kind: Allow}
+	for _, base := range bases {
+		dir, ok, _ := c.resolveArgPath(dst, home, base)
+		if !ok {
+			continue
+		}
+		if fi, err := os.Stat(filepath.Clean(dir)); err != nil || !fi.IsDir() {
+			continue
+		}
+		for _, src := range srcs {
+			if src == dynamic || hasGlob(src) {
+				continue // the name it lands under is decided by the shell
+			}
+			out = stronger(out, c.decideFileArgWithBashAllow(filepath.Join(dir, filepath.Base(src)), bases, explicitBashAllow))
+		}
+	}
+	return out
+}
+
+// namesRoot reports whether a path argument of rm names the working directory
+// itself when run from any of bases.
+func (c *Checker) namesRoot(a string, bases []string) bool {
+	if a == dynamic || hasGlob(a) {
+		return false
+	}
+	home, _ := os.UserHomeDir()
+	for _, base := range bases {
+		p, ok, _ := c.resolveArgPath(a, home, base)
+		if !ok {
+			continue
+		}
+		if p = filepath.Clean(p); p == c.root || p == c.realRoot || realPath(p, 0) == c.realRoot {
+			return true
+		}
+	}
+	return false
+}
+
+// decideTarget decides r as the path tool name when it is run from any of bases.
+// A target with glob characters is decided as the literal path and as every path
+// it may expand to (bash expands it when exactly one file matches); a glob that
+// cannot be resolved inside the working directory asks. With globMustMatch a glob
+// matching nothing asks as well.
+func (c *Checker) decideTarget(name, r string, bases []string, globMustMatch bool) Decision {
+	out := Decision{Kind: Allow}
+	for _, base := range bases {
+		if d := c.decideTargetIn(name, r, base, globMustMatch); d.Kind > out.Kind || out.Reason == "" {
 			out = d
 		}
 	}
 	return out
 }
 
-func (c *Checker) decideRedirectIn(name, r, base string) Decision {
+func (c *Checker) decideTargetIn(name, r, base string, globMustMatch bool) Decision {
 	if r == dynamic {
-		return c.unresolved(name, "redirect target cannot be resolved")
+		return c.unresolved(name, "target cannot be resolved")
 	}
 	home, _ := os.UserHomeDir()
 	t, ok, reason := c.resolveArgPath(r, home, base)
@@ -280,7 +438,7 @@ func (c *Checker) decideRedirectIn(name, r, base string) Decision {
 	targets, resolved := []string{t}, true
 	if hasGlob(r) { // r, not t: resolving t already folded a .. after a glob
 		targets, resolved = c.globCandidates(t)
-		resolved = resolved && !globEscapes(r)
+		resolved = resolved && !globEscapes(r) && (!globMustMatch || len(targets) > 1)
 	}
 	out := Decision{Kind: Allow}
 	for _, p := range targets {
@@ -293,6 +451,14 @@ func (c *Checker) decideRedirectIn(name, r, base string) Decision {
 		return Decision{Ask, "glob target cannot be resolved inside the working directory"}
 	}
 	return out
+}
+
+// stronger returns the stronger of two decisions for the same call.
+func stronger(a, b Decision) Decision {
+	if b.Kind > a.Kind || a.Reason == "" {
+		return b
+	}
+	return a
 }
 
 // unresolved decides a target that cannot be resolved: ask, or what the mode says.
@@ -370,8 +536,20 @@ func (c *Checker) decideKeys(name string, readOnly bool, allowKey string, keys .
 	case c.mode == ModeAcceptEdits && (name == "edit" || name == "write"):
 		return Decision{Allow, "acceptEdits mode"}
 	}
-	return Decision{Ask, "no rule allows this call"}
+	return Decision{Ask, reasonNoRule}
 }
+
+// reasonNoRule is the mode default of a call no rule matches.
+const reasonNoRule = "no rule allows this call"
+
+// reasonLink is why a file operation, or the path arguments of a read-only
+// command, ask after an earlier subcommand that can leave a link behind (ln,
+// mv, cp): a link put in place now is not visible at check time.
+const reasonLink = "a path may be a link made earlier in the command"
+
+// reasonCd is why a file operation asks after a read-only cd earlier in the
+// line: relative paths mean another directory from there on.
+const reasonCd = "a directory changed earlier in the command"
 
 func first(rs []rule, name string, keys ...string) (rule, bool) {
 	for _, r := range rs {
@@ -402,16 +580,7 @@ func isPathTool(name string) bool {
 // decided d are left alone.
 func (c *Checker) checkPaths(d Decision, args, bases []string) Decision {
 	home, _ := os.UserHomeDir()
-	for _, a := range args {
-		if strings.HasPrefix(a, "--") {
-			_, val, ok := strings.Cut(a, "=")
-			if !ok || val == "" {
-				continue
-			}
-			a = val
-		} else if a == "" || strings.HasPrefix(a, "-") {
-			continue
-		}
+	for _, a := range pathArgs(args) {
 		if globEscapes(a) {
 			d = askIfReadOnly(d, "glob path cannot be resolved inside the working directory")
 			continue
@@ -433,6 +602,24 @@ func (c *Checker) checkPaths(d Decision, args, bases []string) Decision {
 		}
 	}
 	return d
+}
+
+// pathArgs returns the arguments of a command that name a path: options are
+// skipped, but the value of a long --option=value is one of them.
+func pathArgs(args []string) []string {
+	var out []string
+	for _, a := range args {
+		switch {
+		case strings.HasPrefix(a, "--"):
+			if _, val, ok := strings.Cut(a, "="); ok && val != "" {
+				out = append(out, val)
+			}
+		case a == "" || strings.HasPrefix(a, "-"):
+		default:
+			out = append(out, a)
+		}
+	}
+	return out
 }
 
 // resolveArgPath makes a an absolute path; a relative one is taken against base.

@@ -19,6 +19,8 @@ const bashTool = "bash"
 const dynamic = "\x00"
 
 type subcommand struct {
+	name     string // command word as bash passes it, before wrappers and binary paths are stripped
+	assigns  bool   // the statement had VAR=val prefixes
 	text     string // normalized command words for rule matching
 	rawText  string // unquoted command keeping binary path, when binary has '/'
 	readOnly bool
@@ -54,7 +56,17 @@ func subcommands(cmd string) []subcommand {
 			text, rawText := normalizeCommand(words)
 			lits := literals(c.Args)
 			ro := len(writes) == 0 && len(c.Assigns) == 0 && readOnlyCmd(lits)
-			out = append(out, subcommand{text, rawText, ro, lits[1:], writes, reads, ro && lits[0] == "cd"})
+			out = append(out, subcommand{
+				name:     lits[0],
+				assigns:  len(c.Assigns) > 0,
+				text:     text,
+				rawText:  rawText,
+				readOnly: ro,
+				args:     lits[1:],
+				writes:   writes,
+				reads:    reads,
+				cd:       ro && lits[0] == "cd",
+			})
 		case nil, *syntax.BinaryCmd, *syntax.Subshell, *syntax.Block:
 			// containers: their inner statements are visited on their own
 			if len(writes) > 0 || len(reads) > 0 {
@@ -425,6 +437,352 @@ func readOnlyCmd(args []string) bool {
 		return false
 	}
 	return readOnlyCmds[name]
+}
+
+// fileOps are the bash commands whose arguments name the files they write: each
+// argument is decided like the path of a write tool.
+var fileOps = []string{"rm", "mv", "cp", "mkdir", "touch"}
+
+// cmdName returns the command a subcommand runs.
+func cmdName(s subcommand) string {
+	name, _, _ := strings.Cut(s.text, " ")
+	return name
+}
+
+// fileOp returns the file operation a subcommand runs, if any.
+func fileOp(s subcommand) (string, bool) {
+	name := cmdName(s)
+	return name, slices.Contains(fileOps, name)
+}
+
+// linkOps are the commands that can give a path the meaning of a link a later
+// command of the same line resolves: ln makes one, mv and cp can place one. Any
+// file operation after one of them asks (see Check).
+var linkOps = []string{"ln", "mv", "cp"}
+
+// stateChangingCommand returns the command whose effects matter to a later path.
+// normalizeCommand already unwraps command and env; builtin cd needs separate
+// handling because it can change the current shell's directory.
+func stateChangingCommand(s subcommand) string {
+	name := cmdName(s)
+	if name != "builtin" {
+		return name
+	}
+	args := s.args
+	if len(args) > 0 && args[0] == "--" {
+		args = args[1:]
+	}
+	if len(args) > 0 {
+		return args[0]
+	}
+	return name
+}
+
+// makesLink reports whether s may leave a link behind for a later subcommand.
+func makesLink(s subcommand) bool {
+	return slices.Contains(linkOps, stateChangingCommand(s))
+}
+
+// fileOpPaths returns the path arguments of a file operation op: every argument
+// that is not an option, so a flag cannot hide a path, plus the value of a long
+// --option=value, the destination attached to the -t/--target-directory option of
+// mv and cp (-tDIR, -itDIR), and everything after a "--". mv and cp are decided
+// on their source and their destination, rm on its target.
+func fileOpPaths(op string, args []string) []string {
+	var out []string
+	opts := true
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case opts && a == "--":
+			opts = false
+		case opts && isTargetDirOption(op, a):
+			value, attached, _ := targetDirOption(op, a)
+			if attached {
+				if value != "" {
+					out = append(out, value)
+				}
+			} else if i+1 < len(args) {
+				i++
+				out = append(out, args[i])
+			}
+		case opts && isSuffixOption(op, a):
+			_, attached, _ := suffixOption(op, a)
+			if !attached && i+1 < len(args) {
+				i++ // a suffix is an option value, not a file path
+			}
+		case opts && strings.HasPrefix(a, "--"):
+			if _, val, ok := strings.Cut(a, "="); ok && val != "" {
+				out = append(out, val)
+			}
+		case opts && a != "-" && strings.HasPrefix(a, "-"):
+			// Other short options do not name file paths.
+		default:
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// attachedTarget returns the destination attached to the -t option of mv or cp,
+// in -tDIR and in a combined short flag cluster holding it (-itDIR). The value
+// runs to the end of the word, so a later letter cannot be split off.
+func attachedTarget(op, a string) (string, bool) {
+	value, attached, found := targetDirOption(op, a)
+	return value, found && attached
+}
+
+// isTargetDirOption reports whether a is the target-directory option of mv or
+// cp, including short-option clusters whose -t value follows in another word.
+func isTargetDirOption(op, a string) bool {
+	_, _, found := targetDirOption(op, a)
+	return found
+}
+
+// targetDirOption reads -t/--target-directory, including unambiguous GNU
+// long-option prefixes. A separate value is reported as unattached even when
+// it begins with '-', so callers always consume that word.
+func targetDirOption(op, a string) (value string, attached, found bool) {
+	return fileOpOptionValue(op, a, 't', "--target-directory")
+}
+
+// isSuffixOption reports whether a is the backup-suffix option of mv or cp.
+func isSuffixOption(op, a string) bool {
+	_, _, found := suffixOption(op, a)
+	return found
+}
+
+// suffixOption reads -S/--suffix. Its value is not a file path argument, but a
+// separate value is still consumed even when it looks like another option.
+func suffixOption(op, a string) (value string, attached, found bool) {
+	return fileOpOptionValue(op, a, 'S', "--suffix")
+}
+
+// fileOpOptionValue reads an option with either a short spelling that may be
+// clustered or a long spelling that may use =value.
+func fileOpOptionValue(op, a string, short byte, long string) (value string, attached, found bool) {
+	if op != "mv" && op != "cp" {
+		return "", false, false
+	}
+	if value, attached, found := longFileOpOptionValue(op, a, long); found {
+		return value, attached, found
+	}
+	switch {
+	case a == "-"+string(short):
+		return "", false, true
+	case len(a) > 1 && a[0] == '-' && !strings.HasPrefix(a, "--"):
+		for i := 1; i < len(a); i++ {
+			if a[i] == 't' || a[i] == 'S' {
+				if a[i] != short {
+					return "", false, false
+				}
+				value = a[i+1:]
+				return value, value != "", true
+			}
+		}
+	}
+	return "", false, false
+}
+
+// longFileOpOptionValue recognizes full long option names and their
+// unambiguous GNU prefixes. Short prefixes are conservative: an ambiguous
+// spelling is treated as the option, so it cannot hide a path or flag value.
+func longFileOpOptionValue(op, a, long string) (value string, attached, found bool) {
+	if op != "mv" && op != "cp" {
+		return "", false, false
+	}
+	minPrefix := len(long)
+	switch long {
+	case "--target-directory":
+		minPrefix = len("--target")
+	case "--suffix":
+		minPrefix = len("--suff")
+	}
+	name, value, hasValue := strings.Cut(a, "=")
+	if len(name) < minPrefix || !strings.HasPrefix(long, name) {
+		return "", false, false
+	}
+	return value, hasValue, true
+}
+
+// plainFileOp reports whether a bash file operation is plain enough for its
+// paths to be decided as writes, with the reason when it is not: the command
+// word must be the bare name of the operation (no directory, no wrapper such as
+// env or command, no VAR=val prefix), every path argument must be a plain
+// literal, and no flag may make the operation recurse or follow the links it is
+// given. A wrapped, path-qualified or recursive operation is still a shell
+// command, and the shell can do more with its words than we can see.
+func plainFileOp(op string, s subcommand) (bool, string) {
+	switch {
+	case s.name != op || s.assigns:
+		return false, op + " is path-qualified, wrapped, or preceded by an assignment"
+	case recursiveOp(op, s.args):
+		return false, op + " is recursive"
+	case dereferences(op, s.args):
+		return false, "cp dereferences links"
+	}
+	for _, a := range fileOpPaths(op, s.args) {
+		if !plainPath(a) {
+			return false, "a path argument of " + op + " is not a plain literal"
+		}
+	}
+	return true, ""
+}
+
+// plainPath reports whether a is a plain literal path: no character the shell
+// or a glob could rewrite ({ } [ ] * ? ~ $ \) and no ".." segment. Such a path
+// means at run time what it means here; anything else is left to the bash
+// decision of the command.
+func plainPath(a string) bool {
+	if a == "" || a == dynamic || strings.ContainsAny(a, `{}[]*?~$\`) {
+		return false
+	}
+	return !slices.Contains(strings.Split(filepath.ToSlash(a), "/"), "..")
+}
+
+// recursiveOp reports whether the arguments ask a file operation to act on a
+// whole tree: rm/cp recursive flags and cp's -a/--archive. Other file operations
+// do not have recursive flags in this parser.
+func recursiveOp(op string, args []string) bool {
+	switch op {
+	case "rm":
+		return hasFlag(op, args, "--recursive", "rR")
+	case "cp":
+		return hasFlag(op, args, "--recursive", "rRa") || hasFlag(op, args, "--archive", "")
+	default:
+		return false
+	}
+}
+
+// dereferences reports whether cp follows the links it is given (-L, -H,
+// --dereference), so the paths it writes are not the ones it is handed.
+func dereferences(op string, args []string) bool {
+	return op == "cp" && hasFlag(op, args, "--dereference", "LH")
+}
+
+// hasFlag reports whether the arguments of a file operation hold the long
+// option long or a short flag cluster with one of the letters.
+func hasFlag(op string, args []string, long, letters string) bool {
+	for _, a := range fileOpFlagWords(op, args) {
+		if strings.HasPrefix(a, "--") {
+			if name, _, _ := strings.Cut(a, "="); name == long || len(name) > 2 && strings.HasPrefix(long, name) {
+				return true
+			}
+			continue
+		}
+		if strings.ContainsAny(a[1:], letters) {
+			return true
+		}
+	}
+	return false
+}
+
+// fileOpFlagWords returns the flag words of a file operation: values of -t and
+// -S (and their long forms for mv and cp) are left out, as is everything after
+// a "--". Attached values are dropped too, so a value cannot be read as a flag.
+func fileOpFlagWords(op string, args []string) []string {
+	var out []string
+	opts := true
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case !opts:
+		case a == "--":
+			opts = false
+		case isTargetDirOption(op, a):
+			_, attached, _ := targetDirOption(op, a)
+			if prefix := optionFlagPrefix(op, a, 't', "--target-directory"); prefix != "" {
+				out = append(out, prefix)
+			}
+			if !attached && i+1 < len(args) {
+				i++ // its value is the next word, not a flag
+			}
+		case isSuffixOption(op, a):
+			_, attached, _ := suffixOption(op, a)
+			if prefix := optionFlagPrefix(op, a, 'S', "--suffix"); prefix != "" {
+				out = append(out, prefix)
+			}
+			if !attached && i+1 < len(args) {
+				i++ // its value is the next word, not a flag
+			}
+		case strings.HasPrefix(a, "--"):
+			out = append(out, a)
+		case strings.HasPrefix(a, "-") && len(a) > 1:
+			if a != "-" {
+				out = append(out, a)
+			}
+		}
+	}
+	return out
+}
+
+// optionFlagPrefix returns short flags before an argument-taking option;
+// characters after that option are its value, not additional flags.
+func optionFlagPrefix(op, a string, short byte, long string) string {
+	if op != "mv" && op != "cp" || strings.HasPrefix(a, long) || len(a) < 2 || a[0] != '-' || strings.HasPrefix(a, "--") {
+		return ""
+	}
+	if i := strings.IndexByte(a[1:], short); i >= 0 {
+		prefix := a[:i+1]
+		if len(prefix) > 1 {
+			return prefix
+		}
+	}
+	return ""
+}
+
+// targetDirArg returns the value of the -t/--target-directory option of mv or
+// cp (attached or separate), if given: their destination directory.
+func targetDirArg(op string, args []string) (string, bool) {
+	if op != "mv" && op != "cp" {
+		return "", false
+	}
+	opts := true
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case !opts:
+		case a == "--":
+			opts = false
+		case isTargetDirOption(op, a):
+			value, attached, _ := targetDirOption(op, a)
+			if attached {
+				return value, true
+			}
+			if i+1 < len(args) {
+				return args[i+1], true
+			}
+			return "", false
+		case isSuffixOption(op, a):
+			_, attached, _ := suffixOption(op, a)
+			if !attached && i+1 < len(args) {
+				i++
+			}
+		}
+	}
+	return "", false
+}
+
+// fileOpSources returns where bash reads the sources and the destination of mv
+// or cp from: the value of -t/--target-directory when one is given, else the
+// last path argument. ok is false when there is no destination to speak of.
+func fileOpSources(op string, args []string) (srcs []string, dst string, ok bool) {
+	paths := fileOpPaths(op, args)
+	if len(paths) < 2 {
+		return nil, "", false
+	}
+	if target, has := targetDirArg(op, args); has {
+		removedTarget := false
+		for _, p := range paths {
+			if !removedTarget && p == target {
+				removedTarget = true
+				continue
+			}
+			srcs = append(srcs, p)
+		}
+		return srcs, target, true
+	}
+	return paths[:len(paths)-1], paths[len(paths)-1], true
 }
 
 func hasPrefix(args []string, prefixes ...string) bool {
