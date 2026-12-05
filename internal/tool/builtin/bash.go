@@ -60,7 +60,7 @@ func (b *Bash) Run(ctx context.Context, input json.RawMessage) (tool.Result, err
 	res, err := b.sh.Run(ctx, shell.Cmd{Command: in.Command, Dir: b.root, Timeout: timeout})
 	if err != nil {
 		if ctx.Err() != nil {
-			return tool.Result{}, err
+			return tool.Result{Content: "cancelled; the command may have partially run", IsError: true}, nil
 		}
 		return errResult("%v", err)
 	}

@@ -161,6 +161,8 @@ Run and permission replies flow down; events flow up. Nothing below the boundary
 
 If cancelled mid-turn, tool calls without a result receive a synthetic one ("cancelled by user"). That keeps the history valid for the API, which requires a response for every tool call.
 
+File edit permission state (`FileState`, which records files read during a run) is in-memory and is not saved in the session. After resuming a session, the agent starts with empty file state, so the first edit or write of a file requires reading it again.
+
 ### Main interfaces in Go
 
 These are contracts, not final code. What matters is where each boundary is drawn.

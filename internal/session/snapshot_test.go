@@ -153,3 +153,49 @@ func TestRestoreToEmptyCheckpointAndTool(t *testing.T) {
 		t.Errorf("a = %q, want a0", got)
 	}
 }
+
+func TestSnapshotIndexRepairsTailAndRejectsMiddleCorruption(t *testing.T) {
+	t.Run("truncates partial and corrupt final line", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "bk")
+		s, err := NewSnapshots(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Begin("good"); err != nil {
+			t.Fatal(err)
+		}
+		index := filepath.Join(dir, "index.jsonl")
+		valid, err := os.ReadFile(index)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tail := range []string{"partial", "{bad}\n"} {
+			if err := os.WriteFile(index, append(append([]byte(nil), valid...), tail...), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			reopened, err := NewSnapshots(dir)
+			if err != nil {
+				t.Fatalf("open with tail %q: %v", tail, err)
+			}
+			if len(reopened.entries) != 1 {
+				t.Fatalf("entries = %v", reopened.entries)
+			}
+			got, err := os.ReadFile(index)
+			if err != nil || string(got) != string(valid) {
+				t.Fatalf("index after repair = %q, err %v", got, err)
+			}
+		}
+	})
+	t.Run("rejects corruption before final line", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "bk")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "index.jsonl"), []byte("{bad}\n{}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := NewSnapshots(dir); err == nil {
+			t.Fatal("expected corrupt middle line error")
+		}
+	})
+}

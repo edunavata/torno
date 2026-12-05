@@ -135,15 +135,15 @@ func TestNoLeakedGoroutines(t *testing.T) {
 func runtimeGoroutines() int { return runtime.NumGoroutine() }
 
 func TestLocalStripsSecrets(t *testing.T) {
-	for k, v := range map[string]string{"MY_PROVIDER": "s1", "FOO_KEY": "s2", "gh_token": "s3", "X_SECRET": "s4", "KEEP_ME": "ok"} {
+	for k, v := range map[string]string{"MY_PROVIDER": "s1", "FOO_KEY": "s2", "gh_token": "s3", "X_SECRET": "s4", "DB_PASSWORD": "s5", "DEPLOY_PASS": "s6", "PRIVATE_URL": "https://user:pass@example.com/x", "PUBLIC_URL": "https://example.com/x", "KEEP_ME": "ok"} {
 		t.Setenv(k, v)
 	}
 	res, err := Local{Strip: []string{"MY_PROVIDER"}}.Run(context.Background(),
-		Cmd{Command: `echo "[$MY_PROVIDER|$FOO_KEY|$gh_token|$X_SECRET|$KEEP_ME|$EXTRA_KEY]"`, Env: []string{"EXTRA_KEY=explicit"}})
+		Cmd{Command: `echo "[$MY_PROVIDER|$FOO_KEY|$gh_token|$X_SECRET|$DB_PASSWORD|$DEPLOY_PASS|$PRIVATE_URL|$PUBLIC_URL|$KEEP_ME|$EXTRA_KEY]"`, Env: []string{"EXTRA_KEY=explicit"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := strings.TrimSpace(res.Output), "[||||ok|explicit]"; got != want {
+	if got, want := strings.TrimSpace(res.Output), "[|||||||https://example.com/x|ok|explicit]"; got != want {
 		t.Fatalf("got %q want %q", got, want)
 	}
 }

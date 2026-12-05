@@ -1,7 +1,7 @@
 package session
 
 import (
-	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -51,21 +51,33 @@ func NewSnapshots(dir string) (*Snapshots, error) {
 		return nil, fmt.Errorf("open backup index: %w", err)
 	}
 	defer f.Close()
-	r := bufio.NewReader(f)
-	for {
-		line, err := r.ReadBytes('\n')
+	b, err := io.ReadAll(f)
+	if err != nil {
+		return nil, fmt.Errorf("read backup index: %w", err)
+	}
+	var good int
+	for off := 0; off < len(b); {
+		rel := bytes.IndexByte(b[off:], '\n')
+		if rel < 0 {
+			break // partial final line
+		}
+		end := off + rel + 1
 		var e entry
-		// A partial last line left by a crash is ignored.
-		if len(line) > 0 && line[len(line)-1] == '\n' && json.Unmarshal(line, &e) == nil {
-			s.entries = append(s.entries, e)
+		if err := json.Unmarshal(b[off:end], &e); err != nil {
+			if end == len(b) {
+				break // corrupt final line may have been interrupted during write
+			}
+			return nil, fmt.Errorf("read backup index line %d: %w", len(s.entries)+1, err)
 		}
-		if err == io.EOF {
-			return s, nil
-		}
-		if err != nil {
-			return nil, fmt.Errorf("read backup index: %w", err)
+		s.entries = append(s.entries, e)
+		good, off = end, end
+	}
+	if good != len(b) {
+		if err := os.Truncate(filepath.Join(dir, "index.jsonl"), int64(good)); err != nil {
+			return nil, fmt.Errorf("truncate backup index: %w", err)
 		}
 	}
+	return s, nil
 }
 
 // Begin marks the start of checkpoint's turn, fixing its place in the order
@@ -135,6 +147,10 @@ func (s *Snapshots) append(e entry) error {
 	if _, err := f.Write(append(line, '\n')); err != nil {
 		f.Close()
 		return fmt.Errorf("append backup index: %w", err)
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return fmt.Errorf("sync backup index: %w", err)
 	}
 	if err := f.Close(); err != nil {
 		return fmt.Errorf("close backup index: %w", err)

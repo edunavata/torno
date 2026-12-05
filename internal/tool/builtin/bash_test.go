@@ -34,3 +34,12 @@ func TestBash(t *testing.T) {
 		t.Fatalf("key %q", got)
 	}
 }
+
+func TestBashCancelledMessage(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	got, err := NewBash(t.TempDir(), shell.Local{}).Run(ctx, json.RawMessage(`{"command":"echo started"}`))
+	if err != nil || !got.IsError || got.Content != "cancelled; the command may have partially run" {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+}

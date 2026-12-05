@@ -204,7 +204,7 @@ func (a *Agent) runTools(ctx context.Context, calls []llm.ToolCall, malformed *i
 		emit(ToolCallStart{c})
 		res, bad := a.exec.run(ctx, c, emit)
 		if ctx.Err() != nil {
-			res = errResult("cancelled by user")
+			res.Content += "\n(run cancelled afterwards)"
 		}
 		if err := a.addResult(c, res, emit); err != nil {
 			a.fill(calls[i+1:], "not run: session write failed", emit)

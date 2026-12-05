@@ -35,8 +35,9 @@ type Shell interface {
 }
 
 // Local runs commands with bash on this machine. Secrets are removed from the
-// inherited environment: the variables named in Strip plus any *_KEY, *_TOKEN or
-// *_SECRET. Cmd.Env is added afterwards and is never filtered.
+// inherited environment: the variables named in Strip plus any *_KEY, *_TOKEN,
+// *_SECRET, *_PASSWORD, *_PASS, and *_URL values containing credentials. Cmd.Env
+// is added afterwards and is never filtered.
 type Local struct {
 	Strip []string
 }
@@ -45,9 +46,9 @@ type Local struct {
 func (l Local) environ(base []string) []string {
 	out := make([]string, 0, len(base))
 	for _, kv := range base {
-		name, _, _ := strings.Cut(kv, "=")
+		name, value, _ := strings.Cut(kv, "=")
 		u := strings.ToUpper(name)
-		if slices.Contains(l.Strip, name) || strings.HasSuffix(u, "_KEY") || strings.HasSuffix(u, "_TOKEN") || strings.HasSuffix(u, "_SECRET") {
+		if slices.Contains(l.Strip, name) || strings.HasSuffix(u, "_KEY") || strings.HasSuffix(u, "_TOKEN") || strings.HasSuffix(u, "_SECRET") || strings.HasSuffix(u, "_PASSWORD") || strings.HasSuffix(u, "_PASS") || (strings.HasSuffix(u, "_URL") && strings.Contains(value, "@")) {
 			continue
 		}
 		out = append(out, kv)

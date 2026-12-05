@@ -206,8 +206,18 @@ func Messages(lines []Line) ([]llm.Message, error) {
 // repairing the same file again gives the same history without growing it.
 func Repair(w *Writer, msgs []llm.Message) ([]llm.Message, error) {
 	out := make([]llm.Message, 0, len(msgs))
+	calls := map[string]bool{}
+	for _, m := range msgs {
+		for _, c := range m.ToolCalls {
+			calls[c.ID] = true
+		}
+	}
 	for i := 0; i < len(msgs); {
 		m := msgs[i]
+		if m.Role == llm.RoleTool && !calls[m.ToolCallID] {
+			i++
+			continue
+		}
 		if m.Role == llm.RoleUser && len(out) > 0 && out[len(out)-1].Role == llm.RoleUser {
 			out = append(out, interrupted())
 		}

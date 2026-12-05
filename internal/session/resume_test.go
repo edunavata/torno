@@ -184,6 +184,7 @@ func TestRepair(t *testing.T) {
 		{"empty", nil, 0},
 		{"no tool calls", []llm.Message{user, {Role: llm.RoleAssistant, Content: "a"}}, 0},
 		{"complete", []llm.Message{user, call("a"), res("a")}, 0},
+		{"orphan tool result", []llm.Message{user, res("orphan"), {Role: llm.RoleAssistant, Content: "answer"}}, -1},
 		{"all missing", []llm.Message{user, call("a", "b")}, 2},
 		{"one missing", []llm.Message{user, call("a", "b"), res("a")}, 1},
 		{"only a user message", []llm.Message{user}, 1},
@@ -203,6 +204,12 @@ func TestRepair(t *testing.T) {
 			got, err := Repair(w, tt.in)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if tt.name == "orphan tool result" {
+				if len(got) != len(tt.in)-1 || got[1].Role != llm.RoleAssistant {
+					t.Errorf("orphan was not dropped: %+v", got)
+				}
+				return
 			}
 			if len(got)-len(tt.in) != tt.want {
 				t.Errorf("added %d, want %d", len(got)-len(tt.in), tt.want)

@@ -408,7 +408,7 @@ func TestCancelMidTool(t *testing.T) {
 	slow := &fakeTool{name: "slow", run: func(ctx context.Context, _ json.RawMessage) (tool.Result, error) {
 		cancel()
 		<-ctx.Done()
-		return tool.Result{Content: "late"}, ctx.Err()
+		return tool.Result{Content: "late"}, nil
 	}}
 	next := okTool("next")
 	p := &fakeProvider{scripts: [][]step{{call("c1", "slow", `{}`), call("c2", "next", `{}`)}}}
@@ -424,10 +424,11 @@ func TestCancelMidTool(t *testing.T) {
 		t.Errorf("ToolResult events = %d, want 2", n)
 	}
 	validHistory(t, a.history)
-	for _, m := range a.history[2:] {
-		if m.Content != "cancelled by user" {
-			t.Errorf("tool msg = %q", m.Content)
-		}
+	if got := a.history[2].Content; got != "late\n(run cancelled afterwards)" {
+		t.Errorf("completed tool result = %q", got)
+	}
+	if got := a.history[3].Content; got != "cancelled by user" {
+		t.Errorf("unstarted tool result = %q", got)
 	}
 }
 
