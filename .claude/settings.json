@@ -6,8 +6,6 @@
       "Bash(go test *)",
       "Bash(go build *)",
       "Bash(go vet *)",
-      "Bash(git push origin --delete t*)",
-      "Bash(git worktree remove *)",
       "Bash(scripts/close-task.sh *)"
     ],
     "ask": [
