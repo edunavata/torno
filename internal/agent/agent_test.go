@@ -109,7 +109,10 @@ func newAgent(t *testing.T, p *fakeProvider, cfg Config, tools ...tool.Tool) *Ag
 		}
 	}
 	cfg.Provider, cfg.Tools = p, reg
-	a := New(cfg)
+	a, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
 	a.backoff = func(int) time.Duration { return 0 }
 	a.poolWait = 0
 	return a

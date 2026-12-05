@@ -158,7 +158,7 @@ func build(ctx context.Context, o buildOpts) (*agent.Agent, string, func(), erro
 	}
 
 	// Open the session first: it takes the lock before Snapshots touches the backups.
-	w, history, err := openSession(o, cwd, chain[0].ID)
+	w, history, historyIDs, err := openSession(o, cwd, chain[0].ID)
 	if err != nil {
 		return nil, "", nil, err
 	}
@@ -196,13 +196,17 @@ func build(ctx context.Context, o buildOpts) (*agent.Agent, string, func(), erro
 	if err != nil {
 		return nil, "", nil, err
 	}
-	ok = true
-	return agent.New(agent.Config{
+	a, err := agent.New(agent.Config{
 		Before:   permission.Before(checker),
 		Provider: client, Tools: reg, Model: chain[0], Fallbacks: chain[1:], AllowPaidFallback: cfg.Models[alias].AllowPaidFallback, SessionID: sessionID,
 		System: agent.SystemPrompt(cwd, reg, instr), MaxRetries: retries, MaxTurns: maxTurns,
-		History: history, Recorder: w.Recorder(), Checkpoints: snaps,
-	}), chain[0].ID, func() { w.Close() }, nil
+		History: history, HistoryIDs: historyIDs, Recorder: w.Recorder(), Checkpoints: snaps,
+	})
+	if err != nil {
+		return nil, "", nil, err
+	}
+	ok = true
+	return a, chain[0].ID, func() { w.Close() }, nil
 }
 
 // checkProjectDefault refuses a default model the project config chose when it

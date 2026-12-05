@@ -477,3 +477,52 @@ func TestSecondCompactSkipsBridge(t *testing.T) {
 		t.Errorf("input tokens = %d, want the summary's 50", total.InputTokens)
 	}
 }
+
+// TestCompactAfterResumeRecords: a resumed Agent knows the line IDs of the
+// messages it was resumed with, so the compaction it records names a real line
+// of the session file. Without the seeded IDs there would be no keeps_from, the
+// line would be skipped and a later resume could never replay the summary.
+func TestCompactAfterResumeRecords(t *testing.T) {
+	// What a resume reads back: a question and one tool result big enough to
+	// cross the threshold on its own.
+	resumed := []llm.Message{
+		{Role: llm.RoleUser, Content: "old question"},
+		{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{ID: "c1", Name: "big", Input: json.RawMessage(`{}`)}}},
+		{Role: llm.RoleTool, ToolCallID: "c1", Content: strings.Repeat("x", bigResultRunes)},
+	}
+	p := &fakeProvider{scripts: [][]step{{text("the summary"), usageStep(50, 2)}}}
+	r := &fakeRecorder{}
+	a := newAgent(t, p, Config{
+		Model: smallWindow(), Recorder: r,
+		History: resumed, HistoryIDs: []string{"L7", "L8", "L9"},
+	})
+
+	var (
+		evs    []Event
+		total  llm.Usage
+		failed bool
+	)
+	if err := a.maybeCompact(context.Background(), &total, func(e Event) { evs = append(evs, e) }, &failed); err != nil {
+		t.Fatalf("maybeCompact: %v", err)
+	}
+
+	if n := count[Compacted](evs); n != 1 {
+		t.Fatalf("Compacted events = %d, want 1", n)
+	}
+	// The line names the resumed message that opens the kept tail.
+	recs := compactionRecs(r)
+	if len(recs) != 1 || recs[0].Summary != "the summary" || recs[0].KeepsFrom != "L8" {
+		t.Fatalf("compaction records = %+v, want the summary with keeps_from L8", recs)
+	}
+	// The summary is synthetic; the kept tail keeps the IDs it was resumed with.
+	if want := []string{"", "L8", "L9"}; !reflect.DeepEqual(a.ids, want) {
+		t.Errorf("ids = %v, want %v", a.ids, want)
+	}
+	if len(a.history) != 3 || !strings.HasPrefix(a.history[0].Content, compact.SummaryPrefix) ||
+		a.history[1].Role != llm.RoleAssistant || a.history[2].ToolCallID != "c1" {
+		t.Errorf("history = %+v, want the summary followed by the resumed tool group", a.history)
+	}
+	if total.InputTokens != 50 {
+		t.Errorf("input tokens = %d, want the summary's 50", total.InputTokens)
+	}
+}

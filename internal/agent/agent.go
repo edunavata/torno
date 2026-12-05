@@ -81,6 +81,7 @@ type Config struct {
 	CompactThreshold float64
 
 	History     []llm.Message // conversation to resume; every tool call must have a result
+	HistoryIDs  []string      // line ID of each History message; missing or short is padded with ""
 	Recorder    Recorder      // optional: persists every complete message
 	Checkpoints Checkpointer  // optional: Begin is called with the ID of each user message
 
@@ -110,20 +111,33 @@ type Agent struct {
 	poolWait time.Duration
 }
 
-// New returns an Agent for cfg.
-func New(cfg Config) *Agent {
+// New returns an Agent for cfg. HistoryIDs, when given, must not be longer than
+// History: a slice that names more lines than there are messages is a caller
+// bug and an error.
+func New(cfg Config) (*Agent, error) {
+	if len(cfg.HistoryIDs) > len(cfg.History) {
+		return nil, fmt.Errorf("agent: %d history ids for %d messages", len(cfg.HistoryIDs), len(cfg.History))
+	}
 	if cfg.MaxTurns == 0 {
 		cfg.MaxTurns = DefaultMaxTurns
 	}
 	return &Agent{
 		cfg:      cfg,
 		history:  append([]llm.Message(nil), cfg.History...),
-		ids:      make([]string, len(cfg.History)), // resumed messages have no ID: only the Agent records them
+		ids:      seedIDs(cfg.History, cfg.HistoryIDs),
 		exec:     executor{tools: cfg.Tools, before: cfg.Before, after: cfg.After},
 		backoff:  backoff.Delay,
 		poolWait: poolRetryWait,
 		chain:    append([]ModelRef{cfg.Model}, cfg.Fallbacks...),
-	}
+	}, nil
+}
+
+// seedIDs aligns the resumed line IDs with the resumed history: a message the
+// session did not record, or a caller that sent no IDs, gets "".
+func seedIDs(msgs []llm.Message, ids []string) []string {
+	out := make([]string, len(msgs))
+	copy(out, ids)
+	return out
 }
 
 // Run sends input to the model and drives the loop until the model stops.

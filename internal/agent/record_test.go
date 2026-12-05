@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"testing"
 
 	"github.com/edunavata/torno/internal/checkpoint"
@@ -186,5 +187,52 @@ func TestHistorySeed(t *testing.T) {
 	}
 	if len(seed) != 2 {
 		t.Error("seed slice was modified")
+	}
+}
+
+// TestNewSeedsHistoryIDs: a resumed conversation carries the line IDs its
+// messages were read from, so the Agent can later name a real line (a compaction
+// keeps_from, a checkpoint) instead of losing the link to the session file. A
+// short list is padded with "", and a list that names more lines than there are
+// messages is a caller bug and an error.
+func TestNewSeedsHistoryIDs(t *testing.T) {
+	msgs := []llm.Message{
+		{Role: llm.RoleUser, Content: "old"},
+		{Role: llm.RoleAssistant, Content: "reply"},
+		{Role: llm.RoleUser, Content: "next"},
+	}
+	tests := []struct {
+		name string
+		ids  []string
+		want []string
+	}{
+		{"all", []string{"L7", "L8", "L9"}, []string{"L7", "L8", "L9"}},
+		{"short is padded", []string{"L7"}, []string{"L7", "", ""}},
+		{"empty", []string{}, []string{"", "", ""}},
+		{"none", nil, []string{"", "", ""}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			a, err := New(Config{History: msgs, HistoryIDs: tt.ids})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(a.ids, tt.want) {
+				t.Fatalf("ids = %v, want %v", a.ids, tt.want)
+			}
+			// The caller's slice is not aliased: its messages are copied, and so
+			// are the IDs that go with them.
+			for i := range tt.ids {
+				tt.ids[i] = "mutated"
+			}
+			if !reflect.DeepEqual(a.ids, tt.want) {
+				t.Errorf("ids after the caller's slice changed = %v, want %v", a.ids, tt.want)
+			}
+		})
+	}
+
+	// Two IDs for one message name a line the conversation does not have.
+	if a, err := New(Config{History: msgs[:1], HistoryIDs: []string{"L7", "L8"}}); err == nil || a != nil {
+		t.Fatalf("New = %v, %v; want an error and no agent", a, err)
 	}
 }

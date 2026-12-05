@@ -206,19 +206,30 @@ func (r Recorder) Append(typ string, v any) (string, error) {
 	return l.ID, err
 }
 
-// Messages returns the conversation stored in lines. When the file has a
-// compaction line, the last one wins: the result is the summary as a user
-// message followed by the messages whose line comes at or after KeepsFrom, and
-// everything before that line is dropped. Without a compaction line the whole
-// history is returned.
+// Messages returns the conversation stored in lines, without the line IDs.
+// It is MessagesWithIDs without the IDs.
 func Messages(lines []Line) ([]llm.Message, error) {
+	msgs, _, err := MessagesWithIDs(lines)
+	return msgs, err
+}
+
+// MessagesWithIDs returns the conversation stored in lines and, in parallel,
+// the line ID of each message. A message synthesized by compact.Replace (the
+// summary and the assistant bridge that may follow it) has no line of its own
+// and gets "".
+//
+// When the file has a compaction line, the last one wins: the result is the
+// summary as a user message followed by the messages whose line comes at or
+// after KeepsFrom, and everything before that line is dropped. Without a
+// compaction line the whole history is returned.
+func MessagesWithIDs(lines []Line) ([]llm.Message, []string, error) {
 	i := lastCompaction(lines)
 	if i < 0 {
 		return decodeMessages(lines)
 	}
 	var c Compaction
 	if err := json.Unmarshal(lines[i].Data, &c); err != nil {
-		return nil, fmt.Errorf("decode compaction line %s: %w", lines[i].ID, err)
+		return nil, nil, fmt.Errorf("decode compaction line %s: %w", lines[i].ID, err)
 	}
 	j := -1
 	if c.KeepsFrom != "" {
@@ -230,13 +241,16 @@ func Messages(lines []Line) ([]llm.Message, error) {
 		}
 	}
 	if j < 0 {
-		return nil, fmt.Errorf("compaction line %s: keeps_from %q not found", lines[i].ID, c.KeepsFrom)
+		return nil, nil, fmt.Errorf("compaction line %s: keeps_from %q not found", lines[i].ID, c.KeepsFrom)
 	}
-	recent, err := decodeMessages(lines[j:])
+	recent, recentIDs, err := decodeMessages(lines[j:])
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return compact.Replace(c.Summary, recent), nil
+	msgs := compact.Replace(c.Summary, recent)
+	ids := make([]string, len(msgs))
+	copy(ids[len(msgs)-len(recent):], recentIDs)
+	return msgs, ids, nil
 }
 
 // lastCompaction returns the index of the newest compaction line, or -1.
@@ -249,20 +263,25 @@ func lastCompaction(lines []Line) int {
 	return -1
 }
 
-// decodeMessages returns the messages of the message lines in lines, in order.
-func decodeMessages(lines []Line) ([]llm.Message, error) {
-	var msgs []llm.Message
+// decodeMessages returns the messages of the message lines in lines, in order,
+// with the ID of the line each one came from.
+func decodeMessages(lines []Line) ([]llm.Message, []string, error) {
+	var (
+		msgs []llm.Message
+		ids  []string
+	)
 	for _, l := range lines {
 		if l.Type != TypeMessage {
 			continue
 		}
 		var m llm.Message
 		if err := json.Unmarshal(l.Data, &m); err != nil {
-			return nil, fmt.Errorf("decode message line %s: %w", l.ID, err)
+			return nil, nil, fmt.Errorf("decode message line %s: %w", l.ID, err)
 		}
 		msgs = append(msgs, m)
+		ids = append(ids, l.ID)
 	}
-	return msgs, nil
+	return msgs, ids, nil
 }
 
 // Repair makes a conversation valid: every tool call that has no result among
@@ -274,8 +293,13 @@ func decodeMessages(lines []Line) ([]llm.Message, error) {
 // another user message, or that ends the history, is closed with a synthetic
 // assistant "[interrupted]" message the same way. Repair is deterministic, so
 // repairing the same file again gives the same history without growing it.
-func Repair(w *Writer, msgs []llm.Message) ([]llm.Message, error) {
+//
+// The returned IDs are the line IDs of the messages it appended, in order, so
+// the caller can extend the IDs of the history it read in step with it: they
+// are parallel to the appended tail of the returned history.
+func Repair(w *Writer, msgs []llm.Message) ([]llm.Message, []string, error) {
 	out := make([]llm.Message, 0, len(msgs))
+	var ids []string
 	calls := map[string]bool{}
 	for _, m := range msgs {
 		for _, c := range m.ToolCalls {
@@ -307,21 +331,25 @@ func Repair(w *Writer, msgs []llm.Message) ([]llm.Message, error) {
 			}
 			r := llm.Message{Role: llm.RoleTool, ToolCallID: c.ID, Content: "interrupted: the session ended before this tool call finished", IsError: true}
 			if i == len(msgs) {
-				if _, err := w.Append(TypeMessage, r); err != nil {
-					return nil, fmt.Errorf("repair session: %w", err)
+				l, err := w.Append(TypeMessage, r)
+				if err != nil {
+					return nil, nil, fmt.Errorf("repair session: %w", err)
 				}
+				ids = append(ids, l.ID)
 			}
 			out = append(out, r)
 		}
 	}
 	if n := len(out); n > 0 && out[n-1].Role == llm.RoleUser {
 		r := interrupted()
-		if _, err := w.Append(TypeMessage, r); err != nil {
-			return nil, fmt.Errorf("repair session: %w", err)
+		l, err := w.Append(TypeMessage, r)
+		if err != nil {
+			return nil, nil, fmt.Errorf("repair session: %w", err)
 		}
+		ids = append(ids, l.ID)
 		out = append(out, r)
 	}
-	return out, nil
+	return out, ids, nil
 }
 
 func interrupted() llm.Message {

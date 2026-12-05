@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -211,7 +212,7 @@ func TestRepairAfterCompaction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := Repair(w, msgs)
+	out, _, err := Repair(w, msgs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,7 +242,7 @@ func TestOldReaderSkipsCompaction(t *testing.T) {
 		t.Fatalf("old reader dropped lines: %+v", lines)
 	}
 	// A reader that only knows message lines ignores the compaction line.
-	msgs, err := decodeMessages(lines)
+	msgs, _, err := decodeMessages(lines)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -257,4 +258,60 @@ func mustJSON(t *testing.T, v any) []byte {
 		t.Fatal(err)
 	}
 	return b
+}
+
+// TestMessagesWithIDs: the IDs come out parallel to the messages, one per
+// message line, and a message compaction synthesized has no line and gets "".
+func TestMessagesWithIDs(t *testing.T) {
+	t.Run("plain", func(t *testing.T) {
+		lines := []Line{
+			{V: Version, Type: TypeMeta, ID: "m"},
+			{V: Version, Type: TypeMessage, ID: "b", Data: mustJSON(t, msg(llm.RoleUser, "hi"))},
+			{V: Version, Type: TypeMessage, ID: "c", Data: mustJSON(t, msg(llm.RoleAssistant, "yo"))},
+		}
+		msgs, ids, err := MessagesWithIDs(lines)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := []string{"b", "c"}; !reflect.DeepEqual(ids, want) || len(msgs) != len(want) {
+			t.Fatalf("ids = %v for %d messages, want %v", ids, len(msgs), want)
+		}
+		// Every ID is the ID of the line the message came from.
+		for i, l := range lines[1:] {
+			if ids[i] != l.ID {
+				t.Errorf("ids[%d] = %q, want the line ID %q", i, ids[i], l.ID)
+			}
+		}
+		// Messages is the same conversation without the IDs.
+		plain, err := Messages(lines)
+		if err != nil || !reflect.DeepEqual(plain, msgs) {
+			t.Fatalf("Messages = %+v, %v; want %+v", plain, err, msgs)
+		}
+	})
+
+	t.Run("after compaction", func(t *testing.T) {
+		lines := []Line{
+			{V: Version, Type: TypeMeta, ID: "m"},
+			{V: Version, Type: TypeMessage, ID: "b", Data: mustJSON(t, msg(llm.RoleUser, "old"))},
+			{V: Version, Type: TypeMessage, ID: "c", Data: mustJSON(t, msg(llm.RoleAssistant, "older"))},
+			{V: Version, Type: TypeMessage, ID: "d", Data: mustJSON(t, msg(llm.RoleUser, "new"))},
+			{V: Version, Type: TypeCompaction, ID: "e", Data: mustJSON(t, Compaction{Summary: "the summary", KeepsFrom: "d"})},
+		}
+		msgs, ids, err := MessagesWithIDs(lines)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"", "", "d"} // the summary and the bridge are synthetic
+		if len(msgs) != len(want) || !reflect.DeepEqual(ids, want) {
+			t.Fatalf("ids = %v for %d messages, want %v", ids, len(msgs), want)
+		}
+		if msgs[0].Content != compact.SummaryPrefix+"the summary" || msgs[2].Content != "new" {
+			t.Fatalf("messages = %+v", msgs)
+		}
+		// An error decoding is reported with no IDs handed out.
+		bad := append(append([]Line(nil), lines...), Line{V: Version, Type: TypeMessage, ID: "f", Data: []byte("not a message")})
+		if _, ids, err := MessagesWithIDs(bad); err == nil || ids != nil {
+			t.Errorf("decode error: ids = %v, err = %v", ids, err)
+		}
+	})
 }

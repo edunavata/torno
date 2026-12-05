@@ -89,7 +89,11 @@ func newAgent(p llm.Provider, hist []llm.Message, r agent.Recorder) *agent.Agent
 	if err := reg.Register(echoTool{}); err != nil {
 		panic(err)
 	}
-	return agent.New(agent.Config{Provider: p, Tools: reg, History: hist, Recorder: r})
+	a, err := agent.New(agent.Config{Provider: p, Tools: reg, History: hist, Recorder: r})
+	if err != nil {
+		panic(err)
+	}
+	return a
 }
 
 // checkValid fails unless every tool call has a result in the group of tool
@@ -133,7 +137,7 @@ func TestResumeAfterCutMidTurn(t *testing.T) {
 	if len(msgs) != 2 || msgs[1].Role != llm.RoleAssistant {
 		t.Fatalf("persisted = %+v", msgs)
 	}
-	if msgs, err = Repair(w, msgs); err != nil {
+	if msgs, _, err = Repair(w, msgs); err != nil {
 		t.Fatal(err)
 	}
 	checkValid(t, msgs)
@@ -159,7 +163,7 @@ func TestResumeAfterCutMidTurn(t *testing.T) {
 	if len(again) != 6 || again[5].Content != "back" {
 		t.Errorf("final history = %+v", again)
 	}
-	if fixed, _ := Repair(w, again); len(fixed) != len(again) {
+	if fixed, _, _ := Repair(w, again); len(fixed) != len(again) {
 		t.Error("repair of a valid history changed it")
 	}
 }
@@ -201,7 +205,7 @@ func TestRepair(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer w.Close()
-			got, err := Repair(w, tt.in)
+			got, _, err := Repair(w, tt.in)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -227,7 +231,7 @@ func TestRepairSyntheticResultIsError(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer w.Close()
-	got, err := Repair(w, []llm.Message{user, call})
+	got, _, err := Repair(w, []llm.Message{user, call})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,7 +250,7 @@ func TestRepairMiddle(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer w.Close()
-	got, err := Repair(w, msgs)
+	got, _, err := Repair(w, msgs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -260,7 +264,7 @@ func TestRepairMiddle(t *testing.T) {
 		t.Fatalf("file changed: %d lines, err %v", len(lines), err)
 	}
 	// Repairing the repaired history changes nothing.
-	again, _ := Repair(w, got)
+	again, _, _ := Repair(w, got)
 	if len(again) != len(got) {
 		t.Errorf("not idempotent: %d vs %d", len(again), len(got))
 	}
@@ -273,14 +277,93 @@ func TestRepairInterruptedIdempotent(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer w.Close()
-	got, err := Repair(w, []llm.Message{user})
+	got, _, err := Repair(w, []llm.Message{user})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if last := got[len(got)-1]; last.Role != llm.RoleAssistant || last.Content != llm.InterruptedText {
 		t.Fatalf("last = %+v", last)
 	}
-	if again, _ := Repair(w, got); len(again) != len(got) {
+	if again, _, _ := Repair(w, got); len(again) != len(got) {
 		t.Errorf("second repair added %d messages", len(again)-len(got))
+	}
+}
+
+// TestRepairReturnsIDs: Repair returns the line IDs of the messages it
+// appended, in order, so the caller can extend the IDs of the history it read
+// in step with the repaired history.
+func TestRepairReturnsIDs(t *testing.T) {
+	dir := t.TempDir()
+	w, err := Create(dir, "s", Meta{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	path := filepath.Join(dir, "s.jsonl")
+	user := llm.Message{Role: llm.RoleUser, Content: "q"}
+	call := llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{ID: "a", Name: "echo"}, {ID: "b", Name: "echo"}}}
+
+	out, ids, err := Repair(w, []llm.Message{user, call})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ids) != 2 {
+		t.Fatalf("ids = %v, want one per appended result", ids)
+	}
+	lines, err := Read(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The file holds the meta line and the two results Repair appended; the
+	// history it was given was read from somewhere earlier.
+	if len(lines) != 3 {
+		t.Fatalf("file has %d lines, want meta and two appended results: %+v", len(lines), lines)
+	}
+	// The IDs name the lines the file now holds, in the order the missing
+	// results were appended, and each line holds that message.
+	for i, callID := range []string{"a", "b"} {
+		l := lines[1+i]
+		if l.ID != ids[i] || l.Type != TypeMessage {
+			t.Fatalf("line %d = %+v, want the id %q", 1+i, l, ids[i])
+		}
+		var m llm.Message
+		if err := json.Unmarshal(l.Data, &m); err != nil {
+			t.Fatal(err)
+		}
+		if m.Role != llm.RoleTool || m.ToolCallID != callID || !m.IsError {
+			t.Errorf("line %d holds %+v, want the interrupted result of %s", 1+i, m, callID)
+		}
+	}
+	// Extending the IDs of the history that was read with them keeps them in
+	// step with the returned history.
+	resumed := []string{"L1", "L2"}
+	resumed = append(resumed, ids...)
+	if len(resumed) != len(out) {
+		t.Fatalf("ids = %v for %d messages, want one per message", resumed, len(out))
+	}
+
+	// A gap in the middle is not written, because the file is append-only, so it
+	// gets no ID and the history grows by one message alone.
+	mid, midIDs, err := Repair(w, []llm.Message{
+		user,
+		{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{ID: "a"}, {ID: "b"}}},
+		{Role: llm.RoleTool, ToolCallID: "a", Content: "ok"},
+		user,
+		{Role: llm.RoleAssistant, Content: "answer"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mid) != 6 || len(midIDs) != 0 {
+		t.Errorf("mid = %d messages, ids = %v; want 6 messages and no written line", len(mid), midIDs)
+	}
+
+	// Repairing the repaired history appends nothing, so it returns no IDs.
+	again, ids2, err := Repair(w, out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(again) != len(out) || len(ids2) != 0 {
+		t.Errorf("second repair: %d messages, ids %v; want %d messages and no IDs", len(again), ids2, len(out))
 	}
 }

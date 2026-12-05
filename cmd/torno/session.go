@@ -147,32 +147,35 @@ func (s *stringList) String() string     { return strings.Join(*s, ",") }
 func (s *stringList) Set(v string) error { *s = append(*s, v); return nil }
 
 // openSession creates the session file or reopens the resumed one. For a resume
-// it returns the repaired history; the model in use is the current one, and a
-// difference with the session's is only logged.
-func openSession(o buildOpts, cwd, model string) (*session.Writer, []llm.Message, error) {
+// it returns the repaired history and the line ID of each message, in step with
+// it; the model in use is the current one, and a difference with the session's
+// is only logged.
+func openSession(o buildOpts, cwd, model string) (*session.Writer, []llm.Message, []string, error) {
 	if !o.resumed {
 		w, err := session.Create(o.sessDir, o.sessionID, session.Meta{Torno: "dev", Model: model, CWD: cwd})
-		return w, nil, err
+		return w, nil, nil, err
 	}
 	w, lines, err := session.Open(filepath.Join(o.sessDir, o.sessionID+".jsonl"))
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	fail := func(err error) (*session.Writer, []llm.Message, error) {
+	fail := func(err error) (*session.Writer, []llm.Message, []string, error) {
 		w.Close()
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if m, err := sessionMeta(lines); err != nil {
 		return fail(err)
 	} else if m.Model != model {
 		slog.Info("resuming with a different model", "session_model", m.Model, "model", model)
 	}
-	msgs, err := session.Messages(lines)
+	msgs, ids, err := session.MessagesWithIDs(lines)
 	if err != nil {
 		return fail(err)
 	}
-	if msgs, err = session.Repair(w, msgs); err != nil {
+	added := []string{}
+	if msgs, added, err = session.Repair(w, msgs); err != nil {
 		return fail(err)
 	}
-	return w, msgs, nil
+	ids = append(ids, added...)
+	return w, msgs, ids, nil
 }
