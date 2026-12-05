@@ -268,6 +268,16 @@ allow = ["Bash(go test *)", "Bash(go build *)"]
 deny  = ["Bash(git push *)"]
 ```
 
+#### Configuration layers
+
+Three layers, merged in order: embedded defaults, the user file, the project file.
+
+- **Embedded defaults and user file** (`~/.config/torno/config.toml`): trusted, full schema.
+- **Project file** (`.torno/config.toml`): untrusted, because a cloned repository controls it. It may only set `permissions.deny`, `permissions.ask`, `permissions.mode` (`default` or `plan`), `default_model`, and new `[models.*]` aliases whose provider is already defined by the defaults or the user file. These are load errors, naming the key and the file: any `providers.*` key, `permissions.allow`, `permissions.mode` of `bypass` or `acceptEdits`, a model alias that redefines one from a lower layer, and an alias on an unknown provider.
+- **Flags**: applied by the caller on top.
+
+A later `trusted_projects` list in the user config will let a trusted project use the full schema.
+
 ### Observability
 
 - **Structured logging** with `log/slog` in JSON, in `~/.local/state/torno/logs/`, one per session. `debug` level with `--debug`.

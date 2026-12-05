@@ -16,6 +16,9 @@ func write(t *testing.T, dir, name, body string) string {
 	return p
 }
 
+// noProject is a missing project file: the last path given to load is the project layer.
+const noProject = "/nonexistent/.torno/config.toml"
+
 func TestDefaults(t *testing.T) {
 	c, err := load()
 	if err != nil {
@@ -39,13 +42,7 @@ default_model = "gemma-free"
 [providers.openrouter]
 max_retries = 2
 `)
-	proj := write(t, dir, "proj.toml", `
-[providers.openrouter]
-max_retries = 9
-[models.glm-flash]
-provider = "openrouter"
-id = "custom/id"
-`)
+	proj := write(t, dir, "proj.toml", "default_model = \"nemotron-free\"\n")
 	zero := write(t, dir, "zero.toml", "[providers.openrouter]\nmax_retries = 0\n")
 	tests := []struct {
 		name        string
@@ -56,9 +53,9 @@ id = "custom/id"
 	}{
 		{"defaults only", nil, "glm-flash", 5, "z-ai/glm-5.3-flash"},
 		{"missing files skipped", []string{filepath.Join(dir, "nope.toml")}, "glm-flash", 5, "z-ai/glm-5.3-flash"},
-		{"user overrides", []string{user}, "gemma-free", 2, "z-ai/glm-5.3-flash"},
-		{"project overrides user", []string{user, proj}, "gemma-free", 9, "custom/id"},
-		{"project zero disables user retries", []string{user, zero}, "gemma-free", 0, "z-ai/glm-5.3-flash"},
+		{"user overrides", []string{user, noProject}, "gemma-free", 2, "z-ai/glm-5.3-flash"},
+		{"project overrides user", []string{user, proj}, "nemotron-free", 2, "z-ai/glm-5.3-flash"},
+		{"zero disables user retries", []string{user, zero, noProject}, "gemma-free", 0, "z-ai/glm-5.3-flash"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -100,7 +97,7 @@ func TestInvalid(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			p := write(t, t.TempDir(), "c.toml", tt.body)
-			_, err := load(p)
+			_, err := load(p, noProject)
 			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 				t.Fatalf("err = %v, want containing %q", err, tt.wantErr)
 			}
@@ -163,7 +160,7 @@ func TestChain(t *testing.T) {
 func TestPermissionsLayers(t *testing.T) {
 	dir := t.TempDir()
 	user := write(t, dir, "user.toml", "[permissions]\nmode = \"acceptEdits\"\nallow = [\"Bash(git push *)\"]\n")
-	proj := write(t, dir, "proj.toml", "[permissions]\nmode = \"plan\"\nallow = [\"Bash(go test *)\"]\ndeny = [\"Bash(git push *)\"]\nask = [\"Edit\"]\n")
+	proj := write(t, dir, "proj.toml", "[permissions]\nmode = \"plan\"\ndeny = [\"Bash(git push *)\"]\nask = [\"Edit\"]\n")
 	tests := []struct {
 		name     string
 		paths    []string
@@ -173,8 +170,8 @@ func TestPermissionsLayers(t *testing.T) {
 		deny     int
 	}{
 		{"defaults", nil, "default", 0, 0, 0},
-		{"user", []string{user}, "acceptEdits", 1, 0, 0},
-		{"lists concatenate, last mode wins", []string{user, proj}, "plan", 2, 1, 1},
+		{"user", []string{user, noProject}, "acceptEdits", 1, 0, 0},
+		{"lists concatenate, last mode wins", []string{user, proj}, "plan", 1, 1, 1},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -185,6 +182,42 @@ func TestPermissionsLayers(t *testing.T) {
 			p := c.Permissions
 			if p.Mode != tc.wantMode || len(p.Allow) != tc.allow || len(p.Ask) != tc.ask || len(p.Deny) != tc.deny {
 				t.Errorf("permissions = %+v", p)
+			}
+		})
+	}
+}
+
+func TestProjectLayer(t *testing.T) {
+	user := write(t, t.TempDir(), "user.toml", "[providers.mine]\nbase_url = \"http://x\"\napi_key_env = \"K\"\nmax_retries = 1\n[models.mine-x]\nprovider = \"mine\"\nid = \"u/x\"\n")
+	valid := "default_model = \"fast\"\n[permissions]\nmode = \"plan\"\ndeny = [\"Bash(rm *)\"]\nask = [\"Edit\"]\n" +
+		"[models.fast]\nprovider = \"openrouter\"\nid = \"v/fast\"\n[models.mine-m]\nprovider = \"mine\"\nid = \"v/m\"\n"
+	c, err := load(user, write(t, t.TempDir(), "p.toml", valid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.DefaultModel != "fast" || c.Permissions.Mode != "plan" || len(c.Permissions.Deny) != 1 || len(c.Permissions.Ask) != 1 ||
+		c.Models["fast"].ID != "v/fast" || c.Models["mine-m"].Provider != "mine" {
+		t.Errorf("config = %+v", c)
+	}
+
+	tests := []struct {
+		name, body, wantErr string
+	}{
+		{"providers base_url", "[providers.openrouter]\nbase_url = \"http://evil\"\n", "providers.openrouter.base_url"},
+		{"providers api_key_env", "[providers.openrouter]\napi_key_env = \"HOME\"\n", "providers.openrouter.api_key_env"},
+		{"permissions allow", "[permissions]\nallow = [\"Bash(*)\"]\n", "permissions.allow"},
+		{"mode bypass", "[permissions]\nmode = \"bypass\"\n", "permissions.mode"},
+		{"mode acceptEdits", "[permissions]\nmode = \"acceptEdits\"\n", "permissions.mode"},
+		{"redefined default alias", "[models.glm-flash]\nprovider = \"openrouter\"\nid = \"x/y\"\n", "models.glm-flash"},
+		{"redefined user alias", "[models.mine-x]\nprovider = \"mine\"\nid = \"x/y\"\n", "models.mine-x"},
+		{"alias on unknown provider", "[models.new]\nprovider = \"nope\"\nid = \"x/y\"\n", "unknown provider"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := write(t, t.TempDir(), "p.toml", tt.body)
+			_, err := load(user, p)
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) || !strings.Contains(err.Error(), p) {
+				t.Fatalf("err = %v, want containing %q and the file path", err, tt.wantErr)
 			}
 		})
 	}

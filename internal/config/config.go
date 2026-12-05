@@ -85,6 +85,7 @@ func (p Provider) APIKey() (string, error) {
 }
 
 // Load merges defaults, ~/.config/torno/config.toml and <projectDir>/.torno/config.toml.
+// The project file is untrusted: see checkProject for what it may set.
 func Load(projectDir string) (*Config, error) {
 	var paths []string
 	if home, err := os.UserHomeDir(); err == nil {
@@ -94,13 +95,14 @@ func Load(projectDir string) (*Config, error) {
 	return load(paths...)
 }
 
-// load applies defaults, then each existing file in order. Missing files are skipped.
+// load applies defaults, then each existing file in order. Missing files are
+// skipped. The last path is the project layer and is restricted.
 func load(paths ...string) (*Config, error) {
 	c := &Config{}
-	if err := decode(defaults, c, "embedded defaults"); err != nil {
+	if err := decode(defaults, c, "embedded defaults", false); err != nil {
 		return nil, err
 	}
-	for _, p := range paths {
+	for i, p := range paths {
 		data, err := os.ReadFile(p)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
@@ -108,7 +110,7 @@ func load(paths ...string) (*Config, error) {
 		if err != nil {
 			return nil, fmt.Errorf("read config %s: %w", p, err)
 		}
-		if err := decode(data, c, p); err != nil {
+		if err := decode(data, c, p, i == len(paths)-1); err != nil {
 			return nil, err
 		}
 	}
@@ -119,7 +121,8 @@ func load(paths ...string) (*Config, error) {
 }
 
 // decode overlays data onto c. Unknown keys (typos, or an api_key) are errors.
-func decode(data []byte, c *Config, name string) error {
+// A project layer must also pass checkProject.
+func decode(data []byte, c *Config, name string, project bool) error {
 	var l Config
 	md, err := toml.Decode(string(data), &l)
 	if err != nil {
@@ -132,7 +135,42 @@ func decode(data []byte, c *Config, name string) error {
 		}
 		return fmt.Errorf("config %s: unknown keys: %s", name, strings.Join(keys, ", "))
 	}
+	if project {
+		if err := c.checkProject(l, md, name); err != nil {
+			return err
+		}
+	}
 	c.merge(l)
+	return nil
+}
+
+// checkProject rejects what an untrusted project file must not set. c holds the
+// layers below it. Allowed: permissions.deny, permissions.ask, permissions.mode
+// "default" or "plan", default_model, and new model aliases on known providers.
+func (c *Config) checkProject(l Config, md toml.MetaData, name string) error {
+	var pk toml.Key // deepest providers key, to name the offending setting
+	for _, k := range md.Keys() {
+		if k[0] == "providers" && len(k) > len(pk) {
+			pk = k
+		}
+	}
+	if pk != nil {
+		return fmt.Errorf("config %s: project config may not set %s", name, pk)
+	}
+	if md.IsDefined("permissions", "allow") {
+		return fmt.Errorf("config %s: project config may not set permissions.allow", name)
+	}
+	if m := l.Permissions.Mode; m != "" && m != "default" && m != "plan" {
+		return fmt.Errorf("config %s: permissions.mode %q not allowed in project config (only default or plan)", name, m)
+	}
+	for _, n := range sortedKeys(l.Models) {
+		if _, ok := c.Models[n]; ok {
+			return fmt.Errorf("config %s: models.%s: project config may not redefine an existing alias", name, n)
+		}
+		if _, ok := c.Providers[l.Models[n].Provider]; !ok {
+			return fmt.Errorf("config %s: models.%s: unknown provider %q (project config cannot define providers)", name, n, l.Models[n].Provider)
+		}
+	}
 	return nil
 }
 
