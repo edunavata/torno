@@ -111,7 +111,7 @@ func Run(ctx context.Context, w, summary io.Writer, format string, run RunFunc, 
 		res.Error = "cancelled"
 	case llm.FinishLength: // truncated is not success
 		res.Subtype, exit = subExecution, ExitError
-		res.Error = "respuesta truncada por max tokens"
+		res.Error = "response truncated by max tokens"
 	case agent.ReasonError, "": // "" means the channel closed without TurnEnd
 		res.Subtype, exit = subExecution, ExitError
 		res.Error = "agent stopped without a result"

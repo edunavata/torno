@@ -200,12 +200,17 @@ func Messages(lines []Line) ([]llm.Message, error) {
 // placed just after that group. It checks all assistant messages, so a session
 // edited by hand or damaged still resumes. A result that belongs at the end of
 // the history is also appended to w; one in the middle only exists in the
-// returned slice, because the file is append-only. Repair is deterministic, so
+// returned slice, because the file is append-only. A user message that follows
+// another user message, or that ends the history, is closed with a synthetic
+// assistant "[interrupted]" message the same way. Repair is deterministic, so
 // repairing the same file again gives the same history without growing it.
 func Repair(w *Writer, msgs []llm.Message) ([]llm.Message, error) {
 	out := make([]llm.Message, 0, len(msgs))
 	for i := 0; i < len(msgs); {
 		m := msgs[i]
+		if m.Role == llm.RoleUser && len(out) > 0 && out[len(out)-1].Role == llm.RoleUser {
+			out = append(out, interrupted())
+		}
 		out = append(out, m)
 		i++
 		if m.Role != llm.RoleAssistant || len(m.ToolCalls) == 0 {
@@ -229,5 +234,16 @@ func Repair(w *Writer, msgs []llm.Message) ([]llm.Message, error) {
 			out = append(out, r)
 		}
 	}
+	if n := len(out); n > 0 && out[n-1].Role == llm.RoleUser {
+		r := interrupted()
+		if _, err := w.Append(TypeMessage, r); err != nil {
+			return nil, fmt.Errorf("repair session: %w", err)
+		}
+		out = append(out, r)
+	}
 	return out, nil
+}
+
+func interrupted() llm.Message {
+	return llm.Message{Role: llm.RoleAssistant, Content: llm.InterruptedText}
 }

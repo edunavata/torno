@@ -18,7 +18,7 @@ var nonInteractive = []string{"GIT_PAGER=cat", "PAGER=cat", "GIT_TERMINAL_PROMPT
 // Run runs c in its own process group; on timeout or cancel the whole group is
 // killed. Stdin is /dev/null. A cancelled ctx returns its error. A command
 // that ran and failed is a Result, not an error.
-func (Local) Run(ctx context.Context, c Cmd) (Result, error) {
+func (l Local) Run(ctx context.Context, c Cmd) (Result, error) {
 	rctx := ctx
 	if c.Timeout > 0 {
 		var cancel context.CancelFunc
@@ -28,7 +28,7 @@ func (Local) Run(ctx context.Context, c Cmd) (Result, error) {
 	out := &capped{limit: MaxOutput}
 	cmd := exec.CommandContext(rctx, "bash", "-c", c.Command)
 	cmd.Dir = c.Dir
-	cmd.Env = append(append(os.Environ(), nonInteractive...), c.Env...)
+	cmd.Env = append(append(l.environ(os.Environ()), nonInteractive...), c.Env...)
 	cmd.Stdout, cmd.Stderr = out, out
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return killGroup(cmd) }

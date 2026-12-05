@@ -78,12 +78,15 @@ func (s *fakeStream) Next() (llm.Chunk, error) {
 }
 
 type fakeTool struct {
-	name string
-	run  func(ctx context.Context, in json.RawMessage) (tool.Result, error)
-	ran  int
+	name   string
+	schema string
+	run    func(ctx context.Context, in json.RawMessage) (tool.Result, error)
+	ran    int
 }
 
-func (f *fakeTool) Spec() llm.ToolSpec                   { return llm.ToolSpec{Name: f.name} }
+func (f *fakeTool) Spec() llm.ToolSpec {
+	return llm.ToolSpec{Name: f.name, Schema: json.RawMessage(f.schema)}
+}
 func (f *fakeTool) ReadOnly() bool                       { return true }
 func (f *fakeTool) PermissionKey(json.RawMessage) string { return "" }
 func (f *fakeTool) Run(ctx context.Context, in json.RawMessage) (tool.Result, error) {
@@ -389,8 +392,8 @@ func TestCancelMidStream(t *testing.T) {
 	if count[Error](evs) != 0 {
 		t.Errorf("cancellation must not emit Error")
 	}
-	if len(a.history) != 1 {
-		t.Errorf("partial assistant message kept: %+v", a.history)
+	if h := a.history; len(h) != 2 || h[1].Role != llm.RoleAssistant || h[1].Content != llm.InterruptedText {
+		t.Errorf("want user + [interrupted] only (partial text dropped): %+v", a.history)
 	}
 	// agent is reusable and history stays valid
 	p.scripts = append(p.scripts, []step{text("again")})
@@ -576,5 +579,98 @@ func TestPermissionRequest(t *testing.T) {
 				t.Error("refusal must be an error result for the model")
 			}
 		})
+	}
+}
+
+func TestSchemaViolationIsMalformed(t *testing.T) {
+	const schema = `{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}`
+	for _, tt := range []struct {
+		name  string
+		input string
+	}{{"missing required", `{}`}, {"wrong type", `{"path":3}`}, {"not an object", `[1]`}} {
+		t.Run(tt.name, func(t *testing.T) {
+			rd := &fakeTool{name: "rd", schema: schema, run: okTool("rd").run}
+			p := &fakeProvider{scripts: [][]step{{
+				call("c1", "rd", tt.input), call("c2", "rd", tt.input), call("c3", "rd", tt.input),
+			}}}
+			a := newAgent(t, p, Config{}, rd)
+			evs := drain(t, a, context.Background(), "go")
+			if r := endOf(t, evs).Reason; r != ReasonError || count[Error](evs) != 1 {
+				t.Errorf("reason = %q, want %q after 3 schema violations", r, ReasonError)
+			}
+			if rd.ran != 0 {
+				t.Errorf("tool ran %d times, want 0", rd.ran)
+			}
+			validHistory(t, a.history)
+		})
+	}
+}
+
+func TestCheckInput(t *testing.T) {
+	const schema = `{"type":"object","properties":{"s":{"type":"string"},"n":{"type":"integer"},"b":{"type":"boolean"},"a":{"type":"array"},"o":{"type":"object"},"f":{"type":"number"}},"required":["s"]}`
+	tests := []struct {
+		name, in string
+		ok       bool
+	}{
+		{"all types", `{"s":"x","n":2,"b":true,"a":[],"o":{},"f":1.5}`, true},
+		{"unknown property", `{"s":"x","z":1}`, true},
+		{"missing required", `{"n":1}`, false},
+		{"string wrong", `{"s":1}`, false},
+		{"integer is fraction", `{"s":"x","n":1.5}`, false},
+		{"bool wrong", `{"s":"x","b":"true"}`, false},
+		{"array wrong", `{"s":"x","a":{}}`, false},
+		{"object wrong", `{"s":"x","o":[]}`, false},
+		{"null for string", `{"s":null}`, false},
+		{"not an object", `"x"`, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := checkInput(json.RawMessage(schema), json.RawMessage(tt.in)); (err == nil) != tt.ok {
+				t.Errorf("err = %v, want ok=%v", err, tt.ok)
+			}
+		})
+	}
+	if checkInput(nil, json.RawMessage(`1`)) != nil {
+		t.Error("empty schema must accept anything")
+	}
+}
+
+func TestDiscardedAttemptUsageCounted(t *testing.T) {
+	boom := &llm.StreamError{Retryable: true, Err: errors.New("boom")}
+	u := func(in int) step { return step{chunk: &llm.Chunk{Usage: &llm.Usage{InputTokens: in, CostUSD: 0.1}}} }
+	for _, tt := range []struct {
+		name    string
+		scripts [][]step
+		want    int
+	}{
+		{"retry then ok", [][]step{{u(10), {err: boom}}, {u(20)}}, 30},
+		{"exhausted", [][]step{{u(10), {err: boom}}, {u(5), {err: boom}}}, 15},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			a := newAgent(t, &fakeProvider{scripts: tt.scripts}, Config{MaxRetries: 1})
+			if got := endOf(t, drain(t, a, context.Background(), "go")).Usage.InputTokens; got != tt.want {
+				t.Errorf("input tokens = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestErrorLeavesInterruptedMarker(t *testing.T) {
+	p := &fakeProvider{scripts: [][]step{{{err: errors.New("bad")}}, {text("ok")}}}
+	a := newAgent(t, p, Config{})
+	if r := endOf(t, drain(t, a, context.Background(), "one")).Reason; r != ReasonError {
+		t.Fatalf("reason = %q", r)
+	}
+	if endOf(t, drain(t, a, context.Background(), "two")).Reason != "stop" {
+		t.Fatal("second run failed")
+	}
+	want := []llm.Role{llm.RoleUser, llm.RoleAssistant, llm.RoleUser, llm.RoleAssistant}
+	for i, m := range a.history {
+		if m.Role != want[i] {
+			t.Fatalf("roles broken at %d: %+v", i, a.history)
+		}
+	}
+	if a.history[1].Content != llm.InterruptedText {
+		t.Errorf("history[1] = %+v", a.history[1])
 	}
 }

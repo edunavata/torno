@@ -85,7 +85,7 @@ func parseAll(list []string) ([]rule, error) {
 // normalize makes the pattern of a path tool rule absolute: relative patterns
 // are taken against root and "~/" against the home directory.
 func (r *rule) normalize(root string) {
-	if r.pattern == "" || !slices.ContainsFunc(pathTools, func(n string) bool { return strings.EqualFold(n, r.tool) }) {
+	if r.pattern == "" || !isPathTool(r.tool) {
 		return
 	}
 	switch home, err := os.UserHomeDir(); {
@@ -176,7 +176,7 @@ func (c *Checker) Check(call llm.ToolCall) Decision {
 		return c.decide(call.Name, "", false)
 	}
 	key := t.PermissionKey(call.Input)
-	if key != "" && !filepath.IsAbs(key) && slices.Contains(pathTools, call.Name) {
+	if key != "" && !filepath.IsAbs(key) && isPathTool(call.Name) {
 		key = filepath.Join(c.root, key)
 	}
 	if call.Name != bashTool {
@@ -184,7 +184,11 @@ func (c *Checker) Check(call llm.ToolCall) Decision {
 	}
 	out := Decision{Kind: Allow}
 	for _, s := range subcommands(key) {
-		if d := c.decide(call.Name, s.text, s.readOnly); d.Kind > out.Kind || out.Reason == "" {
+		d := c.decide(call.Name, s.text, s.readOnly)
+		if s.readOnly {
+			d = c.checkPaths(d, s.args)
+		}
+		if d.Kind > out.Kind || out.Reason == "" {
 			out = d
 		}
 	}
@@ -241,12 +245,48 @@ var (
 	protectedNames = []string{".git", ".torno", ".claude"}
 )
 
+func isPathTool(name string) bool {
+	return slices.ContainsFunc(pathTools, func(n string) bool { return strings.EqualFold(n, name) })
+}
+
+// checkPaths adjusts d, the decision for a read-only bash subcommand, using its
+// arguments read as paths (relative ones against the working directory): a deny
+// rule for read on any of them, or on where its symlinks lead, denies; a plain
+// read-only allow becomes ask if that real path is outside the working directory.
+// Rules and bypass mode that decided d are left alone.
+func (c *Checker) checkPaths(d Decision, args []string) Decision {
+	home, _ := os.UserHomeDir()
+	for _, a := range args {
+		switch {
+		case a == "" || strings.HasPrefix(a, "-"):
+			continue
+		case a == "~" || strings.HasPrefix(a, "~/"):
+			if home == "" {
+				continue
+			}
+			a = filepath.Join(home, a[1:])
+		case !filepath.IsAbs(a):
+			a = filepath.Join(c.root, a)
+		}
+		real := realPath(filepath.Clean(a), 0)
+		for _, p := range []string{filepath.Clean(a), real} {
+			if r, ok := first(c.den, "read", p); ok {
+				return Decision{Deny, "denied by rule " + r.src}
+			}
+		}
+		if inside, _ := relTo(c.realRoot, real); !inside && d.Kind == Allow && d.Reason == "read-only" {
+			d = Decision{Kind: Ask, Reason: "path is outside the working directory"}
+		}
+	}
+	return d
+}
+
 // where reports whether a path tool's key (absolute) is inside the working
 // directory and whether it is a write to a protected path. Symlinks are
 // resolved first, so a link cannot smuggle a path in or out; the protected check
 // looks at both the given and the resolved path. Other tools are "inside".
 func (c *Checker) where(name, key string) (inside, protected bool) {
-	if key == "" || !slices.Contains(pathTools, name) {
+	if key == "" || !isPathTool(name) {
 		return true, false
 	}
 	key = filepath.Clean(key)

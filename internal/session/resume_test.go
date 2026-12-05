@@ -186,6 +186,9 @@ func TestRepair(t *testing.T) {
 		{"complete", []llm.Message{user, call("a"), res("a")}, 0},
 		{"all missing", []llm.Message{user, call("a", "b")}, 2},
 		{"one missing", []llm.Message{user, call("a", "b"), res("a")}, 1},
+		{"only a user message", []llm.Message{user}, 1},
+		{"two users in a row", []llm.Message{user, user, {Role: llm.RoleAssistant, Content: "a"}}, 1},
+		{"user after tool results", []llm.Message{user, call("a"), res("a"), user, {Role: llm.RoleAssistant, Content: "a"}}, 0},
 		{"user message after cut", []llm.Message{user, call("a")}, 1},
 		{"gap in the middle", []llm.Message{user, call("a", "b"), res("a"), user, call("c"), res("c")}, 1},
 		{"several damaged groups", []llm.Message{user, call("a"), user, call("b", "c"), res("c"), user, call("d")}, 3},
@@ -236,5 +239,24 @@ func TestRepairMiddle(t *testing.T) {
 	again, _ := Repair(w, got)
 	if len(again) != len(got) {
 		t.Errorf("not idempotent: %d vs %d", len(again), len(got))
+	}
+}
+
+func TestRepairInterruptedIdempotent(t *testing.T) {
+	user := llm.Message{Role: llm.RoleUser, Content: "q"}
+	w, err := Create(t.TempDir(), "s", Meta{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	got, err := Repair(w, []llm.Message{user})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if last := got[len(got)-1]; last.Role != llm.RoleAssistant || last.Content != llm.InterruptedText {
+		t.Fatalf("last = %+v", last)
+	}
+	if again, _ := Repair(w, got); len(again) != len(got) {
+		t.Errorf("second repair added %d messages", len(again)-len(got))
 	}
 }

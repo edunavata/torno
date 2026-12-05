@@ -136,7 +136,14 @@ func (a *Agent) Run(ctx context.Context, input string) (<-chan Event, error) {
 func (a *Agent) loop(ctx context.Context, input string, emit func(Event)) {
 	emit(TurnStart{})
 	var total llm.Usage
-	end := func(reason string) { emit(TurnEnd{Usage: total, Reason: reason}) }
+	end := func(reason string) {
+		// A turn cut short must not leave the user message unanswered: the next
+		// user message would follow it directly.
+		if (reason == ReasonCancelled || reason == ReasonError) && len(a.history) > 0 && a.history[len(a.history)-1].Role == llm.RoleUser {
+			_, _ = a.add(llm.Message{Role: llm.RoleAssistant, Content: llm.InterruptedText})
+		}
+		emit(TurnEnd{Usage: total, Reason: reason})
+	}
 	cp, err := a.add(llm.Message{Role: llm.RoleUser, Content: input})
 	if err == nil && a.cfg.Checkpoints != nil && cp != "" {
 		if err = a.cfg.Checkpoints.Begin(cp); err != nil {
@@ -154,6 +161,7 @@ func (a *Agent) loop(ctx context.Context, input string, emit func(Event)) {
 	malformed := 0
 	for range a.cfg.MaxTurns {
 		resp, err := a.call(ctx, emit)
+		addUsage(&total, resp.usage)
 		if err != nil {
 			if ctx.Err() != nil {
 				end(ReasonCancelled)
@@ -163,10 +171,6 @@ func (a *Agent) loop(ctx context.Context, input string, emit func(Event)) {
 			end(ReasonError)
 			return
 		}
-		if resp.usage.CostUSD == 0 {
-			resp.usage.CostUSD = a.model().Info.Cost(resp.usage)
-		}
-		addUsage(&total, resp.usage)
 		emit(UsageUpdate{resp.usage})
 		if _, err := a.add(resp.msg); err != nil {
 			emit(Error{err})
@@ -198,7 +202,7 @@ func (a *Agent) runTools(ctx context.Context, calls []llm.ToolCall, malformed *i
 			return ReasonCancelled
 		}
 		emit(ToolCallStart{c})
-		res := a.exec.run(ctx, c, emit)
+		res, bad := a.exec.run(ctx, c, emit)
 		if ctx.Err() != nil {
 			res = errResult("cancelled by user")
 		}
@@ -207,7 +211,7 @@ func (a *Agent) runTools(ctx context.Context, calls []llm.ToolCall, malformed *i
 			emit(Error{err})
 			return ReasonError
 		}
-		if c.Malformed {
+		if bad {
 			*malformed++
 		} else {
 			*malformed = 0

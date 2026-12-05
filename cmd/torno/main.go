@@ -158,7 +158,7 @@ func build(ctx context.Context, o buildOpts) (*agent.Agent, string, func(), erro
 	for _, t := range []tool.Tool{
 		builtin.NewRead(cwd, files), builtin.NewGlob(cwd), builtin.NewGrep(cwd),
 		builtin.NewEdit(cwd, files, snap), builtin.NewWrite(cwd, files, snap),
-		builtin.NewBash(cwd, shell.Local{}),
+		builtin.NewBash(cwd, shell.Local{Strip: keyEnvs(cfg)}),
 	} {
 		if err := reg.Register(t); err != nil {
 			return nil, "", nil, err
@@ -211,4 +211,15 @@ func setupLogging(sessionID string, debug bool) (func(), error) {
 	}
 	slog.SetDefault(slog.New(slog.NewMultiHandler(h, slog.NewJSONHandler(f, &slog.HandlerOptions{Level: level}))))
 	return func() { f.Close() }, nil
+}
+
+// keyEnvs lists the API key variables of every provider, to hide them from commands.
+func keyEnvs(cfg *config.Config) []string {
+	var out []string
+	for _, p := range cfg.Providers {
+		if p.APIKeyEnv != "" {
+			out = append(out, p.APIKeyEnv)
+		}
+	}
+	return out
 }

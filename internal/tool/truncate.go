@@ -11,7 +11,7 @@ const MaxOutput = 30000
 
 // Marker is the actionable truncation notice: shown of total lines.
 func Marker(shown, total int) string {
-	return fmt.Sprintf("[truncado: %d de %d líneas; usa offset/limit o un patrón más específico]", shown, total)
+	return fmt.Sprintf("[truncated: %d of %d lines; use offset/limit or a more specific pattern]", shown, total)
 }
 
 // Truncate cuts s to at most max bytes on a line boundary and appends Marker.

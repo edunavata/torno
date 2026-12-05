@@ -104,3 +104,35 @@ func TestRelativeRulesNormalized(t *testing.T) {
 		})
 	}
 }
+
+func TestBashReadOnlyThroughSymlink(t *testing.T) {
+	cwd, home := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	mustWrite(t, filepath.Join(home, ".ssh", "id"))
+	mustWrite(t, filepath.Join(cwd, "ok.txt"))
+	mustLink(t, filepath.Join(home, ".ssh"), filepath.Join(cwd, "keys"))
+	mustLink(t, home, filepath.Join(cwd, "home"))
+	deny := Rules{Deny: []string{"Read(~/.ssh/**)"}}
+	tests := []struct {
+		name  string
+		rules []Rules
+		cmd   string
+		want  Kind
+	}{
+		{"link to ~/.ssh with deny", []Rules{deny}, "cat keys/id", Deny},
+		{"link to ~ with deny", []Rules{deny}, "cat home/.ssh/id", Deny},
+		{"link to ~/.ssh without deny asks", nil, "cat keys/id", Ask},
+		{"plain file inside", []Rules{deny}, "cat ok.txt", Allow},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := New(ModeDefault, registry(t), cwd, tc.rules...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := c.Check(call("bash", bashCall(tc.cmd))); got.Kind != tc.want {
+				t.Errorf("Check = %v (%s), want %v", got.Kind, got.Reason, tc.want)
+			}
+		})
+	}
+}

@@ -20,6 +20,7 @@ const dynamic = "\x00"
 type subcommand struct {
 	text     string // command words as written, without VAR=x prefixes or redirections
 	readOnly bool
+	args     []string // literal arguments after the command name, for path checks
 }
 
 // subcommands lists every command in cmd, including those nested in
@@ -38,15 +39,26 @@ func subcommands(cmd string) []subcommand {
 			return true
 		}
 		writes := slices.ContainsFunc(st.Redirs, writesFile)
-		if call, ok := st.Cmd.(*syntax.CallExpr); ok && len(call.Args) > 0 {
-			var b strings.Builder
-			if err := pr.Print(&b, &syntax.CallExpr{Args: call.Args}); err != nil {
-				out = append(out, subcommand{text: cmd})
-				return true
+		switch c := st.Cmd.(type) {
+		case *syntax.CallExpr:
+			if len(c.Args) == 0 { // bare assignments: X=1 changes the environment of what follows
+				out = append(out, subcommand{text: stmtText(pr, st, cmd)})
+				break
 			}
-			out = append(out, subcommand{strings.TrimSpace(b.String()), !writes && len(call.Assigns) == 0 && readOnlyCmd(literals(call.Args))})
-		} else if writes {
-			out = append(out, subcommand{text: "<redirect>"})
+			var b strings.Builder
+			if err := pr.Print(&b, &syntax.CallExpr{Args: c.Args}); err != nil {
+				out = append(out, subcommand{text: cmd})
+				break
+			}
+			lits := literals(c.Args)
+			out = append(out, subcommand{strings.TrimSpace(b.String()), !writes && len(c.Assigns) == 0 && readOnlyCmd(lits), lits[1:]})
+		case nil, *syntax.BinaryCmd, *syntax.Subshell, *syntax.Block:
+			// containers: their inner statements are visited on their own
+			if writes {
+				out = append(out, subcommand{text: "<redirect>"})
+			}
+		default: // export, declare, let, loops, ...: never read-only
+			out = append(out, subcommand{text: stmtText(pr, st, cmd)})
 		}
 		return true
 	})
@@ -54,6 +66,15 @@ func subcommands(cmd string) []subcommand {
 		return []subcommand{{text: cmd}}
 	}
 	return out
+}
+
+// stmtText prints the command of st without its redirections; fallback if that fails.
+func stmtText(pr *syntax.Printer, st *syntax.Stmt, fallback string) string {
+	var b strings.Builder
+	if err := pr.Print(&b, &syntax.Stmt{Cmd: st.Cmd}); err != nil {
+		return fallback
+	}
+	return strings.TrimSpace(b.String())
 }
 
 // writesFile reports whether r may write a file. 2>&1 and >/dev/null do not.
@@ -115,12 +136,13 @@ var findWrites = []string{"-exec", "-execdir", "-ok", "-okdir", "-delete", "-fpr
 // readOnlyCmd reports whether args (command name first) cannot change anything.
 // Everything not listed is not read-only.
 func readOnlyCmd(args []string) bool {
+	if slices.Contains(args, dynamic) { // $VAR, $(...), `...`: unknowable
+		return false
+	}
 	name, rest := args[0], args[1:]
 	switch name {
-	case dynamic:
-		return false
 	case "find":
-		return !slices.ContainsFunc(rest, func(a string) bool { return a == dynamic || slices.Contains(findWrites, a) })
+		return !slices.ContainsFunc(rest, func(a string) bool { return slices.Contains(findWrites, a) })
 	case "rg":
 		return !hasPrefix(rest, "--pre", "--hostname-bin")
 	case "tree":

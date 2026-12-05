@@ -144,6 +144,9 @@ func (s *stream) handleLine(line string) {
 		if s.finish == llm.FinishError {
 			s.err = &llm.StreamError{Retryable: true, Err: errors.New("provider finished with error")}
 		}
+		if *ch.FinishReason == "content_filter" { // the same prompt would be blocked again
+			s.err = &llm.StreamError{Err: errors.New("response blocked by the provider's content filter")}
+		}
 	}
 }
 
@@ -173,6 +176,10 @@ func (s *stream) end() {
 		s.err = &llm.StreamError{Retryable: true, Err: io.ErrUnexpectedEOF}
 		return
 	}
+	s.flushCalls() // calls that arrived after finish_reason
+	if s.hadCalls && s.finish == llm.FinishStop {
+		s.finish = llm.FinishToolCalls
+	}
 	s.queue = append(s.queue, llm.Chunk{FinishReason: s.finish, Usage: s.usage})
 	s.done = true
 }
@@ -194,8 +201,8 @@ func (s *stream) normalize(r string) string {
 }
 
 // toInput returns args as the tool input. Empty becomes {}; text that is not valid
-// JSON is kept as a JSON string so Message stays serializable, and fails the tool's
-// schema check in the agent. The bool reports malformed arguments.
+// JSON is kept as a JSON string so Message stays serializable; the bool reports
+// malformed arguments and the agent does not run the call.
 func toInput(args string) (json.RawMessage, bool) {
 	if strings.TrimSpace(args) == "" {
 		return json.RawMessage("{}"), false

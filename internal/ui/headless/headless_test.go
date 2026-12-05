@@ -146,7 +146,7 @@ func TestRunModelFallbackAndErrorField(t *testing.T) {
 		{"model that answered is reported", events(agent.TextDelta{Text: "a"}, agent.ModelFallback{From: "m", To: "m2", Discarded: true},
 			agent.TextDelta{Text: "b"}, agent.TurnEnd{Reason: "stop"}), "m2", "b", ""},
 		{"error text reaches the json", events(agent.Error{Err: boom}, agent.TurnEnd{Reason: agent.ReasonError}), "m", "", boom.Error()},
-		{"truncated message", events(agent.TurnEnd{Reason: "length"}), "m", "", "respuesta truncada por max tokens"},
+		{"truncated message", events(agent.TurnEnd{Reason: "length"}), "m", "", "response truncated by max tokens"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

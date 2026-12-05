@@ -1,0 +1,8 @@
+data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"read","arguments":"{\"path\":\"a\"}"}}]}}]}
+
+data: {"choices":[{"delta":{},"finish_reason":"stop"}]}
+
+data: {"choices":[{"delta":{"tool_calls":[{"index":1,"id":"c2","function":{"name":"glob","arguments":"{\"pattern\":\"*\"}"}}]}}]}
+
+data: [DONE]
+

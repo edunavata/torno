@@ -93,7 +93,7 @@ func capNote(out []string) string {
 		return strings.Join(out, "\n")
 	}
 	return strings.Join(out[:maxMatches], "\n") +
-		fmt.Sprintf("\n[truncado: primeras %d coincidencias; usa un patrón más específico o glob]", maxMatches)
+		fmt.Sprintf("\n[truncated: first %d matches; use a more specific pattern or glob]", maxMatches)
 }
 
 func grepRg(ctx context.Context, in grepInput, base string) (string, error) {

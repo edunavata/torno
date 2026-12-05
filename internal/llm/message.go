@@ -45,3 +45,8 @@ type ToolSpec struct {
 	Description string          `json:"description"`
 	Schema      json.RawMessage `json:"schema"` // JSON Schema of the input
 }
+
+// InterruptedText is the content of the synthetic assistant message that closes
+// a turn cut short by an error or a cancellation, so two user messages are
+// never adjacent.
+const InterruptedText = "[interrupted]"

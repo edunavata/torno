@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -32,8 +34,26 @@ type Shell interface {
 	Run(ctx context.Context, c Cmd) (Result, error)
 }
 
-// Local runs commands with bash on this machine.
-type Local struct{}
+// Local runs commands with bash on this machine. Secrets are removed from the
+// inherited environment: the variables named in Strip plus any *_KEY, *_TOKEN or
+// *_SECRET. Cmd.Env is added afterwards and is never filtered.
+type Local struct {
+	Strip []string
+}
+
+// environ returns base without secret variables.
+func (l Local) environ(base []string) []string {
+	out := make([]string, 0, len(base))
+	for _, kv := range base {
+		name, _, _ := strings.Cut(kv, "=")
+		u := strings.ToUpper(name)
+		if slices.Contains(l.Strip, name) || strings.HasSuffix(u, "_KEY") || strings.HasSuffix(u, "_TOKEN") || strings.HasSuffix(u, "_SECRET") {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
+}
 
 // capped keeps the first and last limit/2 bytes written, however much is written.
 type capped struct {

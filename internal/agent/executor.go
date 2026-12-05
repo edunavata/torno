@@ -29,15 +29,24 @@ func errResult(format string, args ...any) tool.Result {
 	return tool.Result{Content: fmt.Sprintf(format, args...), IsError: true}
 }
 
-// run never fails: every problem becomes an error Result for the model.
-func (e *executor) run(ctx context.Context, call llm.ToolCall, emit func(Event)) tool.Result {
+// run never fails: every problem becomes an error Result for the model. The
+// bool is true when the arguments are malformed: not JSON, or not matching the
+// tool's schema. Such a call is never run, so no permission is asked for it.
+func (e *executor) run(ctx context.Context, call llm.ToolCall, emit func(Event)) (tool.Result, bool) {
 	if call.Malformed {
-		return errResult("tool %q not run: arguments are not valid JSON (got %s). Send a valid JSON object.", call.Name, call.Input)
+		return errResult("tool %q not run: arguments are not valid JSON (got %s). Send a valid JSON object.", call.Name, call.Input), true
 	}
 	t, ok := e.tools.Get(call.Name)
 	if !ok {
-		return errResult("unknown tool %q", call.Name)
+		return errResult("unknown tool %q", call.Name), false
 	}
+	if err := checkInput(t.Spec().Schema, call.Input); err != nil {
+		return errResult("tool %q not run: %v", call.Name, err), true
+	}
+	return e.exec(ctx, t, call, emit), false
+}
+
+func (e *executor) exec(ctx context.Context, t tool.Tool, call llm.ToolCall, emit func(Event)) tool.Result {
 	if e.before != nil {
 		d, err := e.before(ctx, call)
 		if err != nil {

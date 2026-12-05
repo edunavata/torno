@@ -54,6 +54,11 @@ func TestStreamOK(t *testing.T) {
 			{Text: "ok"},
 			{FinishReason: llm.FinishLength},
 		}},
+		{"late_tool_call.sse", []llm.Chunk{ // calls arriving after finish_reason are still delivered
+			{ToolCall: &llm.ToolCall{ID: "c1", Name: "read", Input: []byte(`{"path":"a"}`)}},
+			{ToolCall: &llm.ToolCall{ID: "c2", Name: "glob", Input: []byte(`{"pattern":"*"}`)}},
+			{FinishReason: llm.FinishToolCalls},
+		}},
 		{"tool_bad_args.sse", []llm.Chunk{
 			{ToolCall: &llm.ToolCall{ID: "c1", Name: "read", Input: []byte(`"{\"pa"`), Malformed: true}},
 			{FinishReason: llm.FinishToolCalls},
@@ -109,5 +114,16 @@ func TestStreamErrors(t *testing.T) {
 				t.Errorf("chunks before error = %+v", got)
 			}
 		})
+	}
+}
+
+func TestStreamContentFilterNotRetryable(t *testing.T) {
+	got, err := drain(t, "content_filter.sse")
+	var se *llm.StreamError
+	if !errors.As(err, &se) || se.Retryable {
+		t.Fatalf("err = %v, want non-retryable *llm.StreamError", err)
+	}
+	if !strings.Contains(err.Error(), "content filter") || len(got) != 1 {
+		t.Errorf("err = %v, chunks = %+v", err, got)
 	}
 }

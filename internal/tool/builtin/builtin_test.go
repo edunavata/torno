@@ -60,8 +60,8 @@ func TestRead(t *testing.T) {
 		isErr              bool
 	}{
 		{"numbered", `{"path":"a.go"}`, "     2\tfunc Foo() {}", false},
-		{"offset limit", `{"path":"sub/b.go","offset":2,"limit":1}`, "     2\tfunc Foo() {}\n[truncado: 1 de 3 líneas", false},
-		{"cap 2000", `{"path":"big.txt"}`, "[truncado: 2000 de 2500 líneas; usa offset/limit", false},
+		{"offset limit", `{"path":"sub/b.go","offset":2,"limit":1}`, "     2\tfunc Foo() {}\n[truncated: 1 of 3 lines", false},
+		{"cap 2000", `{"path":"big.txt"}`, "[truncated: 2000 of 2500 lines; use offset/limit", false},
 		{"empty", `{"path":"empty.txt"}`, "empty", false},
 		{"binary", `{"path":"bin.dat"}`, "binary", true},
 		{"missing", `{"path":"nope"}`, "no such file", true},
@@ -241,7 +241,7 @@ func TestGrepCap(t *testing.T) {
 			}
 			got := run(t, &Grep{root: root, useRg: useRg}, `{"pattern":"hit"}`).Content
 			lines := strings.Split(got, "\n")
-			if len(lines) != maxMatches+1 || !strings.Contains(lines[maxMatches], "[truncado: primeras 200") {
+			if len(lines) != maxMatches+1 || !strings.Contains(lines[maxMatches], "[truncated: first 200") {
 				t.Errorf("got %d lines, last %q", len(lines), lines[len(lines)-1])
 			}
 		})
@@ -261,7 +261,7 @@ func TestReadLarge(t *testing.T) {
 		t.Errorf("no offset: got %+v", res)
 	}
 	res := run(t, r, `{"path":"big.txt","offset":3,"limit":2}`)
-	if res.IsError || !strings.HasPrefix(res.Content, "     3\t") || !strings.Contains(res.Content, "[truncado: 2 de ") {
+	if res.IsError || !strings.HasPrefix(res.Content, "     3\t") || !strings.Contains(res.Content, "[truncated: 2 of ") {
 		t.Errorf("with offset: got %q", res.Content)
 	}
 }

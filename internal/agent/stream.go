@@ -18,10 +18,18 @@ type response struct {
 
 // call runs one model call. Failures go through decide: the same call is
 // repeated in full (partial output discarded), or repeated on the next model.
-func (a *Agent) call(ctx context.Context, emit func(Event)) (response, error) {
+// The usage returned, also with an error, adds up every attempt: a discarded
+// one was billed too.
+func (a *Agent) call(ctx context.Context, emit func(Event)) (resp response, err error) {
+	var spent llm.Usage
+	defer func() { resp.usage = spent }()
 	for attempt := 0; ; {
 		cur := a.model()
-		resp, err := a.consume(ctx, a.request(cur.ID), emit)
+		resp, err = a.consume(ctx, a.request(cur.ID), emit)
+		if resp.usage.CostUSD == 0 {
+			resp.usage.CostUSD = cur.Info.Cost(resp.usage)
+		}
+		addUsage(&spent, resp.usage)
 		if err == nil {
 			resp.msg.Model = cur.ID
 			return resp, nil
