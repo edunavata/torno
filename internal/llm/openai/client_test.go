@@ -269,3 +269,44 @@ func TestBuildRequestAsksForUsage(t *testing.T) {
 		}
 	}
 }
+
+func TestStreamSendsReasoningEffort(t *testing.T) {
+	sse, err := os.ReadFile("testdata/text.sse")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name, reasoning string
+		want            string // expected effort; "" means the key must be absent
+	}{
+		{"set", "high", "high"},
+		{"empty", "", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var raw map[string]json.RawMessage
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				json.NewDecoder(r.Body).Decode(&raw)
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.Write(sse)
+			}))
+			defer srv.Close()
+			s, err := New(srv.URL, "k").Stream(context.Background(), llm.Request{Model: "m", Reasoning: tt.reasoning, Messages: []llm.Message{{Role: llm.RoleUser, Content: "hi"}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.Close()
+			got, present := raw["reasoning"]
+			if tt.want == "" {
+				if present {
+					t.Fatalf("reasoning key present: %s", got)
+				}
+				return
+			}
+			var r struct{ Effort string }
+			if err := json.Unmarshal(got, &r); err != nil || r.Effort != tt.want {
+				t.Fatalf("reasoning = %s, err %v", got, err)
+			}
+		})
+	}
+}

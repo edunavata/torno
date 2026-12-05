@@ -27,6 +27,9 @@ type Request struct {
 	Tools     []ToolSpec `json:"tools,omitempty"`
 	SessionID string     `json:"session_id,omitempty"` // for OpenRouter caching
 	MaxTokens int        `json:"max_tokens,omitempty"`
+	// Reasoning is the reasoning effort (e.g. "low", "high"). Empty means the
+	// provider default. It is sent as is, without validation.
+	Reasoning string `json:"reasoning,omitempty"`
 }
 
 // Chunk is one increment of a streamed response. Tool calls arrive complete.

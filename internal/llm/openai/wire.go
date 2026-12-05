@@ -8,14 +8,19 @@ import (
 )
 
 type chatRequest struct {
-	Model         string        `json:"model"`
-	Messages      []wireMessage `json:"messages"`
-	Tools         []wireTool    `json:"tools,omitempty"`
-	Stream        bool          `json:"stream"`
-	StreamOptions streamOptions `json:"stream_options"`
-	Usage         usageOptions  `json:"usage"` // OpenRouter: report usage.cost
-	MaxTokens     int           `json:"max_tokens,omitempty"`
-	SessionID     string        `json:"session_id,omitempty"`
+	Model         string            `json:"model"`
+	Messages      []wireMessage     `json:"messages"`
+	Tools         []wireTool        `json:"tools,omitempty"`
+	Stream        bool              `json:"stream"`
+	StreamOptions streamOptions     `json:"stream_options"`
+	Usage         usageOptions      `json:"usage"` // OpenRouter: report usage.cost
+	MaxTokens     int               `json:"max_tokens,omitempty"`
+	SessionID     string            `json:"session_id,omitempty"`
+	Reasoning     *reasoningOptions `json:"reasoning,omitempty"`
+}
+
+type reasoningOptions struct {
+	Effort string `json:"effort"`
 }
 
 type streamOptions struct {
@@ -65,6 +70,9 @@ func buildRequest(req llm.Request) ([]byte, error) {
 		Usage:         usageOptions{Include: true},
 		MaxTokens:     req.MaxTokens,
 		SessionID:     req.SessionID,
+	}
+	if req.Reasoning != "" {
+		cr.Reasoning = &reasoningOptions{Effort: req.Reasoning}
 	}
 	if req.System != "" {
 		cr.Messages = append(cr.Messages, wireMessage{Role: string(llm.RoleSystem), Content: &req.System})
