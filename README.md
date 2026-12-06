@@ -147,17 +147,27 @@ In `-p` mode a call that needs approval is refused, and the tool error the model
 
 `torno-eval` copies each scenario's `repo/` to a temp directory, initializes a git repo there, runs `torno -p --output-format stream-json` under a turn and dollar budget, then grades with the scenario's `verify.sh`, whose hidden tests are copied in only at verify time. Each scenario is a folder with `repo/`, `prompt.md`, `verify.sh` and a reference `solved/` copy used by the harness tests. The scenarios are described in [docs/eval.md](docs/eval.md).
 
-Runs go in parallel: `-j N` sets the runs in flight (default: one per model, so the models run side by side) and `--per-model N` caps how many runs of the same model happen at once (default: 1, because free models rate-limit). Each run keeps its own copy of the repository and its own `--max-cost` budget. The JSONL report and the summary table are written in a fixed order — scenario first, then model — whatever order the runs finish in. Ctrl-C cancels every run in flight through its context; the runs already finished keep their results.
+Runs go in parallel: `-j N` sets the runs in flight (default: one per model, so the models run side by side) and `--per-model N` caps how many runs of the same model happen at once (default: 1, because free models rate-limit). Each run keeps its own copy of the repository and its own `--max-cost` budget. The JSONL report is written in a fixed order — scenario first, then model — whatever order the runs finish in. Ctrl-C cancels every run in flight through its context; the runs already finished keep their results.
 
 ```bash
 torno-eval --models gemma-free,nemotron-free,coder --max-turns 30 --max-cost 1.00 --jsonl results.jsonl
 ```
 
-Other flags: `--tasks <dir>` (default `eval/tasks`), `--torno <path>` (default: `torno` from `PATH`), `--torno-arg <arg>` (repeatable; default `--permission-mode acceptEdits --allow 'Bash(go *)' --allow 'Bash(gofmt *)'`), `-j`, `--per-model`, `--timeout`, `-v`/`--verbose`.
+Other flags: `--tasks <dir>` (default `eval/tasks`), `--torno <path>` (default: `torno` from `PATH`), `--torno-arg <arg>` (repeatable; default `--permission-mode acceptEdits --allow 'Bash(go *)' --allow 'Bash(gofmt *)'`), `-j`, `--per-model`, `--timeout`, `-v`/`--verbose`, `-V`/`--version`, `-h`. The flags are spelled like those of `torno`; `torno-eval -h` lists them with their defaults. A bad command line exits 64 with one error line on stderr, and a missing `torno` binary is a setup error (exit 1) before any run starts.
 
-Results go to `~/torno-results/eval-YYYYMMDD-HHMMSS.jsonl` when `--jsonl` is not given (the directory is created), to stdout with `--jsonl -`, or to the given file. The path is printed when the run starts and when it ends. The human-readable table goes to stderr.
+Results go to `~/torno-results/eval-YYYYMMDD-HHMMSS.jsonl` when `--jsonl` is not given (the directory is created), to stdout with `--jsonl -`, or to the given file. The path is printed when the run starts and when it ends. The human-readable summary goes to stderr.
 
-Progress goes to stderr: one line when a run starts, a heartbeat every 30s with the elapsed time while it is still going, and one line per finished run with pass or fail, turns, cost, elapsed time, tokens in/out/cached and, on a failure, the first line of the reason (the first line of `verify.sh` output when the check failed). The lines of the runs in flight interleave, so every one carries the `[i/N scenario model]` label of its run. With `-v` each run's stderr is forwarded live, prefixed the same way; add `--torno-arg -v` to make the inner `torno` verbose too. Colors (pass green, fail red, headings bold) only when stderr is a terminal and `NO_COLOR` is unset.
+Quiet by default. Progress goes to stderr: a first line with what will run (`10 scenarios x 2 models = 20 runs, 2 in flight`), a heartbeat every 30s with the elapsed time for a run that is still going, and one line per finished run:
+
+```
+[3/20] dedupe-slice gemma-free: PASS 6 turns $0.0012 41s
+[4/20] dedupe-slice coder: FAIL 30 turns $0.2400 4m12s - max turns reached (30)
+[5/20] exit-codes gemma-free: FAIL 9 turns $0.0031 1m3s - hidden tests TestHiddenExitMax, TestHiddenExitCost failed
+```
+
+The reason on a FAIL is short: the failed hidden tests, the first compiler error, the turn limit, the exit code of `torno` or of `verify.sh`, a timeout, or the cost budget. The full text stays in the `error` field of the JSONL line. The lines of the runs in flight interleave, so every one carries the `[i/N scenario model]` label of its run.
+
+At the end a table has one row per model — passes out of runs, average turns, total cost, total run time — sorted by passes (most first), then cost (cheapest first), followed by a `total cost` line. With `-v` each run also gets a start line and its stderr is forwarded live, prefixed the same way; add `--torno-arg -v` to make the inner `torno` verbose too. Colors (PASS green, FAIL red, headings bold) only when stderr is a terminal and `NO_COLOR` is unset.
 
 <details>
 <summary><b>First eval run (D-026, 2026-12-05)</b></summary>

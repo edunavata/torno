@@ -2,6 +2,7 @@ package eval
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"text/tabwriter"
+	"time"
 )
 
 // ANSI SGR sequences of the summary table. They are used only when the table
@@ -115,42 +117,67 @@ func (r *Reporter) Err() error {
 	return r.err
 }
 
-// WriteTable writes a summary table with one row per model: runs, passes,
-// average turns, compactions and total cost. Models keep the order of rs. The
+// FormatDuration renders a run duration for a human: 1.2s, 45s, 2m30s, 1h2m0s.
+func FormatDuration(d time.Duration) string {
+	if d < 10*time.Second {
+		return d.Round(100 * time.Millisecond).String()
+	}
+	return d.Round(time.Second).String()
+}
+
+// WriteTable writes the summary of a harness run: a table with one row per
+// model — passes out of runs, average turns, total cost and total run time —
+// sorted by passes (most first), then by cost (cheapest first), then in the
+// order the models appear in rs; and a last line with the total cost. The
 // header is bold when color is set.
 func WriteTable(w io.Writer, rs []Result, color bool) {
 	type totals struct {
-		runs, passes, turns, compactions int
-		cost                             float64
+		model        string
+		runs, passes int
+		turns        int
+		cost         float64
+		time         time.Duration
 	}
-	var order []string
-	sums := make(map[string]*totals)
+	var rows []*totals
+	byModel := make(map[string]*totals)
+	var all totals
 	for _, r := range rs {
-		t := sums[r.Model]
+		t := byModel[r.Model]
 		if t == nil {
-			t = &totals{}
-			sums[r.Model] = t
-			order = append(order, r.Model)
+			t = &totals{model: r.Model}
+			byModel[r.Model] = t
+			rows = append(rows, t)
 		}
-		t.runs++
-		if r.Pass {
-			t.passes++
+		for _, s := range []*totals{t, &all} {
+			s.runs++
+			if r.Pass {
+				s.passes++
+			}
+			s.turns += r.Turns
+			s.cost += r.Usage.CostUSD
+			s.time += r.Duration
 		}
-		t.turns += r.Turns
-		t.compactions += r.Compactions
-		t.cost += r.Usage.CostUSD
 	}
+	slices.SortStableFunc(rows, func(a, b *totals) int {
+		if c := cmp.Compare(b.passes, a.passes); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.cost, b.cost)
+	})
 
 	// The table is built in a buffer so the header can be wrapped in its color
 	// after tabwriter computed the column widths: escapes inside a cell would
 	// count towards its width and break the alignment.
 	var buf bytes.Buffer
 	tw := tabwriter.NewWriter(&buf, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "MODEL\tRUNS\tPASSES\tAVG TURNS\tCOMPACTIONS\tCOST")
-	for _, model := range order {
-		t := sums[model]
-		fmt.Fprintf(tw, "%s\t%d\t%d\t%.1f\t%d\t$%.4f\n",
-			model, t.runs, t.passes, float64(t.turns)/float64(t.runs), t.compactions, t.cost)
+	fmt.Fprintln(tw, "MODEL\tPASS\tAVG TURNS\tCOST\tTIME")
+	for _, t := range rows {
+		model := t.model
+		if model == "" {
+			model = "default"
+		}
+		fmt.Fprintf(tw, "%s\t%d/%d\t%.1f\t$%.4f\t%s\n",
+			model, t.passes, t.runs, float64(t.turns)/float64(t.runs), t.cost, FormatDuration(t.time))
 	}
 	tw.Flush()
 
@@ -161,4 +188,5 @@ func WriteTable(w io.Writer, rs []Result, color bool) {
 		}
 	}
 	io.WriteString(w, out)
+	fmt.Fprintf(w, "total cost: $%.4f (%d runs, %d passed)\n", all.cost, all.runs, all.passes)
 }

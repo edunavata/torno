@@ -11,11 +11,15 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/edunavata/torno/internal/eval"
+	"github.com/edunavata/torno/internal/llm"
 )
 
 // resultStream is the canned stream-json of a successful run, as
@@ -40,21 +44,108 @@ func TestParseDefaults(t *testing.T) {
 	}
 }
 
-// TestParseTornoArgsDefault checks that the flag help documents the default the
-// run uses when no --torno-arg is given.
-func TestParseTornoArgsDefault(t *testing.T) {
-	var errw bytes.Buffer
-	if _, err := parse([]string{"-h"}, &errw); !errors.Is(err, flag.ErrHelp) {
-		t.Fatalf("parse(-h) = %v, want flag.ErrHelp", err)
+// TestHelp checks that -h prints the hand-written help to stdout and exits 0,
+// that it documents every flag with the double-dash spelling of torno and the
+// defaults a run uses, and that both help spellings agree.
+func TestHelp(t *testing.T) {
+	var out string
+	for _, arg := range []string{"-h", "--help"} {
+		var stdout, stderr bytes.Buffer
+		if code := run([]string{arg}, &stdout, &stderr); code != 0 {
+			t.Fatalf("run(%s) = %d, want 0", arg, code)
+		}
+		if stderr.Len() != 0 {
+			t.Errorf("run(%s) wrote to stderr: %q", arg, stderr.String())
+		}
+		if out != "" && stdout.String() != out {
+			t.Errorf("run(%s) help differs from the other spelling", arg)
+		}
+		out = stdout.String()
 	}
-	help := errw.String()
-	if !strings.Contains(help, "torno-arg") {
-		t.Errorf("help = %q, want the --torno-arg flag", help)
+	for _, want := range []string{
+		"usage:", "--tasks DIR", "--models LIST", "--torno PATH", "--torno-arg ARG",
+		"--max-turns N", "--max-cost USD", "--timeout DURATION", "-j N", "--per-model N",
+		"--jsonl FILE", "-v, --verbose", "-V, --version", "-h, --help",
+		"Exit codes:", "64   usage error", "(default: 30)", "(default: 1)", "(default: eval/tasks)",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("help lacks %q:\n%s", want, out)
+		}
 	}
 	for _, arg := range defaultTornoArgs {
-		if !strings.Contains(help, arg) {
-			t.Errorf("help = %q, want the default argument %q", help, arg)
+		if !strings.Contains(out, arg) {
+			t.Errorf("help lacks the default torno argument %q", arg)
 		}
+	}
+	if strings.Contains(out, "\n  -j int") || strings.Contains(out, "\t") {
+		t.Errorf("help looks like the flag package output:\n%s", out)
+	}
+}
+
+// TestVersion checks that --version and -V print one line to stdout and exit 0.
+func TestVersion(t *testing.T) {
+	for _, arg := range []string{"--version", "-V"} {
+		var stdout, stderr bytes.Buffer
+		if code := run([]string{arg}, &stdout, &stderr); code != 0 {
+			t.Fatalf("run(%s) = %d, want 0", arg, code)
+		}
+		got := stdout.String()
+		if !strings.HasPrefix(got, "torno-eval ") || strings.Count(got, "\n") != 1 || stderr.Len() != 0 {
+			t.Errorf("run(%s): stdout = %q, stderr = %q, want one 'torno-eval ...' line", arg, got, stderr.String())
+		}
+	}
+}
+
+// TestUsageErrors checks that a bad command line exits 64 like torno, with one
+// error line and the hint to -h on stderr and nothing on stdout.
+func TestUsageErrors(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"unknown flag", []string{"--nope"}, "torno-eval: unknown flag: --nope\n"},
+		{"missing value", []string{"--tasks"}, "torno-eval: flag needs a value: --tasks\n"},
+		{"unexpected argument", []string{"extra"}, `torno-eval: unexpected argument "extra"` + "\n"},
+		{"negative max cost", []string{"--max-cost", "-1"}, "torno-eval: invalid --max-cost -1: must be >= 0\n"},
+		{"zero per model", []string{"--per-model", "0"}, "torno-eval: invalid --per-model 0: must be >= 1\n"},
+		{"bad number", []string{"-j", "x"}, "torno-eval: invalid value"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			if code := run(tt.args, &stdout, &stderr); code != 64 {
+				t.Errorf("run(%q) = %d, want 64", tt.args, code)
+			}
+			if stdout.Len() != 0 {
+				t.Errorf("stdout = %q, want it empty", stdout.String())
+			}
+			if !strings.HasPrefix(stderr.String(), tt.want) ||
+				!strings.HasSuffix(stderr.String(), "run 'torno-eval -h' for usage\n") {
+				t.Errorf("stderr = %q, want it to start with %q and end with the hint", stderr.String(), tt.want)
+			}
+		})
+	}
+}
+
+// TestMissingTorno checks that a torno binary that cannot be found is one setup
+// error (exit 1) that creates no report, not one failed run per scenario.
+func TestMissingTorno(t *testing.T) {
+	requireTools(t)
+	root := t.TempDir()
+	writeScenario(t, root, "one")
+	path := filepath.Join(t.TempDir(), "results.jsonl")
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"--tasks", root, "--torno", filepath.Join(t.TempDir(), "nope"), "--jsonl", path},
+		&stdout, &stderr)
+	if code != 1 {
+		t.Errorf("run = %d, want 1", code)
+	}
+	if !strings.HasPrefix(stderr.String(), "torno-eval: torno binary: ") {
+		t.Errorf("stderr = %q, want a torno binary error", stderr.String())
+	}
+	if _, err := os.Stat(path); err == nil {
+		t.Error("a report file was created for a run that could not start")
 	}
 }
 
@@ -221,7 +312,7 @@ func TestRunWritesReports(t *testing.T) {
 	}
 
 	table := stderr.String()
-	if !strings.Contains(table, "MODEL") || !strings.Contains(table, "a") || !strings.Contains(table, "b") {
+	if !strings.Contains(table, "MODEL") || !strings.Contains(table, "total cost: $0.0040") {
 		t.Errorf("summary table = %q, want a row per model", table)
 	}
 	// The results file is named when the run starts and when it ends.
@@ -230,9 +321,9 @@ func TestRunWritesReports(t *testing.T) {
 	}
 }
 
-// TestRunPrintsProgress checks the two progress lines stderr gets per run — a
-// start line and the result line — under the label of the run, and that stdout
-// stays a clean JSONL stream.
+// TestRunPrintsProgress checks the golden stderr of a quiet run — a start line,
+// one result line per run under its label, the table and the total cost — and
+// that stdout stays a clean JSONL stream.
 func TestRunPrintsProgress(t *testing.T) {
 	requireTools(t)
 	root := t.TempDir()
@@ -258,49 +349,217 @@ func TestRunPrintsProgress(t *testing.T) {
 		}
 	}
 
-	// Every run reports a start line and a result line under its own label.
-	// Runs are in flight together, so the lines of two runs interleave: the
-	// labels, not the order, keep them readable.
-	want := map[string]string{
-		"[1/4] one a": "[1/4] one a: pass 2 turns $0.0010 ",
-		"[2/4] one b": "[2/4] one b: pass 2 turns $0.0010 ",
-		"[3/4] two a": "[3/4] two a: pass 2 turns $0.0010 ",
-		"[4/4] two b": "[4/4] two b: pass 2 turns $0.0010 ",
+	// Quiet by default: a start line, one line per finished run and the
+	// summary. Runs are in flight together, so the lines of two runs swap
+	// places; the labels keep them readable and the test sorts them. Durations
+	// are replaced by T, the wall clock is not part of the golden output.
+	lines := reportLines(normalizeTimes(stderr.String()))
+	if len(lines) != 9 {
+		t.Fatalf("stderr has %d lines, want 9:\n%s", len(lines), stderr.String())
 	}
-	started := map[string]bool{}
-	result := map[string]string{}
-	for _, line := range reportLines(stderr.String()) {
-		if !strings.HasPrefix(line, "[") {
-			continue
-		}
-		i := strings.Index(line, ": ")
-		if i < 0 {
-			t.Fatalf("progress line %q has no separator", line)
-		}
-		label := line[:i]
-		if strings.HasSuffix(line, ": running...") {
-			started[label] = true
-			continue
-		}
-		result[label] = line
+	sort.Strings(lines[1:5])
+	want := []string{
+		"torno-eval: 2 scenarios x 2 models = 4 runs, 2 in flight",
+		"[1/4] one a: PASS 2 turns $0.0010 T",
+		"[2/4] one b: PASS 2 turns $0.0010 T",
+		"[3/4] two a: PASS 2 turns $0.0010 T",
+		"[4/4] two b: PASS 2 turns $0.0010 T",
+		"MODEL  PASS  AVG TURNS  COST     TIME",
+		"a      2/2   2.0        $0.0020  T",
+		"b      2/2   2.0        $0.0020  T",
+		"total cost: $0.0040 (4 runs, 4 passed)",
 	}
-	if len(started) != len(want) || len(result) != len(want) {
-		t.Fatalf("start and result labels = %d and %d, want %d each:\n%s",
-			len(started), len(result), len(want), stderr.String())
+	if !reflect.DeepEqual(lines, want) {
+		t.Errorf("stderr =\n%s\nwant\n%s", strings.Join(lines, "\n"), strings.Join(want, "\n"))
 	}
-	for label, prefix := range want {
-		if !started[label] {
-			t.Errorf("no start line for %s", label)
-		}
-		got, ok := result[label]
-		if !ok {
-			t.Errorf("no result line for %s", label)
-			continue
-		}
-		if !strings.HasPrefix(got, prefix) || !strings.HasSuffix(got, " in=10 out=5 cached=0") {
-			t.Errorf("result line = %q, want %q... in=10 out=5 cached=0", got, prefix)
+	for _, line := range lines {
+		if strings.Contains(line, "running...") || strings.Contains(line, "still running") {
+			t.Errorf("quiet run printed %q", line)
 		}
 	}
+}
+
+// durationRE matches a duration as FormatDuration renders it.
+var durationRE = regexp.MustCompile(`\b(\d+h)?(\d+m)?\d+(\.\d+)?(ms|s)\b`)
+
+// normalizeTimes replaces every duration in s by T.
+func normalizeTimes(s string) string { return durationRE.ReplaceAllString(s, "T") }
+
+// TestRunVerbose checks that -v adds a start line per run to the quiet output.
+func TestRunVerbose(t *testing.T) {
+	requireTools(t)
+	root := t.TempDir()
+	writeScenario(t, root, "one")
+
+	var stderr bytes.Buffer
+	code := run([]string{"--tasks", root, "--torno", fakeTorno(t), "--models", "a", "--jsonl", "-", "-v"},
+		io.Discard, &stderr)
+	if code != 0 {
+		t.Fatalf("run = %d, want 0; stderr: %s", code, stderr.String())
+	}
+	got := reportLines(normalizeTimes(stderr.String()))
+	want := []string{
+		"torno-eval: 1 scenario x 1 model = 1 run, 1 in flight",
+		"[1/1] one a: running...",
+		"[1/1] one a: PASS 2 turns $0.0010 T",
+	}
+	if len(got) < len(want) || !reflect.DeepEqual(got[:3], want) {
+		t.Errorf("stderr =\n%s\nwant it to start with\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// TestProgress checks the progress line of a finished run, with the reason of
+// each kind of failure and the cut of a long one.
+func TestProgress(t *testing.T) {
+	long := strings.Repeat("x", 200)
+	tests := []struct {
+		name string
+		r    eval.Result
+		want string
+	}{
+		{
+			"pass",
+			eval.Result{Pass: true, Turns: 4, Usage: llm.Usage{CostUSD: 0.0123}, Duration: 83 * time.Second},
+			"[3/9] fix a: PASS 4 turns $0.0123 1m23s",
+		},
+		{
+			"hidden test",
+			eval.Result{Turns: 2, Duration: 1500 * time.Millisecond, Reason: "hidden test TestHiddenInts failed"},
+			"[3/9] fix a: FAIL 2 turns $0.0000 1.5s - hidden test TestHiddenInts failed",
+		},
+		{
+			"max turns",
+			eval.Result{Turns: 30, Usage: llm.Usage{CostUSD: 0.5}, Duration: 2 * time.Minute, Reason: "max turns reached (30)"},
+			"[3/9] fix a: FAIL 30 turns $0.5000 2m0s - max turns reached (30)",
+		},
+		{
+			"exit code",
+			eval.Result{Turns: 1, Reason: "torno exit 1: provider error"},
+			"[3/9] fix a: FAIL 1 turns $0.0000 0s - torno exit 1: provider error",
+		},
+		{
+			"no reason falls back to the error",
+			eval.Result{Error: "boom\nsecond line"},
+			"[3/9] fix a: FAIL 0 turns $0.0000 0s - boom",
+		},
+		{
+			"no reason and no error",
+			eval.Result{},
+			"[3/9] fix a: FAIL 0 turns $0.0000 0s - failed",
+		},
+		{
+			"long reason is cut",
+			eval.Result{Reason: long},
+			"[3/9] fix a: FAIL 0 turns $0.0000 0s - " + long[:99] + "…",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			progress(&buf, styler{}, "[3/9] fix a", tt.r)
+			if got := strings.TrimSuffix(buf.String(), "\n"); got != tt.want {
+				t.Errorf("progress = %q, want %q", got, tt.want)
+			}
+		})
+	}
+
+	t.Run("colors", func(t *testing.T) {
+		var buf bytes.Buffer
+		progress(&buf, styler{color: true}, "x", eval.Result{Pass: true})
+		progress(&buf, styler{color: true}, "x", eval.Result{Reason: "r"})
+		if got := buf.String(); !strings.Contains(got, colorGreen+"PASS"+colorReset) ||
+			!strings.Contains(got, colorRed+"FAIL"+colorReset) {
+			t.Errorf("colored progress = %q, want PASS green and FAIL red", got)
+		}
+	})
+}
+
+// TestStartLine checks the line a run opens with.
+func TestStartLine(t *testing.T) {
+	tests := []struct {
+		scenarios, models, inFlight int
+		path, want                  string
+	}{
+		{1, 1, 1, "", "torno-eval: 1 scenario x 1 model = 1 run, 1 in flight"},
+		{10, 3, 3, "/r.jsonl", "torno-eval: 10 scenarios x 3 models = 30 runs, 3 in flight, results to /r.jsonl"},
+	}
+	for _, tt := range tests {
+		if got := startLine(tt.scenarios, tt.models, tt.inFlight, tt.path); got != tt.want {
+			t.Errorf("startLine(%d, %d, %d, %q) = %q, want %q",
+				tt.scenarios, tt.models, tt.inFlight, tt.path, got, tt.want)
+		}
+	}
+}
+
+// TestRunFailureReasons checks, end to end with a fake torno, the reason each
+// kind of failure shows on its progress line.
+func TestRunFailureReasons(t *testing.T) {
+	requireTools(t)
+	hidden := "#!/usr/bin/env bash\necho '--- FAIL: TestHiddenInts (0.00s)'\necho '--- FAIL: TestHiddenStrings (0.00s)'\nexit 1\n"
+	tests := []struct {
+		name   string
+		verify string // verify.sh; empty keeps the passing one
+		torno  string // stub body; empty prints the passing result
+		want   string
+	}{
+		{"hidden tests", hidden, "", "hidden tests TestHiddenInts, TestHiddenStrings failed"},
+		{"verify exit code", "#!/usr/bin/env bash\necho 'nope'\nexit 3\n", "", "verify.sh exit 3: nope"},
+		{
+			"max turns", "",
+			`{"type":"result","subtype":"error_max_turns","is_error":true,"error":"max turns reached (7)","num_turns":7}`,
+			"max turns reached (7)",
+		},
+		{
+			"torno exit code", "",
+			`{"type":"result","subtype":"error_during_execution","is_error":true,"error":"provider down","num_turns":1}`,
+			"torno exit 1: provider down",
+		},
+		{"torno crash", "", "NOSTREAM", "no result line in stream"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeScenario(t, root, "one")
+			if tt.verify != "" {
+				writeFile(t, filepath.Join(root, "one", "verify.sh"), tt.verify)
+			}
+			bin := fakeTorno(t)
+			if tt.torno != "" {
+				bin = failingTorno(t, tt.torno)
+			}
+			var stderr bytes.Buffer
+			code := run([]string{"--tasks", root, "--torno", bin, "--models", "a", "--jsonl", "-"},
+				io.Discard, &stderr)
+			if code != 0 {
+				t.Fatalf("run = %d, want 0; stderr: %s", code, stderr.String())
+			}
+			var line string
+			for _, l := range reportLines(stderr.String()) {
+				if strings.HasPrefix(l, "[1/1] one a: FAIL") {
+					line = l
+				}
+			}
+			if line == "" || !strings.Contains(line, " - ") || !strings.Contains(line, tt.want) {
+				t.Errorf("progress line = %q, want the reason %q", line, tt.want)
+			}
+		})
+	}
+}
+
+// failingTorno writes a torno stub that prints body as its stream and exits 1;
+// the body NOSTREAM prints nothing.
+func failingTorno(t *testing.T, body string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "torno")
+	script := "#!/usr/bin/env bash\n"
+	if body != "NOSTREAM" {
+		script += "cat <<'JSON'\n" + body + "\nJSON\n"
+	}
+	writeFile(t, path, script+"exit 1\n")
+	if err := os.Chmod(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
 
 // reportLines splits a report into its non-empty trimmed lines.
@@ -340,15 +599,12 @@ func TestRunReportsFailure(t *testing.T) {
 	// The result line carries the failure and the first line of the reason.
 	line := ""
 	for _, l := range reportLines(stderr.String()) {
-		if strings.HasPrefix(l, "[1/1] one a: fail") {
+		if strings.HasPrefix(l, "[1/1] one a: FAIL") {
 			line = l
 		}
 	}
-	if want := "[1/1] one a: fail 2 turns $0.0010 "; !strings.HasPrefix(line, want) {
-		t.Errorf("progress line = %q, want it to start with %q", line, want)
-	}
-	if !strings.Contains(line, "verify.sh") {
-		t.Errorf("progress line = %q, want the first line of the reason", line)
+	if want := "[1/1] one a: FAIL 2 turns $0.0010 T - verify.sh exit 1"; normalizeTimes(line) != want {
+		t.Errorf("progress line = %q, want %q", normalizeTimes(line), want)
 	}
 }
 
@@ -568,7 +824,7 @@ func TestParallelResultsComplete(t *testing.T) {
 	var stderr bytes.Buffer
 	code := run([]string{
 		"--tasks", root, "--torno", fakeTornoTimed(t), "--models", "a,b",
-		"-j", "4", "--jsonl", path,
+		"-j", "4", "-v", "--jsonl", path,
 	}, io.Discard, &stderr)
 	if code != 0 {
 		t.Fatalf("run = %d, want 0; stderr: %s", code, stderr.String())
@@ -611,7 +867,7 @@ func TestParallelResultsComplete(t *testing.T) {
 	labels := map[int]bool{}
 	for _, line := range reportLines(stderr.String()) {
 		start := strings.HasSuffix(line, ": running...")
-		if !start && !strings.Contains(line, ": pass ") && !strings.Contains(line, ": fail ") {
+		if !start && !strings.Contains(line, ": PASS ") && !strings.Contains(line, ": FAIL ") {
 			continue
 		}
 		var i, total int
@@ -638,7 +894,7 @@ func TestParallelResultsComplete(t *testing.T) {
 	rows := map[string][]string{}
 	for _, line := range reportLines(stderr.String()) {
 		f := strings.Fields(line)
-		if len(f) == 6 && (f[0] == "a" || f[0] == "b") {
+		if len(f) == 5 && (f[0] == "a" || f[0] == "b") {
 			rows[f[0]] = f
 		}
 	}
@@ -648,8 +904,8 @@ func TestParallelResultsComplete(t *testing.T) {
 			t.Errorf("the table has no row for %s:\n%s", model, stderr.String())
 			continue
 		}
-		if f[1] != "3" || f[2] != "3" {
-			t.Errorf("table row %s = %q, want 3 runs and 3 passes", model, f)
+		if f[1] != "3/3" {
+			t.Errorf("table row %s = %q, want 3/3 passes", model, f)
 		}
 	}
 }
@@ -710,7 +966,7 @@ func TestParallelDeterministicReport(t *testing.T) {
 
 	var models []string
 	for _, line := range reportLines(stderr.String()) {
-		if f := strings.Fields(line); len(f) == 6 && (f[0] == "a" || f[0] == "b") {
+		if f := strings.Fields(line); len(f) == 5 && (f[0] == "a" || f[0] == "b") {
 			models = append(models, f[0])
 		}
 	}

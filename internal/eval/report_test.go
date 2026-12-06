@@ -116,15 +116,17 @@ func TestWriteTable(t *testing.T) {
 	var buf bytes.Buffer
 	WriteTable(&buf, results(), false)
 	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
-	if len(lines) != 3 {
-		t.Fatalf("WriteTable wrote %d lines, want a header and two models:\n%s", len(lines), buf.String())
+	if len(lines) != 4 {
+		t.Fatalf("WriteTable wrote %d lines, want a header, two models and the total:\n%s", len(lines), buf.String())
 	}
 	tests := []struct {
 		line int
 		want []string
 	}{
-		{1, []string{"gemma-free", "2", "1", "3.0", "1", "$0.0030"}},
-		{2, []string{"coder", "1", "1", "3.0", "2", "$0.0100"}},
+		{0, []string{"MODEL", "PASS", "AVG", "TURNS", "COST", "TIME"}},
+		{1, []string{"gemma-free", "1/2", "3.0", "$0.0030", "2s"}},
+		{2, []string{"coder", "1/1", "3.0", "$0.0100", "0s"}},
+		{3, []string{"total", "cost:", "$0.0130", "(3", "runs,", "2", "passed)"}},
 	}
 	for _, tt := range tests {
 		if got := strings.Fields(lines[tt.line]); !slices.Equal(got, tt.want) {
@@ -140,6 +142,9 @@ func TestWriteTable(t *testing.T) {
 	if len(got) != len(lines) {
 		t.Fatalf("colored table has %d lines, want %d", len(got), len(lines))
 	}
+	if got[3] != lines[3] {
+		t.Errorf("colored total line = %q, want the plain %q", got[3], lines[3])
+	}
 	if !strings.HasPrefix(got[0], "\x1b[1m") || !strings.Contains(got[0], "\x1b[0m") {
 		t.Errorf("colored header = %q, want it in bold", got[0])
 	}
@@ -149,6 +154,66 @@ func TestWriteTable(t *testing.T) {
 	for i := 1; i < len(got); i++ {
 		if got[i] != lines[i] {
 			t.Errorf("colored row %d = %q, want %q", i, got[i], lines[i])
+		}
+	}
+}
+
+// TestWriteTableOrder checks that the rows are sorted by passes (most first),
+// then by cost (cheapest first), and keep the order of the results on a tie.
+func TestWriteTableOrder(t *testing.T) {
+	run := func(model string, pass bool, cost float64, d time.Duration) Result {
+		return Result{Scenario: "s", Model: model, Pass: pass, Turns: 2, Usage: llm.Usage{CostUSD: cost}, Duration: d}
+	}
+	rs := []Result{
+		run("none", false, 0.001, time.Second),
+		run("pricey", true, 0.5, 90*time.Second),
+		run("pricey", true, 0.5, 90*time.Second),
+		run("cheap", true, 0.01, time.Second),
+		run("cheap", true, 0.01, time.Second),
+		run("tie-a", true, 0.2, time.Second),
+		run("tie-a", false, 0, time.Second),
+		run("tie-b", true, 0.2, time.Second),
+		run("tie-b", false, 0, time.Second),
+		run("", true, 0.2, time.Second),
+	}
+	var buf bytes.Buffer
+	WriteTable(&buf, rs, false)
+	want := []string{
+		"MODEL   PASS  AVG TURNS  COST     TIME",
+		"cheap   2/2   2.0        $0.0200  2s",
+		"pricey  2/2   2.0        $1.0000  3m0s",
+		"tie-a   1/2   2.0        $0.2000  2s",
+		"tie-b   1/2   2.0        $0.2000  2s",
+		"default 1/1   2.0        $0.2000  1s",
+		"none    0/1   2.0        $0.0010  1s",
+		"total cost: $1.6210 (10 runs, 7 passed)",
+	}
+	got := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	if len(got) != len(want) {
+		t.Fatalf("table =\n%s\nwant %d lines", buf.String(), len(want))
+	}
+	for i := range want {
+		if strings.Join(strings.Fields(got[i]), " ") != strings.Join(strings.Fields(want[i]), " ") {
+			t.Errorf("line %d = %q, want %q", i, got[i], want[i])
+		}
+	}
+}
+
+// TestFormatDuration checks the rendering of a run duration.
+func TestFormatDuration(t *testing.T) {
+	tests := []struct {
+		d    time.Duration
+		want string
+	}{
+		{0, "0s"},
+		{1234 * time.Millisecond, "1.2s"},
+		{9949 * time.Millisecond, "9.9s"},
+		{45600 * time.Millisecond, "46s"},
+		{150 * time.Second, "2m30s"},
+	}
+	for _, tt := range tests {
+		if got := FormatDuration(tt.d); got != tt.want {
+			t.Errorf("FormatDuration(%v) = %q, want %q", tt.d, got, tt.want)
 		}
 	}
 }

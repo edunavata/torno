@@ -14,6 +14,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -68,6 +70,10 @@ type Result struct {
 	Duration    time.Duration // how long torno ran
 	SessionPath string
 	Error       string
+	// Reason is the one-line cause of a failure for a human: the failed hidden
+	// tests, the exit code of torno, the turn limit. It is empty on a pass and
+	// is not part of the JSONL report.
+	Reason string
 }
 
 // ErrCostBudget is the Error of a run the dollar budget stopped.
@@ -115,9 +121,15 @@ func runOne(ctx context.Context, sc Scenario, opt Options, model string) Result 
 	switch {
 	case over:
 		res.Error = ErrCostBudget
+		res.Reason = ErrCostBudget
+		if opt.MaxCostUSD > 0 {
+			res.Reason = fmt.Sprintf("%s ($%.2f)", ErrCostBudget, opt.MaxCostUSD)
+		}
 		return res
 	case err != nil:
-		return failed(res, err)
+		res = failed(res, err)
+		res.Reason = errorReason(err, "torno")
+		return res
 	}
 
 	// Turns, usage, compactions and the session path come from the final result
@@ -132,14 +144,23 @@ func runOne(ctx context.Context, sc Scenario, opt Options, model string) Result 
 		if res.Error == "" {
 			res.Error = "torno reported an error"
 		}
+		res.Reason = tornoReason(out, res.Error)
 		return res
 	}
 
 	verifyCtx, stopVerify := withTimeout(ctx, opt.Timeout)
-	err = runVerify(verifyCtx, sc, dir)
+	reason, err := runVerify(verifyCtx, sc, dir)
+	verifyErr := verifyCtx.Err()
 	stopVerify()
 	if err != nil {
 		res.Error = err.Error()
+		res.Reason = reason
+		switch {
+		case errors.Is(verifyErr, context.DeadlineExceeded):
+			res.Reason = "verify.sh timed out"
+		case verifyErr != nil:
+			res.Reason = "cancelled"
+		}
 		return res
 	}
 	res.Pass = true
@@ -149,7 +170,46 @@ func runOne(ctx context.Context, sc Scenario, opt Options, model string) Result 
 // failed marks res as failed with err.
 func failed(res Result, err error) Result {
 	res.Error = err.Error()
+	res.Reason = firstLine(res.Error)
 	return res
+}
+
+// errorReason is the Reason of a run that ended in err: a timeout and a
+// cancellation are named as such, anything else is the first line of err. who
+// names the process that was running.
+func errorReason(err error, who string) string {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return who + " timed out"
+	case errors.Is(err, context.Canceled):
+		return "cancelled"
+	}
+	return firstLine(err.Error())
+}
+
+// tornoReason is the Reason of a run torno itself reported as failed: the turn
+// limit by its message, anything else with the exit code of torno.
+func tornoReason(out outcome, msg string) string {
+	msg = firstLine(msg)
+	switch {
+	case out.Subtype == subMaxTurns:
+		if out.Error == "" {
+			return "max turns reached"
+		}
+		return msg
+	case out.exit > 0:
+		return fmt.Sprintf("torno exit %d: %s", out.exit, msg)
+	}
+	return msg
+}
+
+// firstLine returns the first line of s, trimmed.
+func firstLine(s string) string {
+	s = strings.TrimSpace(s)
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		s = s[:i]
+	}
+	return strings.TrimSpace(s)
 }
 
 // withTimeout bounds ctx with d, or returns a cancellable ctx when d is 0.
@@ -164,6 +224,7 @@ func withTimeout(ctx context.Context, d time.Duration) (context.Context, context
 type outcome struct {
 	event
 	found bool
+	exit  int // exit code of the process; 0 when it did not exit with a code
 }
 
 // ok reports whether the run finished without an error. is_error is what the
@@ -262,6 +323,10 @@ func runTorno(ctx context.Context, dir string, opt Options, args []string) (outc
 	}
 	scanErr := sc.Err()
 	waitErr := cmd.Wait()
+	var exitErr *exec.ExitError
+	if errors.As(waitErr, &exitErr) {
+		out.exit = exitErr.ExitCode()
+	}
 	if fwd != nil {
 		fwd.flush()
 	}
@@ -271,6 +336,10 @@ func runTorno(ctx context.Context, dir string, opt Options, args []string) (outc
 		return out, false, parseErr
 	case over:
 		return out, true, nil
+	case scanErr != nil && !out.found && ctx.Err() != nil:
+		// The run was cancelled or timed out; the read error is only the
+		// pipe closing under the scanner.
+		return out, false, fmt.Errorf("%s: %w", bin, ctx.Err())
 	case scanErr != nil:
 		return out, false, fmt.Errorf("%s: read stream: %w", bin, scanErr)
 	case !out.found:
@@ -312,23 +381,84 @@ func tornoBin(opt Options) string {
 }
 
 // runVerify runs the scenario's verify.sh in the copy, which exits 0 when the
-// task is done properly.
-func runVerify(ctx context.Context, sc Scenario, dir string) error {
+// task is done properly. On a failure it returns the error and the short reason
+// for a human.
+func runVerify(ctx context.Context, sc Scenario, dir string) (string, error) {
 	script, err := filepath.Abs(filepath.Join(sc.Dir, "verify.sh"))
 	if err != nil {
-		return fmt.Errorf("verify.sh: %w", err)
+		return "verify.sh: " + err.Error(), fmt.Errorf("verify.sh: %w", err)
 	}
 	cmd := exec.CommandContext(ctx, "bash", script)
 	cmd.Dir = dir
 	cmd.Env = verifyEnv()
+	// As for torno: a grandchild of a killed script must not hold the output
+	// pipe open and keep the harness waiting.
+	cmd.WaitDelay = 2 * time.Second
 	out, err := cmd.CombinedOutput()
 	if err != nil {
+		reason := verifyReason(string(out), err)
 		if msg := strings.TrimSpace(string(out)); msg != "" {
-			return fmt.Errorf("verify.sh: %w: %s", err, msg)
+			return reason, fmt.Errorf("verify.sh: %w: %s", err, msg)
 		}
-		return fmt.Errorf("verify.sh: %w", err)
+		return reason, fmt.Errorf("verify.sh: %w", err)
 	}
-	return nil
+	return "", nil
+}
+
+// failedTestRE matches the line go test prints for a failed top-level test.
+var failedTestRE = regexp.MustCompile(`(?m)^--- FAIL: (\w+)`)
+
+// goErrorRE matches a compiler diagnostic: file.go:line:col: message.
+var goErrorRE = regexp.MustCompile(`(?m)^\S+\.go:\d+:\d+: .+$`)
+
+// maxNamedTests is how many failed test names a reason lists.
+const maxNamedTests = 3
+
+// verifyReason is the short reason of a verify.sh that failed with err and
+// wrote output: the failed tests by name, else the first compiler error, else
+// the exit code and the first line of the output.
+func verifyReason(output string, err error) string {
+	var names []string
+	for _, m := range failedTestRE.FindAllStringSubmatch(output, -1) {
+		if !slices.Contains(names, m[1]) {
+			names = append(names, m[1])
+		}
+	}
+	if len(names) > 0 {
+		hidden := true
+		for _, n := range names {
+			hidden = hidden && strings.HasPrefix(n, "TestHidden")
+		}
+		shown := names[:min(len(names), maxNamedTests)]
+		list := strings.Join(shown, ", ")
+		if extra := len(names) - len(shown); extra > 0 {
+			list += fmt.Sprintf(", +%d more", extra)
+		}
+		kind := "test"
+		if hidden {
+			kind = "hidden test"
+		}
+		if len(names) > 1 {
+			kind += "s"
+		}
+		return fmt.Sprintf("%s %s failed", kind, list)
+	}
+	if strings.Contains(output, "[build failed]") || strings.Contains(output, "[setup failed]") {
+		if m := goErrorRE.FindString(output); m != "" {
+			return "build failed: " + m
+		}
+		return "build failed"
+	}
+
+	reason := "verify.sh failed"
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && exitErr.ExitCode() >= 0 {
+		reason = fmt.Sprintf("verify.sh exit %d", exitErr.ExitCode())
+	}
+	if line := firstLine(output); line != "" {
+		reason += ": " + line
+	}
+	return reason
 }
 
 // verifyEnv is the environment for verify.sh: the current one without the Go

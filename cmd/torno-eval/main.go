@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"sync"
@@ -29,6 +31,10 @@ const (
 	// rate-limit, so the same model is not asked to run twice at once.
 	defaultPerModel = 1
 )
+
+// exitUsage is the exit code of a bad command line (EX_USAGE), the one torno
+// uses.
+const exitUsage = 64
 
 // heartbeatInterval is how often a run that is still going reports its elapsed
 // time.
@@ -85,18 +91,29 @@ type job struct {
 // every scenario against every model — up to -j runs in flight, and no more
 // than --per-model runs of the same model — and writes the JSONL report and the
 // summary table. A failed run belongs to the report: only a bad command line
-// (exit 2) or a setup error (exit 1) fails the command.
+// (exit 64) or a setup error (exit 1) fails the command.
 func run(args []string, stdout, stderr io.Writer) int {
 	opt, err := parse(args, stderr)
 	switch {
 	case errors.Is(err, flag.ErrHelp):
+		fmt.Fprint(stdout, helpText)
+		return 0
+	case errors.Is(err, errVersion):
+		info, ok := debug.ReadBuildInfo()
+		fmt.Fprintln(stdout, versionLine(info, ok))
 		return 0
 	case err != nil:
-		return 2
+		return exitUsage
 	}
 	scs, err := scenarios(opt.Tasks)
 	if err != nil {
 		fmt.Fprintf(stderr, "torno-eval: %v\n", err)
+		return 1
+	}
+	// A missing torno binary is one setup error, not one failed run per
+	// scenario.
+	if _, err := exec.LookPath(tornoCommand(opt.Torno)); err != nil {
+		fmt.Fprintf(stderr, "torno-eval: torno binary: %v\n", err)
 		return 1
 	}
 	path, err := reportPath(opt.JSONL, time.Now())
@@ -113,9 +130,6 @@ func run(args []string, stdout, stderr io.Writer) int {
 	// Several runs write to stderr at the same time; wrapping it keeps each
 	// progress, heartbeat or forwarded line whole.
 	errw := &syncWriter{w: stderr}
-	if path != "" {
-		fmt.Fprintln(errw, st.bold("torno-eval: writing results to "+path))
-	}
 
 	// After a signal every run in flight is cancelled; the runs already done
 	// keep their results, and the runs still queued fail at once instead of
@@ -131,6 +145,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	// so the labels and the report stay deterministic whatever the finish
 	// order.
 	total := len(scs) * len(models)
+	fmt.Fprintln(errw, st.bold(startLine(len(scs), len(models), min(opt.Jobs, total), path)))
 	queue := make([]job, 0, total)
 	for _, sc := range scs {
 		for _, model := range models {
@@ -144,14 +159,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 	rep := eval.NewReporter(out)
 	runJob := func(j job) {
-		fmt.Fprintln(errw, st.bold(j.label+": running..."))
-
 		o := eval.Options{
 			Torno: opt.Torno, TornoArgs: opt.TornoArgs, Models: []string{j.model},
 			MaxTurns: opt.MaxTurns, MaxCostUSD: opt.MaxCost, Timeout: opt.Timeout,
 		}
 		stopBeat := func() {}
 		if opt.Verbose {
+			// Quiet by default: a run says nothing until it ends.
+			fmt.Fprintln(errw, st.bold(j.label+": running..."))
 			o.OnStderr = prefixed(errw, verbosePrefix(j.idx, total, j.scenario.Name, j.model))
 		} else {
 			stopBeat = heartbeat(errw, j.label, time.Now(), heartbeatInterval)
@@ -177,6 +192,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if path != "" {
 		fmt.Fprintln(errw, st.bold("torno-eval: results in "+path))
 	}
+	fmt.Fprintln(errw)
 	// The table is for a human, so it goes to stderr: stdout stays a clean
 	// JSONL stream when no --jsonl file was given. The reporter holds the runs
 	// in queue order, so the rows do not follow the finish order either.
@@ -265,24 +281,75 @@ func (s *syncWriter) Write(p []byte) (int, error) {
 	return s.w.Write(p)
 }
 
+// maxReason is the most runes of a failure reason a progress line shows; the
+// whole error stays in the JSONL report.
+const maxReason = 100
+
 // progress writes the one-line report of a finished run: its place in the
-// queue, the scenario, the model, pass or fail, turns, cost, elapsed time,
-// tokens and, on a failure, the first line of the reason. The label is the one
-// the run was queued with, so interleaved lines stay readable. The table and
-// the progress lines are for a human, so they go to stderr: stdout stays a
-// clean JSONL stream when no --jsonl file was given.
+// queue, the scenario, the model, PASS or FAIL, turns, cost, elapsed time and,
+// on a failure, the short reason. The label is the one the run was queued
+// with, so interleaved lines stay readable. The table and the progress lines
+// are for a human, so they go to stderr: stdout stays a clean JSONL stream when
+// no --jsonl file was given.
 func progress(w io.Writer, st styler, label string, r eval.Result) {
-	verdict := st.fail("fail")
+	verdict := st.fail("FAIL")
 	if r.Pass {
-		verdict = st.pass("pass")
+		verdict = st.pass("PASS")
 	}
-	line := fmt.Sprintf("%s: %s %d turns $%.4f %s in=%d out=%d cached=%d",
-		label, verdict, r.Turns, r.Usage.CostUSD,
-		elapsed(r.Duration), r.Usage.InputTokens, r.Usage.OutputTokens, r.Usage.CachedTokens)
+	line := fmt.Sprintf("%s: %s %d turns $%.4f %s",
+		label, verdict, r.Turns, r.Usage.CostUSD, eval.FormatDuration(r.Duration))
 	if !r.Pass {
-		line += ": " + firstLine(r.Error)
+		line += " - " + shorten(failureReason(r), maxReason)
 	}
 	fmt.Fprintln(w, line)
+}
+
+// failureReason is the reason shown for a failed run: its Reason, or the first
+// line of its Error when the run has none.
+func failureReason(r eval.Result) string {
+	if r.Reason != "" {
+		return r.Reason
+	}
+	if line := firstLine(r.Error); line != "" {
+		return line
+	}
+	return "failed"
+}
+
+// shorten cuts s to at most n runes, marking the cut with an ellipsis.
+func shorten(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n-1]) + "…"
+}
+
+// startLine is the one line a run opens with: what is about to run.
+func startLine(scenarios, models, inFlight int, path string) string {
+	line := fmt.Sprintf("torno-eval: %s x %s = %s, %d in flight",
+		plural(scenarios, "scenario"), plural(models, "model"), plural(scenarios*models, "run"), inFlight)
+	if path != "" {
+		line += ", results to " + path
+	}
+	return line
+}
+
+// plural renders n and the noun, with an s when n is not 1.
+func plural(n int, noun string) string {
+	if n == 1 {
+		return fmt.Sprintf("%d %s", n, noun)
+	}
+	return fmt.Sprintf("%d %ss", n, noun)
+}
+
+// tornoCommand is the torno binary a run starts: the one --torno names, or
+// "torno" from PATH.
+func tornoCommand(torno string) string {
+	if torno == "" {
+		return "torno"
+	}
+	return torno
 }
 
 // runLabel is the "[i/N] scenario model" label of a run's lines.
@@ -328,7 +395,7 @@ func heartbeat(w io.Writer, label string, start time.Time, interval time.Duratio
 			case <-done:
 				return
 			case <-t.C:
-				fmt.Fprintf(w, "%s: still running (%s)\n", label, elapsed(time.Since(start)))
+				fmt.Fprintf(w, "%s: still running (%s)\n", label, eval.FormatDuration(time.Since(start)))
 			}
 		}
 	}()
@@ -336,11 +403,6 @@ func heartbeat(w io.Writer, label string, start time.Time, interval time.Duratio
 		close(done)
 		<-finished
 	}
-}
-
-// elapsed renders a run duration for a progress line: 1.2s, 2m30s, 1h0m0s.
-func elapsed(d time.Duration) string {
-	return d.Round(100 * time.Millisecond).String()
 }
 
 // firstLine returns the first line of s, trimmed.
@@ -392,52 +454,172 @@ func useColor(w io.Writer) bool {
 	return isTTY(w)
 }
 
-// parse reads the command line and writes the usage and the diagnostics of a
-// bad command line to errw.
+// errVersion is the error of parse when --version asked for the version.
+var errVersion = errors.New("version requested")
+
+// helpText is the usage of torno-eval, laid out like the help of torno.
+var helpText = fmt.Sprintf(`torno-eval: run the evaluation scenarios against one or more models.
+
+usage:
+  torno-eval [flags]
+  torno-eval --version
+
+What to run:
+  --tasks DIR          scenario root: one directory per scenario (default: %s)
+  --models LIST        comma-separated models, aliases or raw ids
+                       (default: the model torno is configured with)
+  --torno PATH         torno binary (default: torno from PATH)
+  --torno-arg ARG      extra torno argument (repeatable)
+                       (default: %s)
+
+Budget:
+  --max-turns N        model calls per run (default: %d)
+  --max-cost USD       dollar budget per run (default: %g)
+  --timeout DURATION   limit for each torno run and verify.sh, e.g. 10m (default: none)
+
+Parallelism:
+  -j N                 runs in flight (default: one per model)
+  --per-model N        most runs of the same model at once (default: %d)
+
+Output:
+  --jsonl FILE         results file, - for stdout
+                       (default: ~/%s/eval-<timestamp>.jsonl)
+  -v, --verbose        also print a start line and the live stderr of each run
+  -V, --version        print the version and exit
+  -h, --help           show this help
+
+Quiet by default: stderr gets one line per finished run (PASS or FAIL, turns,
+cost, time and, on a failure, the reason) and a summary table with the total
+cost. stdout only carries the JSONL report, with --jsonl -.
+
+Exit codes:
+  0    the harness ran (failed runs are in the report)
+  1    setup error
+  64   usage error
+`, defaultTasks, tornoArgsHelp(), defaultMaxTurns, defaultMaxCost, defaultPerModel, resultsDir)
+
+// versionLine returns the one-line output of --version: the module version
+// ("devel" when unknown) and the short vcs revision, marked dirty when the
+// tree had local changes.
+func versionLine(info *debug.BuildInfo, ok bool) string {
+	version := "devel"
+	var rev string
+	var dirty bool
+	if ok && info != nil {
+		if v := info.Main.Version; v != "" && v != "(devel)" {
+			version = v
+		}
+		for _, s := range info.Settings {
+			switch s.Key {
+			case "vcs.revision":
+				rev = s.Value
+			case "vcs.modified":
+				dirty = s.Value == "true"
+			}
+		}
+	}
+	if len(rev) > 7 {
+		rev = rev[:7]
+	}
+	switch {
+	case rev == "":
+		return "torno-eval " + version
+	case dirty:
+		return fmt.Sprintf("torno-eval %s (%s, dirty)", version, rev)
+	}
+	return fmt.Sprintf("torno-eval %s (%s)", version, rev)
+}
+
+// parseError rewrites the flag package's errors the way torno does: it echoes
+// the token as typed (--bogus, not -bogus) and says "value" instead of
+// "argument".
+func parseError(err error, args []string) error {
+	msg := err.Error()
+	if name, ok := strings.CutPrefix(msg, "flag provided but not defined: -"); ok {
+		return fmt.Errorf("unknown flag: %s", flagToken(args, name, false))
+	}
+	if name, ok := strings.CutPrefix(msg, "flag needs an argument: -"); ok {
+		return fmt.Errorf("flag needs a value: %s", flagToken(args, name, true))
+	}
+	return err
+}
+
+// flagToken finds in args the flag token the user typed for name, without any
+// "=value". An unknown flag is the first match; a flag missing its value is the
+// last argument, so the last match. It falls back to the single-dash form.
+func flagToken(args []string, name string, last bool) string {
+	found := ""
+	for _, a := range args {
+		if a == "--" {
+			break
+		}
+		if !strings.HasPrefix(a, "-") {
+			continue
+		}
+		tok, _, _ := strings.Cut(a, "=")
+		if strings.TrimLeft(tok, "-") == name {
+			found = tok
+			if !last {
+				break
+			}
+		}
+	}
+	if found == "" {
+		return "-" + name
+	}
+	return found
+}
+
+// parse reads the command line. A bad command line is reported on errw — one
+// error line and the hint to -h, as torno does — and returned as the error;
+// -h is flag.ErrHelp and --version is errVersion, with nothing written.
 func parse(args []string, errw io.Writer) (options, error) {
 	fs := flag.NewFlagSet("torno-eval", flag.ContinueOnError)
-	fs.SetOutput(errw)
-	fs.Usage = func() {
-		fmt.Fprintln(errw, "usage: torno-eval [flags]")
-		fmt.Fprintln(errw)
-		fs.PrintDefaults()
-	}
+	fs.SetOutput(io.Discard)
+	fs.Usage = func() {}
 	var (
-		models   = fs.String("models", "", "comma-separated `models` (default: the model torno is configured with)")
-		tasks    = fs.String("tasks", defaultTasks, "scenario root `dir`")
-		torno    = fs.String("torno", "", "`path` of the torno binary (default: torno from PATH)")
-		maxTurns = fs.Int("max-turns", defaultMaxTurns, "model calls per run")
-		maxCost  = fs.Float64("max-cost", defaultMaxCost, "dollar budget per run")
-		jobs     = fs.Int("j", 0, "runs in flight (0: one per model)")
-		perModel = fs.Int("per-model", defaultPerModel, "most runs of the same model at once")
-		jsonl    = fs.String("jsonl", "", "results `file`, - for stdout (default: ~/"+resultsDir+"/eval-<timestamp>.jsonl)")
-		timeout  = fs.Duration("timeout", 0, "limit for each torno run and verify.sh (0: none)")
+		models   = fs.String("models", "", "")
+		tasks    = fs.String("tasks", defaultTasks, "")
+		torno    = fs.String("torno", "", "")
+		maxTurns = fs.Int("max-turns", defaultMaxTurns, "")
+		maxCost  = fs.Float64("max-cost", defaultMaxCost, "")
+		jobs     = fs.Int("j", 0, "")
+		perModel = fs.Int("per-model", defaultPerModel, "")
+		jsonl    = fs.String("jsonl", "", "")
+		timeout  = fs.Duration("timeout", 0, "")
+		version  = fs.Bool("version", false, "")
 		verbose  bool
 		tornoArg stringList
 	)
-	fs.BoolVar(&verbose, "v", false, "forward each run's stderr, prefixed with its run label")
-	fs.BoolVar(&verbose, "verbose", false, "alias of -v")
-	fs.Var(&tornoArg, "torno-arg",
-		"extra torno `argument`, repeatable (default: "+tornoArgsHelp()+")")
+	fs.BoolVar(&verbose, "v", false, "")
+	fs.BoolVar(&verbose, "verbose", false, "")
+	fs.BoolVar(version, "V", false, "")
+	fs.Var(&tornoArg, "torno-arg", "")
 	if err := fs.Parse(args); err != nil {
-		return options{}, err
+		if errors.Is(err, flag.ErrHelp) {
+			return options{}, err
+		}
+		return options{}, badUsage(errw, parseError(err, args))
+	}
+	if *version {
+		return options{}, errVersion
 	}
 	if fs.NArg() > 0 {
-		return options{}, badUsage(errw, "unexpected argument %q", fs.Arg(0))
+		return options{}, badUsage(errw, fmt.Errorf("unexpected argument %q", fs.Arg(0)))
 	}
 	switch {
 	case *maxTurns < 0:
-		return options{}, badUsage(errw, "--max-turns must not be negative")
+		return options{}, badUsage(errw, fmt.Errorf("invalid --max-turns %d: must be >= 0", *maxTurns))
 	case *maxCost < 0:
-		return options{}, badUsage(errw, "--max-cost must not be negative")
+		return options{}, badUsage(errw, fmt.Errorf("invalid --max-cost %v: must be >= 0", *maxCost))
 	case *timeout < 0:
-		return options{}, badUsage(errw, "--timeout must not be negative")
+		return options{}, badUsage(errw, fmt.Errorf("invalid --timeout %v: must be >= 0", *timeout))
 	case *tasks == "":
-		return options{}, badUsage(errw, "--tasks must not be empty")
+		return options{}, badUsage(errw, errors.New("invalid --tasks: must not be empty"))
 	case *jobs < 0:
-		return options{}, badUsage(errw, "-j must not be negative")
+		return options{}, badUsage(errw, fmt.Errorf("invalid -j %d: must be >= 0", *jobs))
 	case *perModel < 1:
-		return options{}, badUsage(errw, "--per-model must be at least 1")
+		return options{}, badUsage(errw, fmt.Errorf("invalid --per-model %d: must be >= 1", *perModel))
 	}
 	// Without --torno-arg the run gets the permissions a scenario needs.
 	if len(tornoArg) == 0 {
@@ -475,10 +657,9 @@ type stringList []string
 func (s *stringList) String() string     { return strings.Join(*s, ",") }
 func (s *stringList) Set(v string) error { *s = append(*s, v); return nil }
 
-// badUsage reports a value the flag package cannot check and returns it as the
-// error of parse.
-func badUsage(errw io.Writer, format string, args ...any) error {
-	err := fmt.Errorf(format, args...)
+// badUsage reports a bad command line on errw and returns err as the error of
+// parse.
+func badUsage(errw io.Writer, err error) error {
 	fmt.Fprintf(errw, "torno-eval: %v\n", err)
 	fmt.Fprintln(errw, "run 'torno-eval -h' for usage")
 	return err

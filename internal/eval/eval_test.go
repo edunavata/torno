@@ -278,6 +278,98 @@ func TestRunMaxTurns(t *testing.T) {
 	}
 }
 
+// TestRunReason checks the short Reason of each kind of failure and that a
+// pass has none. The Error of the report is not touched by the Reason.
+func TestRunReason(t *testing.T) {
+	requireTools(t)
+	hiddenFail := "#!/usr/bin/env bash\necho 'FAIL: x'\necho '--- FAIL: TestHiddenOne (0.00s)'\n" +
+		"echo '    --- FAIL: TestHiddenOne/sub (0.00s)'\necho '--- FAIL: TestHiddenTwo (0.00s)'\nexit 1\n"
+	buildFail := "#!/usr/bin/env bash\necho '# example.com/x'\necho './x.go:3:2: undefined: foo'\n" +
+		"echo 'FAIL example.com/x [build failed]'\nexit 1\n"
+	tests := []struct {
+		name   string
+		verify string // verify.sh body; empty keeps the passing one
+		body   string // torno stub body
+		opt    Options
+		want   string
+	}{
+		{"pass", "", stream(passStream) + "exit 0\n", Options{}, ""},
+		{"hidden tests", hiddenFail, stream(passStream) + "exit 0\n", Options{}, "hidden tests TestHiddenOne, TestHiddenTwo failed"},
+		{
+			"other tests",
+			"#!/usr/bin/env bash\necho '--- FAIL: TestSomething (0.00s)'\nexit 1\n",
+			stream(passStream) + "exit 0\n", Options{}, "test TestSomething failed",
+		},
+		{"build failure", buildFail, stream(passStream) + "exit 0\n", Options{}, "build failed: ./x.go:3:2: undefined: foo"},
+		{
+			"exit code", "#!/usr/bin/env bash\necho 'line one'\necho 'line two'\nexit 7\n",
+			stream(passStream) + "exit 0\n", Options{}, "verify.sh exit 7: line one",
+		},
+		{"max turns", "", stream(maxTurnsStream) + "exit 2\n", Options{}, "max turns reached (30)"},
+		{
+			"torno error", "",
+			stream(`{"type":"result","subtype":"error_during_execution","is_error":true,"error":"provider down\nmore","num_turns":1}`) + "exit 1\n",
+			Options{}, "torno exit 1: provider down",
+		},
+		{
+			"torno error without message", "",
+			stream(`{"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":1}`) + "exit 1\n",
+			Options{}, "torno exit 1: torno reported an error",
+		},
+		{"cost budget", "", stream(overBudgetResult) + "exit 0\n", Options{MaxCostUSD: 0.01}, "cost budget exceeded ($0.01)"},
+		{"no result line", "", "exit 3\n", Options{}, "no result line in stream"},
+		{"torno timeout", "", "sleep 10\n", Options{Timeout: 200 * time.Millisecond}, "torno timed out"},
+		{
+			"verify timeout", "#!/usr/bin/env bash\nsleep 10\n",
+			stream(passStream) + "exit 0\n", Options{Timeout: 500 * time.Millisecond}, "verify.sh timed out",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sc := writeScenario(t, t.TempDir(), "s")
+			logPaths(t)
+			if tt.verify != "" {
+				writeFile(t, filepath.Join(sc.Dir, "verify.sh"), tt.verify)
+			}
+			tt.opt.Torno, tt.opt.Models = fakeTorno(t, tt.body), []string{"m"}
+			rs := Run(context.Background(), sc, tt.opt)
+			if len(rs) != 1 {
+				t.Fatalf("Run returned %d results, want 1", len(rs))
+			}
+			r := rs[0]
+			if tt.want == "" {
+				if !r.Pass || r.Reason != "" {
+					t.Errorf("Pass/Reason = %v/%q, want a pass without a reason", r.Pass, r.Reason)
+				}
+				return
+			}
+			if r.Pass || !strings.Contains(r.Reason, tt.want) {
+				t.Errorf("Pass/Reason = %v/%q, want a failure with %q", r.Pass, r.Reason, tt.want)
+			}
+			if strings.Contains(r.Reason, "\n") {
+				t.Errorf("Reason = %q, want one line", r.Reason)
+			}
+			if r.Error == "" {
+				t.Error("Error is empty on a failed run")
+			}
+		})
+	}
+}
+
+// TestRunCancelledReason checks that a run that starts cancelled fails with a
+// reason.
+func TestRunCancelledReason(t *testing.T) {
+	requireTools(t)
+	sc := writeScenario(t, t.TempDir(), "s")
+	logPaths(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	rs := Run(ctx, sc, Options{Torno: fakeTorno(t, stream(passStream)), Models: []string{"m"}})
+	if len(rs) != 1 || rs[0].Pass || rs[0].Reason == "" {
+		t.Fatalf("Run = %+v, want one failed result with a reason", rs)
+	}
+}
+
 // TestRunCostBudget checks that a streamed cost above the budget stops the run.
 func TestRunCostBudget(t *testing.T) {
 	requireTools(t)
