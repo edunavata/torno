@@ -12,6 +12,7 @@ How a task (Tn in TASKS.md) is executed by the agent, and what the human does.
 - Inside torno's sandbox `.git` is read-only and there is no network.
 - The human runs git: `worktree add`, `commit`, `rebase`, `push`, CI wait, `scripts/close-task.sh`.
 - torno only edits code and runs `make check`.
+- `make check` includes shellcheck over `scripts/*.sh` and `eval/tasks/*/verify.sh`.
 
 ## Launch
 

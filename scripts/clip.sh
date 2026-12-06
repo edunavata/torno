@@ -22,7 +22,9 @@ elif [ -w /dev/tty ]; then
 	b64=$(base64 -w0 <"$tmp" 2>/dev/null || true)
 	seq=$(printf '\033]52;c;%s\007' "$b64")
 	if [ -n "${TMUX:-}" ]; then
-		seq=$(printf '\033Ptmux;\033%s\033\\' "$seq")
+		# \\ is a single backslash in printf: write it as \134 so shellcheck
+		# (SC1003) does not read the DCS terminator as a quoting mistake.
+		seq=$(printf '\033Ptmux;\033%s\033\134' "$seq")
 	fi
 	if [ -n "$b64" ] && printf '%s' "$seq" >/dev/tty 2>/dev/null; then
 		copied="OSC 52"
