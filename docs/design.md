@@ -2,7 +2,21 @@
 
 Dec 4, 2026 · @Edu
 
-v0 is a headless Go core that speaks Chat Completions with OpenRouter and emits events that the TUI and evaluation harness will later consume. It is built in three milestones, followed by sandboxing, evaluation, and the TUI. Almost all decisions follow what Claude Code, Codex, OpenCode, and Crush already do; where they differ, the rationale is explained in section 1.
+v0 is a headless Go core that speaks Chat Completions with OpenRouter and emits events that any consumer can subscribe to. It is built in three milestones, followed by sandboxing and evaluation. Almost all decisions follow what Claude Code, Codex, OpenCode, and Crush already do; where they differ, the rationale is explained in section 1.
+
+## 0. Identity
+
+torno is an agent for unattended work: cheap, safe, and measurable. You hand it a task and can trust the result. It is not a chat app; nobody watches the loop, so the loop has to be right.
+
+1. **Safe without supervision by default.** An OS sandbox, strict permissions, and protected paths that no allow rule can bypass.
+2. **Honest cost.** Every token and every cent counted, a per-run budget, free models first with fallback, and careful prompt caching.
+3. **Measurable.** The evaluation harness is built in; the model choice is tested on real tasks, not assumed.
+4. **Small and auditable.** Readable in an afternoon; trust comes from being reviewable, not from being large.
+5. **Stable contract for scripts.** `-p`, JSON output, and documented exit codes: a composable Unix piece, not an app.
+
+Rule: a feature that does not strengthen one of these pillars does not go in. Go helps — a static binary and cheap concurrency for parallel runs — but it is not itself the differentiator. Non-goal: competing with Claude Code, Codex, or OpenCode on features.
+
+**Role in the multi-agent harness** (a separate project): the default executor for bounded low and medium risk tasks, overflow when the flat-rate agents run out of quota, the reference adapter contract, and the source of model routing data through `torno-eval`. Where sections 1 to 3 still describe a TUI or subagents inside torno, this section and section 4 win.
 
 ## Decision summary
 
@@ -15,11 +29,11 @@ v0 is a headless Go core that speaks Chat Completions with OpenRouter and emits 
 | Context | Compaction at 80% with structured summary | OpenCode, Goose, Claude Code |
 | Instructions | AGENTS.md from repo root down to current directory | AAIF standard, Codex |
 | Sessions | Append-only JSONL, resumable | Claude Code, Codex |
-| Undo | Copy each file before editing; `/rewind` with the TUI | Claude Code |
+| Undo | Copy each file before editing; `/rewind` with a minimal interactive mode | Claude Code |
 | Permissions | Modes and allow/ask/deny rules; protected paths | Claude Code, Codex |
 | Sandbox | Bubblewrap and Seatbelt, in the milestone after v0 | Claude Code, Codex |
 | Configuration | Layered TOML; API keys only via environment variable | Codex |
-| TUI | Bubble Tea v2 | Crush |
+| TUI | Not in torno; the TUI belongs to the separate harness (section 0) | Crush |
 | Platforms | Linux and macOS; Windows via WSL2 | Claude Code |
 
 ## 1. State of the art by piece
@@ -411,22 +425,26 @@ Your initial list is confirmed in full, with four additions that reference agent
 
 ## 4. Milestone roadmap
 
-Six milestones up to the TUI, each with a verifiable "done" criterion. The first three form the headless v0; none starts until the previous one passes its tests.
+Each milestone has a verifiable "done" criterion. The first three form the headless v0; none starts until the previous one passes its tests.
 
-1. **H1. Provider and read-only loop.** TOML config, model catalog, Chat Completions client with SSE, retries, and cost. Loop with `read`, `glob`, and `grep` tools. `-p` mode with text and json output. `slog` logs.
+1. **H1. Provider and read-only loop.** TOML config, model catalog, Chat Completions client with SSE, retries, and cost. Loop with `read`, `glob`, and `grep` tools. `-p` mode with text and json output. `slog` logs. Done.
    - Done when: `torno -p "what does this repo do?"` answers with a free model and displays tokens and cost; loop tests pass with a fake provider; Ctrl+C stops streaming without corrupting history.
-2. **H2. Writing, bash, and permissions.** `edit`, `write`, and `bash` tools with timeout and truncation. Full permission engine with compound command parsing. JSONL sessions with `--resume` and `--continue`. File backups before editing. AGENTS.md.
+2. **H2. Writing, bash, and permissions.** `edit`, `write`, and `bash` tools with timeout and truncation. Full permission engine with compound command parsing. JSONL sessions with `--resume` and `--continue`. File backups before editing. AGENTS.md. Done.
    - Done when: the agent fixes a broken test in a sample repo in `-p` mode with `--allow "Bash(go test *)"`; a deny blocks `git push` even after `&&`; an interrupted session resumes cleanly.
-3. **H3. Robustness.** Model fallback, malformed tool calls, context too long, automatic compaction and `/compact`, caching with `session_id` and `cache_control`, `stream-json` output, HTTP dump.
-   - Done when: recorded-response tests exist for 429, mid-stream error, invalid JSON arguments, and exceeded context; a long session compacts automatically and keeps working. **v0 ends here.**
-4. **H4. OS sandbox, step A.** `Shell` implementation with bubblewrap on Linux and Seatbelt on macOS: writes allowed only in the working directory and `/tmp`, networking enabled or disabled.
+   - The T20 final review of this milestone is covered by T21–T28 and T54.
+3. **H3. Robustness.** Model fallback, malformed tool calls, context too long, automatic compaction and `/compact`, caching with `session_id` and `cache_control`, `stream-json` output, HTTP dump. Done. **v0 ends here.**
+   - Done when: recorded-response tests exist for 429, mid-stream error, invalid JSON arguments, and exceeded context; a long session compacts automatically and keeps working.
+4. **H4. OS sandbox, step A.** `Shell` implementation with bubblewrap on Linux and Seatbelt on macOS: writes allowed only in the working directory and `/tmp`, networking enabled or disabled. Done on Linux; Seatbelt planned (D-018).
    - Done when: a command writing to `~` fails inside the sandbox, and one using the network fails when networking is disabled.
-5. **H5. Evaluation harness.** `torno-eval` with 5 to 10 tasks, running against several models and producing a results table with cost.
-   - Done when: a full run against the two free models and one cheap model costs under $0.50 and produces the table.
-6. **H6. TUI.** Bubble Tea v2: markdown conversation, collapsible tool calls, permission dialog, status bar with model, used context, and cost, Esc cancellation, and code `/rewind`.
-   - Done when: everything `-p` can do works from the TUI, and the TUI imports nothing from `agent` except events and `Run`.
+5. **H5. Evaluation harness.** `torno-eval` with 5 to 10 tasks, running against several models and producing a results table with cost. Done (T46–T52).
+   - Done when: a full run against the two free models and one cheap model costs under $0.50 and produces the table. The first run cost under $0.03 (D-026); a re-eval on 2026-12-06 had `nemotron-free` and `gemma-free` pass 5/5 each.
+6. **H5b. Verbose output.** `-v` for `torno -p` and one progress line per run for `torno-eval`, all on stderr. Done (T53).
+7. **H6. Efficient reading for cheap models.** An `outline <file>` tool that returns functions, types, the first docstring line and line numbers — Go through `go/ast`, any other language through a regex heuristic, no cgo — then reading by symbol, `refs`, and a token-budgeted repo map. References: Aider's repo map and the LSP tools of Serena and OpenCode.
+   - Enters only if an A/B eval shows fewer tokens at an equal pass rate: measure first, then build.
 
-After that, in whatever order is most useful: MCP client, subagents, hooks, skills, and sandbox networking with a domain allowlist.
+**The TUI is not a milestone of torno.** It is removed from this roadmap: the TUI belongs to the separate multi-agent harness, after its core. torno keeps at most a minimal interactive mode; `-p` remains the interface.
+
+After H6, in whatever order is most useful, and each only if it passes the pillar rule of section 0: MCP client, hooks, skills, and sandbox networking with a domain allowlist. Subagents are out: orchestrating several agents is the harness's job, not the executor's.
 
 I put the sandbox before evaluation because you asked to have it early and it is a small, isolated piece. If you prefer measuring models sooner, H4 and H5 can be swapped at no cost: neither depends on the other.
 

@@ -6,7 +6,7 @@
 ![Go 1.27](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go&logoColor=white)
 
 > [!NOTE]
-> torno is a personal project. Today it is headless only (`torno -p`); the TUI is milestone H6 and is not written yet.
+> torno is a personal project. It is headless only (`torno -p`); the TUI belongs to the separate multi-agent harness, not here. See `docs/design.md` §0.
 
 ## Why torno
 
@@ -72,8 +72,9 @@ From a clone, `make check` runs exactly what CI runs (gofmt, vet, build for Linu
 | Headless `text` / `json` / `stream-json`, semantic exit codes | done | `internal/ui/headless` |
 | `-v` verbose event log | done | `internal/ui/headless` |
 | Evaluation harness `torno-eval` + 5 starter scenarios | done | `internal/eval`, `eval/tasks` |
-| TUI (Bubble Tea v2), `/compact`, `/rewind` | planned (H6) | `docs/design.md` §4 |
-| MCP client, subagents, hooks, skills, domain-allowlisted sandbox networking | planned | `docs/design.md` §4 |
+| Efficient reading for cheap models (`outline`, read by symbol, repo map) | next milestone (H6) | `docs/design.md` §4 |
+| MCP client, hooks, skills, domain-allowlisted sandbox networking | planned | `docs/design.md` §4 |
+| TUI (Bubble Tea v2) | moved to the separate multi-agent harness | `docs/design.md` §0 |
 
 ## Architecture
 
@@ -206,17 +207,18 @@ From `docs/design.md` §4 and `TASKS.md`:
 | Milestone | State |
 | --- | --- |
 | H1 Provider and read-only loop | done |
-| H2 Writing, bash, and permissions | done; final review T20 pending |
+| H2 Writing, bash, and permissions | done; the final review was covered by T21–T28 and T54 |
 | H2b Hardening before the TUI | done |
 | H3a Reasoning effort and cost guards | done |
 | H3 Compaction and robustness (v0 ends here) | done |
 | H4 OS sandbox | done on Linux (bubblewrap); macOS Seatbelt planned |
-| H5 Evaluation harness | done (T46–T52; first run recorded as D-026) |
+| H5 Evaluation harness | done (T46–T52; first run as D-026, re-eval 2026-12-06: nemotron-free and gemma-free 5/5 each) |
 | H5b Verbose output | done |
-| H6 TUI (Bubble Tea v2) | planned |
-| After H6: MCP client, subagents, hooks, skills, sandbox networking with a domain allowlist | planned |
+| H6 Efficient reading for cheap models (`outline`, read by symbol, repo map) | next |
+| After H6: MCP client, hooks, skills, sandbox networking with a domain allowlist — each only if it passes the pillar rule; no subagents | planned |
+| TUI | moved to the separate multi-agent harness |
 
-Open backlog items in `TASKS.md`: T54 (permission follow-up on `sh -c`, `xargs`, `find -exec`), `torno models` and `/model`, `/rewind`, eval scenarios taken from real torno tasks.
+Open backlog items in `TASKS.md`: friendlier eval scenarios taken from real tasks; choosing a mid-tier model (now competing with cached Sonnet); more providers with free tiers (e.g. Groq); `torno models` and model selection; `close-task.sh` rebuilding `torno-stable` after each close; `/rewind`.
 
 <details>
 <summary><b>Development</b></summary>

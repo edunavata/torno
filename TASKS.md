@@ -33,7 +33,7 @@ Compaction is H3, not here.
 - [x] T20b External review fixes, each with a test: snapshot index truncates to valid prefix, syncs every append, errors on corrupt non-final line; preserve a completed tool result on later cancellation and mark it "(run cancelled afterwards)", while cancelled bash says "cancelled; the command may have partially run"; Repair drops orphan tool messages; document that FileState resets on resume; strip *_PASSWORD, *_PASS and *_URL values containing "@" from shell env. Done when: tests and `make check`. (Chat, after T19b)
 - [x] T20a Permission review fixes: shell write redirects checked via `decide("write", ...)`; normalize Bash rule words (unquoted, strip `command`/`env VAR=`/binary path, git global flags); drop read-only on braces, `~user`, unresolvable globs, and check `--opt=value` paths; protect `AGENTS.md`, `CLAUDE.md`, `.envrc`, `.github/workflows`, `.vscode` (incl. via symlinks); trailing `" *"` in `wildcard` matches zero args; document best-effort deny and `go test *` implications in `docs/design.md`. Done when: tests and `make check`. (after T19b)
 - [x] T20c Bash rule matching: git global options skipped generically (any `-` word before the subcommand), allow rules match the path-qualified binary only (`./git` does not inherit `Bash(git *)`). Done when: tests and `make check`. (after T20a)
-- [ ] T20 H2 review against "done" criteria + e2e with fake provider: fix broken test with `--allow "Bash(go test *)"`, deny blocks `git push` after `&&`, interrupted session resumes. (Chat, after all)
+- [x] T20 H2 review against "done" criteria + e2e with fake provider: fix broken test with `--allow "Bash(go test *)"`, deny blocks `git push` after `&&`, interrupted session resumes. (Chat, after all) — covered by T21–T28 and T54.
 
 Order: T10, T11, T12 | T13, T14, T15, T16 in parallel after their deps | T17, T18 | T19 | T20.
 
@@ -97,20 +97,34 @@ Decisions: docs/decisions.md. The orchestrator marks tasks [x] in one chore comm
 - [x] T51a hidden test data fix: the `_test.go` files a scenario grades with are written by `verify.sh` at check time into the copy, next to the candidate's module. They are not part of `repo/`, so the model under test never sees the checks that grade it. Covered by `TestScenariosUnsolvedFail` (the starting `repo/` copy fails its own hidden check). (during T51)
 - [x] T51b eval permissions: `torno-eval` passes `defaultTornoArgs` to `torno` — `--permission-mode acceptEdits`, `--allow Bash(go *)`, `--allow Bash(gofmt *)` — plus the repeatable `--torno-arg` override, so an unattended run can edit files and drive the Go toolchain without prompts. (during T51)
 - [x] T52 permission: decide bash file operations `rm`, `mv`, `cp`, `mkdir` and `touch` like writes on their path arguments, including `mv`/`cp` landing paths. Grant the automatic `acceptEdits` allowance only for bare, unwrapped commands with plain literal paths, no recursion or cp dereference, and no earlier `ln`, `mv`, `cp` or `cd`; resolve target-directory option values even when they start with `-`. Keep explicit Bash rule behavior, including default-mode `Bash(rm *)` for a plain in-root `rm x`. `rm` without a path or of the working directory itself asks. Done when: `TestFileOpsAcceptEdits`, `TestFileOpsOutsideRoot`, `TestFileOpsProtected`, `TestFileOpsDynamic`, `TestFileOpsRoot`, `TestFileOpsDefaultMode`, `TestFileOpsDefaultModeExplicitAllowKept`, `TestFileOpsSymlink` and `TestFileOpsReviewBypasses`. (after T51, found in the T51 run)
-- [ ] T54 permission follow-up: review `sh -c`, `xargs`, `find -exec`/`-delete`, and `nice` under explicit wrapper allows, including earlier link mutations hidden by a wrapper; fold `..` before symlink resolution; resolve the `[` glob mismatch. (T52 security review note)
+- [x] T54 permission follow-up: review `sh -c`, `xargs`, `find -exec`/`-delete`, and `nice` under explicit wrapper allows, including earlier link mutations hidden by a wrapper; fold `..` before symlink resolution; resolve the `[` glob mismatch. (T52 security review note) — closed by freezing the bash permission parser to simple literal cases.
 
 Order: T46 | T47 | T48, T50 in parallel | T49 | T51.
 
 ## H5b. Verbose output
 - [x] T53 internal/ui/headless + cmd/torno: `-v` / `--verbose` for `torno -p`. With it, headless writes to stderr (never stdout, so json and stream-json stay clean) one compact line per agent event, prefixed `HH:MM:SS`: assistant text and reasoning truncated to 200 chars on one line; `▸ tool <name> <command or compact JSON input, 200 chars>`; `✓ tool` or `✗ tool <error, 200 chars>` for results; retries, model fallbacks with prices, compactions (before→after tokens), permission denials, and usage at turn end. Consecutive text or reasoning deltas are collected into one line. Colors only when stderr is a TTY (`os.Stderr.Stat` `ModeCharDevice`), plain text otherwise. Without `-v` nothing changes. `torno-eval` prints one progress line to stderr per run (`[3/15] dedupe-slice coder: pass 8 turns $0.0012`). Done when: `TestVerboseWritesStderrOnly`, `TestVerboseNoColorWhenNotTTY`, `TestVerboseTruncates`, `TestNoVerboseUnchanged`, `TestRunPrintsProgress` and `make check`. Out of scope: HTTP dump, a progress format for machine consumption, TUI. (agent)
 
+## Tooling and polish (no milestone)
+- [x] T55 scripts: `run-task.sh` (worktree, one or two torno sessions, `make check`, report) and `clip.sh`.
+- [x] T56 headless: the `-v` tool result line names the tool.
+- [x] T57 ci: shellcheck over `scripts/*.sh` and `eval/tasks/*/verify.sh` in `make check` and CI.
+- [x] T58 docs: README rewrite with badges, the architecture diagram and the eval results.
+- [x] T59 permission: friendlier denial reasons, and exit 64 for command-line usage errors.
+- [x] T60 llm: explicit Anthropic prompt caching breakpoints through OpenRouter.
+- [x] T61 eval: UX polish for `torno-eval` and `run-task.sh`.
+- [ ] T62 run-task progress UX (in progress).
+
+## H6. Efficient reading for cheap models (docs/design.md §4 H6)
+Enters only if an A/B eval shows fewer tokens at an equal pass rate.
+- [ ] T66 `outline <file>` tool returning functions, types, the first docstring line and line numbers: Go via `go/ast`, other languages via a regex heuristic, no cgo. Then read by symbol, `refs`, and a token-budgeted repo map. References: Aider repo map, Serena/OpenCode LSP tools.
+
 ## Backlog (sin hito)
-- T54: permission: `..` plegado con filepath.Clean antes de resolver symlinks; `[!x]` Go vs bash en globs de cat/cd; sh -c / xargs / find -exec|-delete / nice con allow explícito del wrapper.
-  - Wrapper hiding an earlier link mutation (`nice ln -s`, `env ln -s`, `command ln -s`) triggers the `afterLink` guard and asks on subsequent path/redirect checks (`TestWrappedLnThenReadAsks`).
-- Línea ✓ de -v con nombre de la herramienta.
-- D-026: anotar que el fallo de nemotron vino de no poder hacer rm.
+- T64 docs-free task for Groq and other providers with free tiers (study).
+- T65 choose a mid-tier model (now competing with cached Sonnet).
+- T67 eval scenarios taken from real torno tasks (multi-file, by difficulty).
+- Wrapper hiding an earlier link mutation (`nice ln -s`, `env ln -s`, `command ln -s`) triggers the `afterLink` guard and asks on subsequent path/redirect checks (`TestWrappedLnThenReadAsks`).
 - doc-edit.sh: comprobar git limpio antes de empezar.
-- Escenarios de eval desde tareas reales de torno (multi-fichero, por dificultad).
-- `torno models`: listar/filtrar modelos OpenRouter (gratis+tools), `/model` en TUI, fijar cadena de fallback.
-- /rewind (RestoreTo existe sin uso; recortar también la conversación) con H6.
+- `torno models`: listar/filtrar modelos OpenRouter (gratis+tools), selección de modelo y cadena de fallback (y `/model` en el modo interactivo mínimo).
+- `close-task.sh`: rebuild `torno-stable` after each close.
+- /rewind (RestoreTo existe sin uso; recortar también la conversación) con el modo interactivo mínimo.
 - Harness SDD: ver docs/ideas/harness.md.
