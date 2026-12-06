@@ -219,9 +219,12 @@ session_dir="$state/torno/sessions/${wt//\//-}"
 
 # The flags every run gets. --model is passed per run, because the escalated
 # session runs another model.
-common=(--permission-mode acceptEdits --max-turns "$max"
-	--allow 'Bash(make check)' --allow 'Bash(go *)' --output-format json
-	--allow 'Bash(gofmt *)' --allow 'Bash(shellcheck *)' --allow 'Bash(make *)')
+common=(--permission-mode acceptEdits --max-turns "$max" --output-format json
+	--allow 'Bash(make check)' --allow 'Bash(make *)'
+	--allow 'Bash(gofmt *)' --allow 'Bash(shellcheck *)'
+	--allow 'Bash(go test *)' --allow 'Bash(go build *)' --allow 'Bash(go vet *)'
+	--allow 'Bash(go fmt *)' --allow 'Bash(go list *)' --allow 'Bash(go mod *)'
+	--allow 'Bash(go doc *)' --allow 'Bash(go version *)')
 if [ "$verbose" -eq 1 ]; then
 	common+=(-v)
 fi
@@ -368,7 +371,7 @@ run_line() {
 # preamble leads every prompt: a cheap model otherwise reads the paths:/tests:
 # header as a benchmark and spends its turns hunting for a hidden solution.
 # shellcheck disable=SC2016 # the backticks in the prompt are literal
-preamble='This is a real task in a real repository, not a benchmark: there is no hidden solution, commit or grader to find. `paths:` lists the only files you may change. `tests:` lists tests you must write and make pass. You cannot use git that writes, the network or files outside this directory; do not try. When done, make sure `make check` passes and summarize in short dry bullets: what changed, what was verified, what is left. No first person, no markdown emphasis. End the summary with one line `commit: <conventional commit message> (TN)`, replacing TN with the task id.'
+preamble='This is a real task in a real repository, not a benchmark: there is no hidden solution, commit or grader to find. `paths:` lists the only files you may change. `tests:` lists tests you must write and make pass. You cannot use git that writes, the network or files outside this directory; do not try. `go run`, `go generate` and `go tool` are not allowed: verify with `go test`. When done, make sure `make check` passes and summarize in short dry bullets: what changed, what was verified, what is left. No first person, no markdown emphasis. End the summary with one line `commit: <conventional commit message> (TN)`, replacing TN with the task id.'
 
 # run_torno <prompt> <json out> <label> <model> [note] runs one session in the
 # worktree with stdin closed, streams the verbose log, tracks the session log

@@ -741,7 +741,14 @@ func TestRunTaskAllowsVerifyTools(t *testing.T) {
 	log := f.argLog(t)
 	for _, want := range []string{
 		"--allow Bash(make check)",
-		"--allow Bash(go *)",
+		"--allow Bash(go test *)",
+		"--allow Bash(go build *)",
+		"--allow Bash(go vet *)",
+		"--allow Bash(go fmt *)",
+		"--allow Bash(go list *)",
+		"--allow Bash(go mod *)",
+		"--allow Bash(go doc *)",
+		"--allow Bash(go version *)",
 		"--allow Bash(gofmt *)",
 		"--allow Bash(shellcheck *)",
 		"--allow Bash(make *)",
@@ -749,6 +756,48 @@ func TestRunTaskAllowsVerifyTools(t *testing.T) {
 		if !strings.Contains(log, want) {
 			t.Errorf("torno did not receive %q:\n%s", want, log)
 		}
+	}
+	if strings.Contains(log, "--allow Bash(go *)") {
+		t.Errorf("torno still received the broad rule Bash(go *):\n%s", log)
+	}
+}
+
+// bashAllows returns every --allow Bash(...) rule of the argument log, as
+// "Bash(<command>)". The log is the arguments of every invocation, prompts
+// included, so the rules are cut out instead of searched for in the whole log.
+func bashAllows(log string) []string {
+	var rules []string
+	for _, chunk := range strings.Split(log, "--allow ") {
+		rule, _, ok := strings.Cut(chunk, ")")
+		if !ok || !strings.HasPrefix(rule, "Bash(") {
+			continue
+		}
+		rules = append(rules, rule+")")
+	}
+	return rules
+}
+
+// TestRunTaskNarrowGoAllows checks that the go rules of a run name only build and
+// inspection subcommands: a rule for go run, go generate or go tool would let an
+// unattended session execute uninspected code without a permission check.
+func TestRunTaskNarrowGoAllows(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	_, stderr, code := f.runTask(t, runRequest{task: 96, slug: "narrow-go"}, "")
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
+	}
+	log := f.argLog(t)
+	rules := bashAllows(log)
+	for _, bad := range []string{"go run", "go generate", "go tool"} {
+		for _, rule := range rules {
+			if rule == "Bash("+bad+")" || strings.HasPrefix(rule, "Bash("+bad+" ") {
+				t.Errorf("a run got the rule %q, which allows %q:\n%s", rule, bad, log)
+			}
+		}
+	}
+	if !strings.Contains(log, "--allow Bash(go test *)") {
+		t.Errorf("a run did not get the rule Bash(go test *):\n%s", log)
 	}
 }
 
@@ -772,7 +821,7 @@ func TestRunTaskQuiet(t *testing.T) {
 }
 
 // preamble is the text every prompt starts with.
-const preamble = "This is a real task in a real repository, not a benchmark: there is no hidden solution, commit or grader to find. `paths:` lists the only files you may change. `tests:` lists tests you must write and make pass. You cannot use git that writes, the network or files outside this directory; do not try. When done, make sure `make check` passes and summarize in short dry bullets: what changed, what was verified, what is left. No first person, no markdown emphasis. End the summary with one line `commit: <conventional commit message> (TN)`, replacing TN with the task id."
+const preamble = "This is a real task in a real repository, not a benchmark: there is no hidden solution, commit or grader to find. `paths:` lists the only files you may change. `tests:` lists tests you must write and make pass. You cannot use git that writes, the network or files outside this directory; do not try. `go run`, `go generate` and `go tool` are not allowed: verify with `go test`. When done, make sure `make check` passes and summarize in short dry bullets: what changed, what was verified, what is left. No first person, no markdown emphasis. End the summary with one line `commit: <conventional commit message> (TN)`, replacing TN with the task id."
 
 // TestRunTaskPromptPreamble checks that every run gets the preamble before the
 // spec text: run 1 with the spec alone, run 2 with the fresh-session text.

@@ -136,10 +136,11 @@ scripts/run-task.sh 55 run-task-script spec.md [--model M] [--max-turns T]
   branch `tN-<slug>` from `origin/main`, and stops if the directory or the branch
   already exists.
 - In the worktree it runs `torno -p <spec>` with `--permission-mode acceptEdits`,
-  `--max-turns T`, `--allow 'Bash(make check)'`, `--allow 'Bash(go *)'`,
-  `--allow 'Bash(gofmt *)'`, `--allow 'Bash(shellcheck *)'`,
-  `--allow 'Bash(make *)'`, `--output-format json` and one `--add-dir <dir>` per
-  `read_paths:` word. Defaults: `deepseek/deepseek-v4.1-flash`
+  `--max-turns T`, `--allow 'Bash(make check)'`, `--allow 'Bash(make *)'`,
+  `--allow 'Bash(gofmt *)'`, `--allow 'Bash(shellcheck *)'`, one `--allow` per
+  safe go subcommand (`go test`, `go build`, `go vet`, `go fmt`, `go list`,
+  `go mod`, `go doc`, `go version`), `--output-format json` and one
+  `--add-dir <dir>` per `read_paths:` word. Defaults: `deepseek/deepseek-v4.1-flash`
   (`TORNO_TASK_MODEL`) and 100 turns; the binary is `TORNO_BIN` or `torno-stable`;
   `--escalate-model M` defaults to `TORNO_TASK_ESCALATE_MODEL` and has no built-in
   default. The json result of each run goes to `~/.cache/run-task/tN-runN.json`.
