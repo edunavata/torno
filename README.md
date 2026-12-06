@@ -1,3 +1,224 @@
 # torno
 
-Coding agent in Go. Configuration reference: [internal/config/config.example.toml](internal/config/config.example.toml).
+**A small coding agent in Go: one `-p` prompt, OpenRouter models, a permission engine, and a real OS sandbox.**
+
+[![ci](https://github.com/edunavata/torno/actions/workflows/ci.yml/badge.svg)](https://github.com/edunavata/torno/actions/workflows/ci.yml)
+![Go 1.27](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go&logoColor=white)
+
+> [!NOTE]
+> torno is a personal project. Today it is headless only (`torno -p`); the TUI is milestone H6 and is not written yet.
+
+## Why torno
+
+- **Small and Go-native.** A custom agent loop with streaming, `context` cancellation and typed events — no agent framework. Two dependencies: `BurntSushi/toml` and `mvdan.cc/sh/v3` for parsing bash before deciding on it.
+- **OpenRouter.** One OpenAI-compatible client speaks Chat Completions to OpenRouter, with SSE streaming, classified errors (429, 5xx, mid-stream, context length), retries, and fallback chains between model aliases.
+- **Permissions *and* an OS sandbox.** Modes (`default`, `acceptEdits`, `plan`, `bypass`) plus `deny`/`ask`/`allow` rules decide what runs; bubblewrap is the boundary that actually contains bash.
+- **Built for automation.** `-p` runs unattended with semantic exit codes and `text`, `json` or `stream-json` output — the format the evaluation harness consumes. Every run reports tokens and dollar cost.
+
+## Quick start
+
+Requires Go 1.27+, an OpenRouter API key, and [bubblewrap](https://github.com/containers/bubblewrap) on Linux (torno refuses to start without a usable sandbox; see [Permissions & sandbox](#permissions--sandbox)).
+
+```bash
+go install github.com/edunavata/torno/cmd/torno@latest
+go install github.com/edunavata/torno/cmd/torno-eval@latest   # optional: the eval harness
+
+export OPENROUTER_API_KEY=sk-or-...
+torno -p "what does this repo do?"
+```
+
+The default alias is `glm-flash` (`z-ai/glm-5.3-flash`); `--model` takes a config alias or a raw `vendor/name` id. Add `-v` to watch the run: one line per event on stderr, never on stdout, so the machine-readable formats stay clean.
+
+```bash
+torno -p "fix the off-by-one in paging.go and run the tests" \
+  --permission-mode acceptEdits --allow 'Bash(go test *)' --max-turns 40 -v
+```
+
+From a clone, `make check` runs exactly what CI runs (gofmt, vet, build for Linux and Windows, `go test -race`). `make fmt` formats.
+
+<details>
+<summary><b>All flags</b></summary>
+
+| Flag | Meaning |
+| --- | --- |
+| `-p <task>` | Required. Run non-interactively and print the answer. |
+| `--model <alias\|vendor/name>` | Model alias from config, or a raw id (default: `default_model`). |
+| `--max-turns <n>` | Model calls per run (0: config `max_turns`). |
+| `--output-format <f>` | `text` (default), `json` or `stream-json`. |
+| `--permission-mode <m>` | `default`, `acceptEdits`, `plan` or `bypass` (default: config). |
+| `--allow <rule>` | Allow a rule without asking, e.g. `"Bash(go test *)"`. Repeatable. |
+| `--resume <id>` | Reopen a session. |
+| `--continue` | Resume the newest session of this directory. |
+| `-v`, `--verbose` | One compact line per agent event on stderr. |
+| `--quiet` | Do not print the usage line (text format). |
+| `--debug` | Debug logging to stderr and the session log file. |
+
+</details>
+
+## Features
+
+| Feature | Status | Where |
+| --- | --- | --- |
+| Streaming agent loop, typed events, cancellation | done | `internal/agent` |
+| OpenRouter Chat Completions client (SSE, retries, usage/cost) | done | `internal/llm/openai` |
+| Model catalog with a 24 h on-disk cache | done | `internal/llm/catalog` |
+| Fallback chains, opt-in free→paid under a $0.40/1M output ceiling | done | `internal/agent`, `internal/config` |
+| Tools: `read`, `glob`, `grep`, `edit`, `write`, `bash` | done | `internal/tool/builtin` |
+| Permission modes and `deny`/`ask`/`allow` rules | done | `internal/permission` |
+| OS sandbox for bash (bubblewrap, Linux) | done; macOS Seatbelt planned | `internal/shell` |
+| Sessions: append-only JSONL, `--resume`, `--continue`, file backups | done | `internal/session` |
+| Automatic compaction and context-length recovery | done | `internal/compact`, `internal/agent` |
+| `AGENTS.md` project instructions | done | `internal/instructions` |
+| Headless `text` / `json` / `stream-json`, semantic exit codes | done | `internal/ui/headless` |
+| `-v` verbose event log | done | `internal/ui/headless` |
+| Evaluation harness `torno-eval` + 5 starter scenarios | done | `internal/eval`, `eval/tasks` |
+| TUI (Bubble Tea v2), `/compact`, `/rewind` | planned (H6) | `docs/design.md` §4 |
+| MCP client, subagents, hooks, skills, domain-allowlisted sandbox networking | planned | `docs/design.md` §4 |
+
+## Architecture
+
+```mermaid
+flowchart TD
+    A["torno -p prompt"] --> B["Load config + AGENTS.md"]
+    B --> C["Open or resume session (JSONL + backups)"]
+    C --> D{"Context near the window?"}
+    D -- "yes" --> E["Summarize older turns, append compaction line"]
+    E --> F["Call the model (OpenRouter, SSE, retries, fallback)"]
+    D -- "no" --> F
+    F --> G["Stream events: text, reasoning, usage, cost"]
+    G --> H{"Tool calls?"}
+    H -- "no" --> I["Final answer"]
+    H -- "yes" --> J["Permission check: mode + rules"]
+    J -- "deny" --> K["Result{IsError: true} back to the model"]
+    J -- "allow" --> L["Tool runs: file tools, or bash inside bubblewrap"]
+    L --> K
+    K --> D
+    I --> M["Headless output + exit code"]
+    M --> N["Session JSONL, usage and cost"]
+```
+
+Every event (`TextDelta`, `ToolCallStart`, `ToolResult`, `UsageUpdate`, `Compacted`, `Retry`, `ModelFallback`, `PermissionRequest`, `Error`, `TurnEnd`) is consumed by headless mode today and by the TUI later; `internal/ui/*` depends on `internal/agent`, never the reverse. Sessions live under `$XDG_STATE_HOME/torno/sessions/<slugified-cwd>/<id>.jsonl` (a meta line, then one JSON line per message or compaction), with file backups in `<id>.backups`.
+
+## Permissions & sandbox
+
+> [!WARNING]
+> The bash permission parser is **deliberately narrow, not a security boundary**. It decides the words it is given; the shell decides what they mean. `sh -c`, scripts, `xargs` and other indirection can defeat `Bash` rules, and `Bash(go test *)` is equivalent to allowing arbitrary code execution in the workspace. The OS sandbox is the real barrier — the rules only reduce prompts. See `docs/design.md` §"Permissions in v0" for the full list of accepted limitations.
+
+- **Modes:** `default` (prompts before edits and non-read-only bash), `acceptEdits` (edits and simple file ops without prompting), `plan` (read-only), `bypass` (containers only; `deny` rules still apply).
+- **Rules:** `allow`, `ask`, `deny` in config, written `Tool(pattern)` such as `Bash(go test *)` or `Edit(src/**)`. Evaluated deny → ask → allow, first match wins, and a `deny` from any config layer beats an `allow` from another.
+- **Compound bash:** parsed with `mvdan.cc/sh/v3`; every subcommand must be allowed, redirect targets are decided as reads or writes, and a built-in read-only list (`ls`, `cat`, `pwd`, `git status`…) avoids prompts.
+- **Protected paths:** `.git/`, `.torno/`, `AGENTS.md`, `CLAUDE.md`, `.envrc`, `.github/workflows`, `.vscode` and anything outside the working directory ask even in `bypass`.
+- **In `-p` mode** nothing can answer a prompt: whatever would ask is denied, with the reason returned to the model as a tool error.
+- **Sandbox:** bash runs under `bwrap --unshare-all`, writes only in the working directory and `/tmp`, protected paths read-only, network off unless `sandbox_network = true`. If bwrap is unusable, torno does not start and says how to install it or how to set `sandbox = "off"` explicitly. macOS Seatbelt is planned (D-018).
+
+## Headless & automation
+
+`torno -p` is the whole public interface for scripts and the eval harness.
+
+- `--output-format text` (default): the answer on stdout, a `model=… tokens in=… out=… cached=… cost=$…` line on stderr unless `--quiet`.
+- `--output-format json`: one final `result` object on stdout.
+- `--output-format stream-json`: one `{"type": …}` envelope line per event on stdout, then the same final `result` object.
+
+The final `result` object carries `type`, `subtype`, `is_error`, `result`, `error`, `num_turns`, `num_denials`, `num_compactions`, `duration_ms`, `total_cost_usd`, `usage`, `model`, `session_id` and `session_path`. Event types are `text_delta`, `tool_call_start`, `tool_result`, `usage_update`, `compacted`, `retry`, `model_fallback`, `permission_request` and `error`.
+
+| Exit code | Meaning |
+| --- | --- |
+| `0` | Success. |
+| `1` | Run or setup error. |
+| `2` | Max turns reached. Also returned for a command-line usage error. |
+| `3` | Permission denied — reserved; no run reaches it today (denials are counted in `num_denials` instead). |
+| `130` | Cancelled (SIGINT/SIGTERM). |
+
+## Evaluation
+
+`torno-eval` copies each scenario's `repo/` to a temp directory, initializes a git repo there, runs `torno -p --output-format stream-json` under a turn and dollar budget, then grades with the scenario's `verify.sh`. Each scenario is a folder with `repo/`, `prompt.md`, `verify.sh` and a reference `solved/` copy.
+
+```bash
+torno-eval --models gemma-free,nemotron-free,coder --max-turns 30 --max-cost 1.00 --jsonl results.jsonl
+```
+
+Other flags: `--tasks <dir>` (default `eval/tasks`), `--torno <path>` (default: `torno` from `PATH`), `--torno-arg <arg>` (repeatable; default `--permission-mode acceptEdits --allow 'Bash(go *)' --allow 'Bash(gofmt *)'`), `--timeout`. Results go to stdout as JSONL, the human-readable table to stderr.
+
+<details>
+<summary><b>First eval run (D-026, 2026-12-05)</b></summary>
+
+5 starter scenarios per model, all stdlib-only Go:
+
+| model | runs | passes | avg turns | cost |
+| --- | --- | --- | --- | --- |
+| gemma-free | 5 | 4 | 17.8 | $0.0000 |
+| nemotron-free | 5 | 4 | 9.0 | $0.0000 |
+| coder | 5 | 5 | 13.8 | $0.0287 |
+
+Total under $0.03, against the H5 target of under $0.50. Caveat recorded with the result: the 5 scenarios are easy and model-written, so they validate the harness, not the model choice. `nemotron-free` failed `flag-parser` because `rm` was denied in `acceptEdits` and it emptied the test file instead; T52 addressed that.
+
+</details>
+
+## Configuration
+
+Layers, later wins: embedded defaults < `~/.config/torno/config.toml` < `.torno/config.toml` < flags. API keys never go in a file: name the environment variable. The project layer is untrusted and restricted (D-001/D-002): it may add `deny`/`ask` rules, set `mode` to `default` or `plan`, set `default_model`, and add aliases on providers already defined — nothing else. The full annotated defaults are in [`internal/config/config.example.toml`](internal/config/config.example.toml).
+
+```toml
+default_model = "glm-flash"
+max_turns     = 50                 # 1..500, model calls per run
+
+[providers.openrouter]
+base_url    = "https://openrouter.ai/api/v1"
+api_key_env = "OPENROUTER_API_KEY"
+max_retries = 5                    # on 429, 5xx and network errors
+
+[models.glm-flash]                 # the default alias
+provider         = "openrouter"
+id               = "z-ai/glm-5.3-flash"
+reasoning_effort = "low"           # none, minimal, low, medium, high, xhigh, max
+fallback         = ["mimo-flash"]
+
+[models.coder]                     # writing code
+provider         = "openrouter"
+id               = "deepseek/deepseek-v4.1-flash"
+reasoning_effort = "high"
+
+[permissions]
+mode  = "default"                  # default, acceptEdits, plan, bypass
+allow = ["Bash(go test *)"]
+deny  = ["Bash(git push *)"]
+
+[compaction]
+threshold = 0.80                   # fraction of the context window; -1 disables
+
+# sandbox         = "on"           # "off" runs bash unsandboxed: only on purpose
+# sandbox_network = false          # network inside the sandbox
+```
+
+`reasoning_effort`, `allow_paid_fallback`, `sandbox`, `sandbox_network` and `compaction.threshold` are user-layer only, so a cloned repository cannot change cost, permissions or the sandbox. Instructions come from `~/.config/torno/AGENTS.md` plus every `AGENTS.md` from the repo root down to the working directory (32 KiB cap); the closest file takes precedence and the user's message overrides all of them.
+
+## Roadmap
+
+From `docs/design.md` §4 and `TASKS.md`:
+
+| Milestone | State |
+| --- | --- |
+| H1 Provider and read-only loop | done |
+| H2 Writing, bash, and permissions | done; final review T20 pending |
+| H2b Hardening before the TUI | done |
+| H3a Reasoning effort and cost guards | done |
+| H3 Compaction and robustness (v0 ends here) | done |
+| H4 OS sandbox | done on Linux (bubblewrap); macOS Seatbelt planned |
+| H5 Evaluation harness | done (T46–T52; first run recorded as D-026) |
+| H5b Verbose output | done |
+| H6 TUI (Bubble Tea v2) | planned |
+| After H6: MCP client, subagents, hooks, skills, sandbox networking with a domain allowlist | planned |
+
+Open backlog items in `TASKS.md`: T54 (permission follow-up on `sh -c`, `xargs`, `find -exec`), `torno models` and `/model`, `/rewind`, eval scenarios taken from real torno tasks.
+
+<details>
+<summary><b>Development</b></summary>
+
+- `make check` — gofmt, `go vet`, `go build ./...`, `go build` for Windows, `go test -race ./...`. This is what CI runs, plus `govulncheck`.
+- `make fmt` — `gofmt -w .`
+- `docs/workflow.md` — how a task in `TASKS.md` is run with torno itself.
+- `scripts/run-task.sh N SLUG SPEC_FILE` — worktree, torno sessions, `make check`, report.
+- `scripts/close-task.sh`, `scripts/ship-task.sh` — close and ship a task branch.
+- Conventions and package dependencies: `AGENTS.md`. Decisions and their rationale: `docs/decisions.md`.
+
+</details>
