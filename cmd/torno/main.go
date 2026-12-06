@@ -481,7 +481,8 @@ func checkProjectDefault(fromProject bool, alias string, primary agent.ModelRef,
 // when the user config says sandbox = "off". With the sandbox on and unusable
 // it is an error: nothing runs unsandboxed unless the user asked for it.
 // readDirs are the resolved --add-dir values; the sandbox also keeps the Go
-// directories readable inside the hidden $HOME.
+// directories readable inside the hidden $HOME, and runs the go of the resolved
+// GOROOT, so a go.mod asking for a newer toolchain still builds.
 func pickShell(ctx context.Context, cfg *config.Config, cwd string, readDirs []string, usable func(context.Context) error) (shell.Shell, error) {
 	strip := keyEnvs(cfg)
 	if cfg.Sandbox == "off" {
@@ -493,9 +494,24 @@ func pickShell(ctx context.Context, cfg *config.Config, cwd string, readDirs []s
 			"Without it, commands the model runs can read and change anything your user can.\n"+
 			"Install bubblewrap, or set sandbox = \"off\" in ~/.config/torno/config.toml to run unsandboxed.", err)
 	}
-	dirs := append(append([]string(nil), readDirs...), shell.GoDirs(ctx)...)
-	return shell.Bwrap{Strip: strip, Root: cwd, Network: cfg.SandboxNetwork, ReadDirs: dirs}, nil
+	goDirs := shell.GoDirs(ctx)
+	dirs := append(append([]string(nil), readDirs...), goDirs...)
+	b := shell.Bwrap{Strip: strip, Root: cwd, Network: cfg.SandboxNetwork, ReadDirs: dirs}
+	if len(goDirs) > 0 {
+		// GoDirs returns GOROOT first. The sandbox runs with GOTOOLCHAIN=local,
+		// so its go must be that toolchain's, not the first one in the
+		// inherited PATH, which may be a stub refusing the project's go.mod.
+		if s, ok := any(&b).(goRootSettable); ok {
+			s.SetGoRoot(goDirs[0])
+		}
+	}
+	return b, nil
 }
+
+// goRootSettable is implemented by the Linux bash sandbox: it takes the
+// resolved GOROOT so <GOROOT>/bin comes first in PATH inside the sandbox. The
+// other platforms have no sandbox and no use for it.
+type goRootSettable interface{ SetGoRoot(string) }
 
 // setupLogging sends JSON logs to a per-session file and warnings to stderr.
 func setupLogging(sessionID string, debug bool) (func(), error) {

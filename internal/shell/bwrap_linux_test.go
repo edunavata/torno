@@ -312,6 +312,98 @@ func TestBwrapPathUnderHome(t *testing.T) {
 	}
 }
 
+// writeFakeGo writes an executable fake go into bin and returns bin.
+func writeFakeGo(t *testing.T, bin string) string {
+	t.Helper()
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "go"), []byte("#!/bin/sh\necho fake-go\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return bin
+}
+
+// TestBwrapGoToolchainPath checks that the sandbox puts <GoRoot>/bin first in
+// PATH and runs that go binary: under GOTOOLCHAIN=local the host go may be a
+// stub refusing a go.mod that asks for a newer toolchain.
+func TestBwrapGoToolchainPath(t *testing.T) {
+	needBwrap(t)
+
+	root := t.TempDir()
+	goRoot := t.TempDir()
+	bin := writeFakeGo(t, filepath.Join(goRoot, "bin"))
+
+	// The downloaded toolchain lives under $HOME, which the sandbox masks: the
+	// Go root must be a read dir to stay visible.
+	home := t.TempDir()
+	modGoRoot := filepath.Join(home, "go", "pkg", "mod", "golang.org", "toolchain@v0.0.1-go1.27.4.linux-amd64")
+	modBin := writeFakeGo(t, filepath.Join(modGoRoot, "bin"))
+
+	hostPath := os.Getenv("PATH")
+	hostFirst := filepath.SplitList(hostPath)[0]
+
+	tests := []struct {
+		name     string
+		path     string // PATH for the run, "" keeps the inherited one
+		goRoot   string
+		readDirs []string
+		home     string // HOME for the run, "" keeps the inherited one
+		command  string
+		want     string
+	}{
+		{
+			name:    "go root prepended",
+			goRoot:  goRoot,
+			command: `printf '%s\n' "${PATH%%:*}"; go`,
+			want:    bin + "\nfake-go\n",
+		},
+		{
+			name:    "no go root",
+			command: `printf '%s\n' "${PATH%%:*}"`,
+			want:    hostFirst + "\n",
+		},
+		{
+			name:    "go root without bin",
+			goRoot:  filepath.Join(goRoot, "missing"),
+			command: `printf '%s\n' "${PATH%%:*}"`,
+			want:    hostFirst + "\n",
+		},
+		{
+			name:    "go bin already first",
+			path:    bin + string(os.PathListSeparator) + hostPath,
+			goRoot:  goRoot,
+			command: `printf '%s\n' "$PATH"`,
+			want:    bin + string(os.PathListSeparator) + hostPath + "\n",
+		},
+		{
+			name:     "go root under a hidden home",
+			home:     home,
+			readDirs: []string{modGoRoot},
+			goRoot:   modGoRoot,
+			command:  `printf '%s\n' "${PATH%%:*}"; go`,
+			want:     modBin + "\nfake-go\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.path != "" {
+				t.Setenv("PATH", tt.path)
+			}
+			if tt.home != "" {
+				t.Setenv("HOME", tt.home)
+			}
+			res, err := Bwrap{Root: root, GoRoot: tt.goRoot, ReadDirs: tt.readDirs}.Run(context.Background(), Cmd{Command: tt.command, Dir: root})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Output != tt.want {
+				t.Fatalf("got %q want %q", res.Output, tt.want)
+			}
+		})
+	}
+}
+
 func TestBwrapMountArgs(t *testing.T) {
 	base := t.TempDir()
 	home := filepath.Join(base, "home")

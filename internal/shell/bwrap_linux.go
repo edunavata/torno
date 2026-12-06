@@ -30,7 +30,13 @@ type Bwrap struct {
 	Root     string   // writable directory, normally the working directory
 	Network  bool
 	ReadDirs []string // absolute directories that stay readable (read-only) when $HOME is hidden
+	GoRoot   string   // resolved GOROOT: its bin directory comes first in PATH
 }
+
+// SetGoRoot sets the Go toolchain root whose bin directory must come first in
+// PATH inside the sandbox. It lets a caller hand the resolved GOROOT over
+// without naming a field that only this sandbox has.
+func (b *Bwrap) SetGoRoot(root string) { b.GoRoot = root }
 
 // Run is Local.Run with the command wrapped in bwrap.
 func (b Bwrap) Run(ctx context.Context, c Cmd) (Result, error) {
@@ -52,7 +58,15 @@ func (b Bwrap) Run(ctx context.Context, c Cmd) (Result, error) {
 	if b.Network {
 		args = append(args, "--share-net")
 	}
-	fs, err := bwrapArgs(home, root, os.Getenv("PATH"), b.ReadDirs)
+	// The sandbox runs with GOTOOLCHAIN=local, so the go it finds must be the
+	// toolchain GOROOT names: the host one may be a stub that refuses a go.mod
+	// asking for a newer toolchain.
+	hostPath := os.Getenv("PATH")
+	path := goBinPath(b.GoRoot, hostPath)
+	if path == "" {
+		path = hostPath
+	}
+	fs, err := bwrapArgs(home, root, path, b.ReadDirs)
 	if err != nil {
 		return Result{}, err
 	}
@@ -66,7 +80,31 @@ func (b Bwrap) Run(ctx context.Context, c Cmd) (Result, error) {
 	// timeout, output cap and env handling stay in one place.
 	c.Command = "exec bwrap " + strings.Join(quoted, " ")
 	c.Env = append([]string{"GOCACHE=" + goCache}, c.Env...)
+	if path != hostPath {
+		c.Env = append(c.Env, "PATH="+path)
+	}
 	return Local{Strip: b.Strip}.Run(ctx, c)
+}
+
+// goBinPath returns path with the bin directory of goRoot prepended, so the
+// sandbox runs the toolchain GOROOT names and not a go binary found earlier in
+// the inherited PATH. It returns "" when goRoot is empty, has no bin directory,
+// or that directory is already first.
+func goBinPath(goRoot, path string) string {
+	if goRoot == "" {
+		return ""
+	}
+	bin := filepath.Join(goRoot, "bin")
+	if fi, err := os.Stat(bin); err != nil || !fi.IsDir() {
+		return ""
+	}
+	if first, _, _ := strings.Cut(path, string(filepath.ListSeparator)); first == bin {
+		return ""
+	}
+	if path == "" {
+		return bin
+	}
+	return bin + string(filepath.ListSeparator) + path
 }
 
 // bwrapHome returns the resolved $HOME the sandbox masks with a tmpfs, or ""
