@@ -16,7 +16,7 @@ torno is an agent for unattended work: cheap, safe, and measurable. You hand it 
 
 Rule: a feature that does not strengthen one of these pillars does not go in. Go helps — a static binary and cheap concurrency for parallel runs — but it is not itself the differentiator. Non-goal: competing with Claude Code, Codex, or OpenCode on features.
 
-**Role in the multi-agent harness** (a separate project): the default executor for bounded low and medium risk tasks, overflow when the flat-rate agents run out of quota, the reference adapter contract, and the source of model routing data through `torno-eval`. Where sections 1 to 3 still describe a TUI or subagents inside torno, this section and section 4 win.
+**Role in the multi-agent harness** (a separate project): the default executor for bounded low and medium risk tasks, overflow when the flat-rate agents run out of quota, the reference adapter contract, and the source of model routing data through `torno-eval`.
 
 ## Decision summary
 
@@ -42,7 +42,7 @@ Reference agents agree on almost everything that matters for a core: a custom lo
 
 ### Agent loop
 
-All of them use the same loop: send history and tools to the model, receive the streaming response, execute tool calls, append results, and repeat until the model responds without requesting tools. Crush implements this in Go in `internal/agent` (a `Coordinator` and a `SessionAgent`), and the TUI receives updates through a `pubsub.Broker`. That separation between core and TUI via events is exactly what you want.
+All of them use the same loop: send history and tools to the model, receive the streaming response, execute tool calls, append results, and repeat until the model responds without requesting tools. Crush implements this in Go in `internal/agent` (a `Coordinator` and a `SessionAgent`), and its frontends receive updates through a `pubsub.Broker`. That separation between core and consumers via events is exactly what you want.
 
 - **Cancellation:** OpenRouter cancels generation and stops billing if the streaming connection is closed, except with some providers such as Google, Groq, or Bedrock ([streaming](https://openrouter.ai/docs/api/reference/streaming)). Therefore, cancelling means cancelling the HTTP request with `context.Context`.
 - **Headless mode:** Claude Code has `claude -p` with text or line-delimited JSON output, and Codex has `codex exec --json`. Both are used for automation and evaluations.
@@ -114,10 +114,6 @@ The two mature models are Claude Code's and Codex's, and they combine well:
 - **Cost:** every response includes `usage.cost` in credits, `cached_tokens`, and `cache_write_tokens` without needing to opt in ([usage accounting](https://openrouter.ai/docs/guides/administration/usage-accounting)).
 - **Caching:** with `session_id`, OpenRouter sticks to the same provider from the first request for 60 minutes of inactivity. DeepSeek, Z.ai, and Gemini cache automatically; Anthropic requires `cache_control` ([prompt caching](https://openrouter.ai/docs/guides/features/prompt-caching)).
 
-### TUI library
-
-The Go standard is **Bubble Tea** with Lip Gloss and Bubbles from Charm. v2 of all three shipped on February 23, 2026, with a much faster renderer, and Crush uses it in production ([Charm announcement](https://charm.land/blog/v2/)).
-
 ### Chosen models (prices from the catalog cache, December 5, 2026)
 
 All are currently available on OpenRouter. Prices per million tokens, taken
@@ -141,17 +137,17 @@ each one accepts.
 
 ## 2. Proposed architecture
 
-The core is a Go library that knows nothing about terminals: it receives a user message, runs the loop, and emits typed events over a channel. The TUI, `-p` mode, and the evaluation harness are three distinct consumers of those same events. This is the separation Crush uses (`internal/agent` plus a `pubsub.Broker` to `internal/ui`).
+The core is a Go library that knows nothing about terminals: it receives a user message, runs the loop, and emits typed events over a channel. `-p` mode and the evaluation harness are two distinct consumers of those same events. This is the separation Crush uses (`internal/agent` plus a `pubsub.Broker` to its frontends).
 
 ```text
-   TUI        -p (headless)       eval
-     \             |              /
+   -p (headless)       eval
+        \              /
       ======  Run ↓   events ↑  ======
                    agent
    llm · tool · permission · session · compact · instructions · config
 ```
 
-Run and permission replies flow down; events flow up. Nothing below the boundary imports the TUI.
+Run and permission replies flow down; events flow up. Nothing below the boundary imports a consumer.
 
 ### Components and responsibilities
 
@@ -167,7 +163,7 @@ Run and permission replies flow down; events flow up. Nothing below the boundary
 | `compact` | Measure context and summarize conversation near the limit |  |
 | `instructions` | Find and load AGENTS.md |  |
 | `config` | Load layered configuration: user, project, flags |  |
-| `ui/headless`, `ui/tui` | Consume events and, in the TUI, respond to permission requests | Contain agent logic |
+| `ui/headless` | Consume events and render them | Contain agent logic |
 
 ### Turn flow
 
@@ -213,7 +209,7 @@ type Usage struct {
 }
 
 // tool: everything the model can call.
-// An MCP server or subagent will later be another implementation of this.
+// An MCP server will later be another implementation of this.
 type Tool interface {
     Spec() llm.ToolSpec                       // name, description, JSON Schema
     ReadOnly() bool                           // permissions and, in the future, parallelism
@@ -232,7 +228,7 @@ type Checker interface {
     Check(call ToolCall) Decision // Allow, Ask, or Deny, with reason
 }
 
-// agent: what the TUI, -p mode, and evaluation harness see.
+// agent: what -p mode and the evaluation harness see.
 type Event interface{ isEvent() }
 // TurnStart, TextDelta, ReasoningDelta, ToolCallStart, ToolResult,
 // PermissionRequest{Call, Reply chan<- Decision}, Retry, ModelFallback,
@@ -246,7 +242,7 @@ Why this shape:
 - **`Stream` with `Next()`** instead of a callback: the loop controls the pace and cancellation is simply cancelling `ctx`.
 - **`ReadOnly()` and `PermissionKey()` on each tool:** the permission engine does not need to know each tool, and a future MCP tool only needs to answer those two questions.
 - **Tool errors return to the model as a result (`IsError`)**, rather than breaking the loop. That lets it self-correct, which is what all reference agents do.
-- **`PermissionRequest` carries a reply channel:** the core does not know whether a human in the TUI, a rule, or the evaluation harness answers.
+- **`PermissionRequest` carries a reply channel:** the core does not know whether a rule or the evaluation harness answers.
 
 ### Provider robustness
 
@@ -311,7 +307,7 @@ A later `trusted_projects` list in the user config will let a trusted project us
 
 ```text
 torno/
-├── cmd/torno/           main: flags, picks TUI or -p
+├── cmd/torno/           main: flags, picks -p
 ├── internal/
 │   ├── agent/           loop, events, turn
 │   ├── llm/             types and Provider
@@ -325,8 +321,7 @@ torno/
 │   ├── instructions/    AGENTS.md
 │   ├── config/
 │   └── ui/
-│       ├── headless/    text, json, stream-json
-│       └── tui/         Bubble Tea v2
+│       └── headless/    text, json, stream-json
 ├── eval/
 │   ├── tasks/           one folder per task
 │   └── cmd/torno-eval/
@@ -343,9 +338,9 @@ There are three things locked down in H1 because changing them later forces data
 
 - **Custom internal message format**, not Chat Completions'. It must support text, tool calls, reasoning, and an opaque per-provider field, such as Anthropic reasoning signatures. That way a future native adapter loses no information.
 - **Versioned session JSONL:** each line carries `"v": 1` and a `type`, so old sessions can still be read as the format grows.
-- **Events and `Tool`** as specified above. They are the contract with the TUI, MCP, and subagents.
+- **Events and `Tool`** as specified above. They are the contract with `-p` mode, the evaluation harness, and future MCP tools.
 
-The HTTP client, configuration format, and TUI can be changed later at low cost.
+The HTTP client and configuration format can be changed later at low cost.
 
 ### Permissions in v0
 
@@ -403,7 +398,6 @@ Your initial list is confirmed in full, with four additions that reference agent
 | --- | --- | --- |
 | OS sandbox (Seatbelt and bubblewrap) | `Shell` interface that executes bash commands; the sandbox wraps it | Milestone immediately after core; only affects how the process is launched |
 | MCP client | Each remote tool is just another `Tool` in the registry | The registry already treats all tools identically |
-| Subagents | A `Tool` that creates another `Agent` with its own registry and context | `Agent` is already reusable because it does not depend on UI |
 | Hooks (before and after each tool) | A single point in the tool runner, right after `permission` | Needs config design; the hook point already exists |
 | Skills | Files listed in the system prompt and loaded with a tool | Depends on the system prompt being stable |
 | Native Anthropic adapter | Another `Provider` implementation | Chat Completions via OpenRouter covers Sonnet |
@@ -420,7 +414,7 @@ Your initial list is confirmed in full, with four additions that reference agent
 | Web search and fetch | Useful, but not part of the core |
 | LSP and post-edit diagnostics | Crush has it; improves quality but adds lots of code |
 | OpenTelemetry | Logs and JSONL are enough for a personal project |
-| Session forking and conversation `/rewind` | File backups are already there; the UI comes with the TUI |
+| Session forking and conversation `/rewind` | File backups are already there; exposing them needs at most a minimal interactive mode |
 | Auto mode with classifier | Requires a second model and heavy evaluation |
 
 ## 4. Milestone roadmap
