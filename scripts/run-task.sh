@@ -2,7 +2,7 @@
 # Run one task (Tn) end to end: its own worktree, one or two torno sessions,
 # make check outside torno, a report copied to the clipboard, then close the
 # task or hand it to a stronger agent. Usage:
-#   scripts/run-task.sh N SLUG SPEC_FILE [--model M] [--max-turns T]
+#   scripts/run-task.sh N SLUG SPEC_FILE [--model M] [--max-turns T] [-v]
 # N is the task number (55 for T55), SLUG the branch slug (t55-<slug>).
 set -euo pipefail
 
@@ -32,7 +32,9 @@ ok_line() { color_line '1;32' "run-task: $*"; }
 fail_line() { color_line '1;31' "run-task: $*"; }
 
 # ask prints a question in bold yellow, after a blank line and a separator, and
-# reads the answer into answer.
+# reads the answer into answer. Answers come from the terminal, falling back to
+# stdin when there is no /dev/tty, so a torno run that never got stdin cannot
+# eat them.
 ask() {
 	printf '\n%s\n' "$rule" >&2
 	if [ "$color" -eq 1 ]; then
@@ -40,20 +42,26 @@ ask() {
 	else
 		printf '%s ' "$1" >&2
 	fi
-	read -r answer || answer=
+	if exec 3</dev/tty 2>/dev/null; then
+		read -r answer <&3 || answer=
+		exec 3<&-
+	else
+		read -r answer || answer=
+	fi
 }
 
 rule=$(printf -- '-%.0s' {1..60})
 
 usage() {
 	cat >&2 <<'EOF'
-usage: scripts/run-task.sh N SLUG SPEC_FILE [--model M] [--max-turns T]
+usage: scripts/run-task.sh N SLUG SPEC_FILE [--model M] [--max-turns T] [-v]
   N           task number, e.g. 55
   SLUG        task slug, e.g. run-task-script
   SPEC_FILE   file holding the task prompt
   --model     model alias or raw vendor/name (default deepseek/deepseek-v4.1-flash,
               override with TORNO_TASK_MODEL)
   --max-turns model calls per run (default 100)
+  -v          stream torno's verbose event log to stderr
 EOF
 	exit 2
 }
@@ -65,6 +73,7 @@ spec=$3
 shift 3
 model=${TORNO_TASK_MODEL:-deepseek/deepseek-v4.1-flash}
 max=100
+verbose=0
 while [ $# -gt 0 ]; do
 	case $1 in
 	--model)
@@ -76,6 +85,10 @@ while [ $# -gt 0 ]; do
 		if [ $# -lt 2 ]; then usage; fi
 		max=$2
 		shift 2
+		;;
+	-v)
+		verbose=1
+		shift
 		;;
 	*) usage ;;
 	esac
@@ -107,8 +120,16 @@ diffstat=$cache/t$n-diffstat.txt
 report=$cache/t$n.txt
 spec_text=$(<"$spec")
 
+# session_dir mirrors internal/session.Dir for the worktree: the heartbeat and
+# the tail hint follow the session file the run creates there.
+state=${XDG_STATE_HOME:-"$HOME/.local/state"}
+session_dir="$state/torno/sessions/${wt//\//-}"
+
 common=(--model "$model" --permission-mode acceptEdits --max-turns "$max"
 	--allow 'Bash(make check)' --allow 'Bash(go *)' --output-format json)
+if [ "$verbose" -eq 1 ]; then
+	common+=(-v)
+fi
 
 # json_field prints one top-level field of a headless json result, strings as
 # they are (newlines included).
@@ -121,36 +142,125 @@ json_field() {
 	fi
 }
 
-# exit_reason names the headless exit codes (internal/ui/headless).
-exit_reason() {
+# run_reason names the headless exit codes (internal/ui/headless) for a human.
+run_reason() {
 	case $1 in
-	0) echo ok ;;
-	2) echo max-turns ;;
-	3) echo permission-denied ;;
+	0) echo 'done' ;;
+	2) echo 'max turns' ;;
+	3) echo 'permission denied' ;;
 	130) echo cancelled ;;
 	*) echo error ;;
 	esac
 }
 
-# run_torno runs one session in the worktree: the json result goes to the cache,
-# the logs to the terminal. Sets run_code.
+# find_session <marker> prints the newest session file born after marker, if any.
+find_session() {
+	local marker=$1
+	[ -d "$session_dir" ] || return 0
+	find "$session_dir" -maxdepth 1 -name '*.jsonl' -newer "$marker" -printf '%T@ %p\n' 2>/dev/null |
+		sort -nr | head -n 1 | cut -d' ' -f2- || true
+}
+
+# announce_session prints the session log path and the ready-to-copy tail hint.
+announce_session() {
+	phase "session log: $1"
+	printf 'torno-tail %s\n' "$1" >&2
+}
+
+# heartbeat <elapsed> [session file] prints elapsed time and the turns so far
+# when the session file is already there.
+heartbeat() {
+	local elapsed=$1 file=${2:-} turns=
+	if [ -n "$file" ] && [ -s "$file" ]; then
+		turns=$(grep -c '"type":"message".*"role":"assistant"' "$file" 2>/dev/null || true)
+	fi
+	if [ -n "$turns" ]; then
+		phase "heartbeat ${elapsed}s, $turns turns"
+	else
+		phase "heartbeat ${elapsed}s"
+	fi
+}
+
+# run_line <label> <json> <exit code> <elapsed> prints the one-line end of a run.
+run_line() {
+	local label=$1 turns cost reason
+	turns=$(json_field "$2" num_turns)
+	cost=$(awk -v c="$(json_field "$2" total_cost_usd)" 'BEGIN { printf "%.4f", c }')
+	reason=$(run_reason "$3")
+	if [ "$3" -eq 0 ]; then
+		ok_line "$label: $reason in ${4}s, $turns turns, cost \$$cost"
+	else
+		fail_line "$label: $reason (exit $3) in ${4}s, $turns turns, cost \$$cost"
+	fi
+}
+
+# run_torno <prompt> <json out> <label> runs one session in the worktree with
+# stdin closed, streams the verbose log, tracks the session log and prints the
+# end line. Sets run_code.
 run_code=0
 run_torno() {
-	local prompt=$1 out=$2
-	set +e
-	(cd "$wt" && "$torno" -p "$prompt" "${common[@]}") >"$out"
-	run_code=$?
-	set -e
+	local prompt=$1 out=$2 label=$3
+	local marker=$cache/t$n-run.marker code=$cache/t$n-run.code
+	local start=$SECONDS
+	local next session_file run_elapsed
+	session_file=
+	run_elapsed=
+	: >"$marker"
+	rm -f -- "$code"
+	(
+		set +e
+		cd "$wt" || {
+			echo 1 >"$code"
+			exit 1
+		}
+		"$torno" -p "$prompt" "${common[@]}" </dev/null >"$out"
+		echo $? >"$code"
+	) &
+	local pid=$!
+	next=$((start + 30))
+	while [ ! -s "$code" ]; do
+		if [ "$verbose" -eq 0 ] && [ -z "$session_file" ]; then
+			session_file=$(find_session "$marker")
+			if [ -n "$session_file" ]; then
+				announce_session "$session_file"
+			fi
+		fi
+		if [ "$verbose" -eq 0 ] && [ "$SECONDS" -ge "$next" ]; then
+			heartbeat "$((SECONDS - start))" "$session_file"
+			next=$((next + 30))
+		fi
+		sleep 1
+	done
+	wait "$pid" || true
+	run_code=$(<"$code")
+	run_elapsed=$((SECONDS - start))
 	if [ ! -s "$out" ]; then
 		echo "run-task: no json result in $out (exit $run_code)" >&2
 		exit 1
 	fi
+	if [ "$verbose" -eq 0 ] && [ -z "$session_file" ]; then
+		session_file=$(find_session "$marker")
+		if [ -z "$session_file" ]; then
+			session_file=$(json_field "$out" session_path 2>/dev/null || true)
+		fi
+		if [ -n "$session_file" ]; then
+			announce_session "$session_file"
+		fi
+	fi
+	run_line "$label" "$out" "$run_code" "$run_elapsed"
+}
+
+# add_cost <json> adds one run's cost to total_cost.
+total_cost=0
+add_cost() {
+	total_cost=$(awk -v a="$total_cost" -v b="$(json_field "$1" total_cost_usd)" \
+		'BEGIN { printf "%.6f", a + b }')
 }
 
 # set_run_info <json> <exit code> sets run_info for the report.
 run_info=
 set_run_info() {
-	run_info="turns=$(json_field "$1" num_turns) cost=\$$(json_field "$1" total_cost_usd) exit=$2 ($(exit_reason "$2"))"
+	run_info="turns=$(json_field "$1" num_turns) cost=\$$(json_field "$1" total_cost_usd) exit=$2 ($(run_reason "$2"))"
 }
 
 # set_commit_subject <summary> sets subject to the last Conventional Commits
@@ -170,6 +280,26 @@ set_commit_subject() {
 	subject=$found
 }
 
+# final_summary prints the closing block before the question: files changed,
+# make check result and the total cost of every run.
+final_summary() {
+	local stat cost
+	stat=$(<"$diffstat")
+	phase "summary"
+	if [ -n "$stat" ]; then
+		printf '%s\n' "$stat" >&2
+	else
+		phase "no files changed"
+	fi
+	if [ "$check_code" -eq 0 ]; then
+		ok_line "make check PASS"
+	else
+		fail_line "make check FAIL"
+	fi
+	cost=$(awk -v c="$total_cost" 'BEGIN { printf "%.4f", c }')
+	phase "total cost of runs: \$$cost"
+}
+
 # 1. Worktree on a fresh branch from origin/main.
 git -C "$root" fetch -q origin
 if [ -e "$wt" ] || git -C "$root" show-ref --verify --quiet "refs/heads/$branch"; then
@@ -180,10 +310,11 @@ git -C "$root" worktree add "$wt" -b "$branch" origin/main
 
 # 2. First session.
 phase "$torno run 1 in $wt (model $model, max $max turns)"
-run_torno "$spec_text" "$run1"
+run_torno "$spec_text" "$run1" 'run 1'
 code1=$run_code
 last=$run1
 last_code=$code1
+add_cost "$run1"
 
 # 3. On max turns, ONE fresh session: never --continue.
 subtype=$(json_field "$run1" subtype)
@@ -192,9 +323,10 @@ if [ "$code1" -eq 2 ] || [ "$subtype" = error_max_turns ]; then
 	fresh="Task partially done by a previous session. Inspect git diff, re-read the spec below, complete what is missing, make check green, end with summary and Conventional Commits message.
 
 $spec_text"
-	run_torno "$fresh" "$run2"
+	run_torno "$fresh" "$run2" 'run 2'
 	last=$run2
 	last_code=$run_code
+	add_cost "$run2"
 fi
 
 # 4. make check outside torno.
@@ -256,6 +388,8 @@ rm -f -- "$report.tmp"
 
 cat "$report"
 "$root/scripts/clip.sh" <"$report" || phase "report is in $report"
+
+final_summary
 
 # 6. Close the task, hand it over, or leave the worktree in place.
 ask "Close $branch? [y/N] (e to escalate)"
