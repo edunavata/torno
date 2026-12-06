@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -30,6 +33,7 @@ func TestParseDefaults(t *testing.T) {
 	want := options{
 		Tasks: defaultTasks, TornoArgs: defaultTornoArgs,
 		MaxTurns: defaultMaxTurns, MaxCost: defaultMaxCost,
+		Jobs: 1, PerModel: defaultPerModel,
 	}
 	if !reflect.DeepEqual(opt, want) {
 		t.Errorf("parse(nil) = %+v, want %+v", opt, want)
@@ -66,6 +70,7 @@ func TestParseFlags(t *testing.T) {
 			options{
 				Models: []string{"a", "b"}, Tasks: defaultTasks, TornoArgs: defaultTornoArgs,
 				MaxTurns: defaultMaxTurns, MaxCost: defaultMaxCost,
+				Jobs: 2, PerModel: defaultPerModel,
 			},
 		},
 		{
@@ -74,6 +79,7 @@ func TestParseFlags(t *testing.T) {
 			options{
 				Models: []string{"a", "b"}, Tasks: defaultTasks, TornoArgs: defaultTornoArgs,
 				MaxTurns: defaultMaxTurns, MaxCost: defaultMaxCost,
+				Jobs: 2, PerModel: defaultPerModel,
 			},
 		},
 		{
@@ -81,13 +87,14 @@ func TestParseFlags(t *testing.T) {
 			[]string{
 				"--models", "m", "--tasks", "t", "--torno", "/bin/torno",
 				"--max-turns", "5", "--max-cost", "0.25", "--jsonl", "r.jsonl", "--timeout", "90s",
+				"-j", "4", "--per-model", "2",
 				"--torno-arg", "--permission-mode", "--torno-arg", "plan", "-v",
 			},
 			options{
 				Models: []string{"m"}, Tasks: "t", Torno: "/bin/torno",
 				TornoArgs: []string{"--permission-mode", "plan"},
-				MaxTurns:  5, MaxCost: 0.25, JSONL: "r.jsonl", Timeout: 90 * time.Second,
-				Verbose: true,
+				MaxTurns:  5, MaxCost: 0.25, Jobs: 4, PerModel: 2,
+				JSONL: "r.jsonl", Timeout: 90 * time.Second, Verbose: true,
 			},
 		},
 		{
@@ -95,7 +102,8 @@ func TestParseFlags(t *testing.T) {
 			[]string{"--verbose"},
 			options{
 				Tasks: defaultTasks, TornoArgs: defaultTornoArgs,
-				MaxTurns: defaultMaxTurns, MaxCost: defaultMaxCost, Verbose: true,
+				MaxTurns: defaultMaxTurns, MaxCost: defaultMaxCost,
+				Jobs: 1, PerModel: defaultPerModel, Verbose: true,
 			},
 		},
 	}
@@ -120,6 +128,8 @@ func TestParseErrors(t *testing.T) {
 		{"negative max turns", []string{"--max-turns", "-1"}},
 		{"negative max cost", []string{"--max-cost", "-0.01"}},
 		{"negative timeout", []string{"--timeout", "-1s"}},
+		{"negative jobs", []string{"-j", "-1"}},
+		{"zero per model", []string{"--per-model", "0"}},
 		{"empty tasks", []string{"--tasks", ""}},
 		{"unexpected argument", []string{"extra"}},
 		{"unknown flag", []string{"--nope"}},
@@ -221,8 +231,8 @@ func TestRunWritesReports(t *testing.T) {
 }
 
 // TestRunPrintsProgress checks the two progress lines stderr gets per run — a
-// start line and the result line — in order, and that stdout stays a clean
-// JSONL stream.
+// start line and the result line — under the label of the run, and that stdout
+// stays a clean JSONL stream.
 func TestRunPrintsProgress(t *testing.T) {
 	requireTools(t)
 	root := t.TempDir()
@@ -248,28 +258,47 @@ func TestRunPrintsProgress(t *testing.T) {
 		}
 	}
 
-	var prog []string
+	// Every run reports a start line and a result line under its own label.
+	// Runs are in flight together, so the lines of two runs interleave: the
+	// labels, not the order, keep them readable.
+	want := map[string]string{
+		"[1/4] one a": "[1/4] one a: pass 2 turns $0.0010 ",
+		"[2/4] one b": "[2/4] one b: pass 2 turns $0.0010 ",
+		"[3/4] two a": "[3/4] two a: pass 2 turns $0.0010 ",
+		"[4/4] two b": "[4/4] two b: pass 2 turns $0.0010 ",
+	}
+	started := map[string]bool{}
+	result := map[string]string{}
 	for _, line := range reportLines(stderr.String()) {
-		if strings.HasPrefix(line, "[") {
-			prog = append(prog, line)
+		if !strings.HasPrefix(line, "[") {
+			continue
 		}
-	}
-	want := []struct{ start, result string }{
-		{"[1/4] one a: running...", "[1/4] one a: pass 2 turns $0.0010 "},
-		{"[2/4] one b: running...", "[2/4] one b: pass 2 turns $0.0010 "},
-		{"[3/4] two a: running...", "[3/4] two a: pass 2 turns $0.0010 "},
-		{"[4/4] two b: running...", "[4/4] two b: pass 2 turns $0.0010 "},
-	}
-	if len(prog) != 2*len(want) {
-		t.Fatalf("progress = %q, want a start and a result line per run", prog)
-	}
-	for i, w := range want {
-		if got := prog[2*i]; got != w.start {
-			t.Errorf("start line %d = %q, want %q", i, got, w.start)
+		i := strings.Index(line, ": ")
+		if i < 0 {
+			t.Fatalf("progress line %q has no separator", line)
 		}
-		got := prog[2*i+1]
-		if !strings.HasPrefix(got, w.result) || !strings.HasSuffix(got, " in=10 out=5 cached=0") {
-			t.Errorf("result line %d = %q, want %q... in=10 out=5 cached=0", i, got, w.result)
+		label := line[:i]
+		if strings.HasSuffix(line, ": running...") {
+			started[label] = true
+			continue
+		}
+		result[label] = line
+	}
+	if len(started) != len(want) || len(result) != len(want) {
+		t.Fatalf("start and result labels = %d and %d, want %d each:\n%s",
+			len(started), len(result), len(want), stderr.String())
+	}
+	for label, prefix := range want {
+		if !started[label] {
+			t.Errorf("no start line for %s", label)
+		}
+		got, ok := result[label]
+		if !ok {
+			t.Errorf("no result line for %s", label)
+			continue
+		}
+		if !strings.HasPrefix(got, prefix) || !strings.HasSuffix(got, " in=10 out=5 cached=0") {
+			t.Errorf("result line = %q, want %q... in=10 out=5 cached=0", got, prefix)
 		}
 	}
 }
@@ -450,6 +479,345 @@ func TestHeartbeat(t *testing.T) {
 	}
 }
 
+// TestParallelRespectsPerModelLimit checks that -j and --per-model bound the
+// runs in flight: one run per model by default, and no more than --per-model
+// runs of the same model ever overlap.
+func TestParallelRespectsPerModelLimit(t *testing.T) {
+	requireTools(t)
+	bin := fakeTornoTimed(t)
+	root := t.TempDir()
+	writeScenario(t, root, "one")
+	writeScenario(t, root, "two")
+
+	t.Run("one run per model", func(t *testing.T) {
+		log := filepath.Join(t.TempDir(), "runs.log")
+		t.Setenv("FAKE_TORNO_LOG", log)
+
+		var stderr bytes.Buffer
+		code := run([]string{
+			"--tasks", root, "--torno", bin, "--models", "a,b",
+			"--per-model", "1", "--jsonl", "-",
+		}, io.Discard, &stderr)
+		if code != 0 {
+			t.Fatalf("run = %d, want 0; stderr: %s", code, stderr.String())
+		}
+
+		overall, perModel := inFlight(t, log)
+		if perModel["a"] != 1 || perModel["b"] != 1 {
+			t.Errorf("runs in flight per model = %v, want 1 for each", perModel)
+		}
+		// -j defaults to the number of models, so a and b run side by side.
+		if overall != 2 {
+			t.Errorf("runs in flight = %d, want 2 (one per model)", overall)
+		}
+	})
+
+	t.Run("one run in total", func(t *testing.T) {
+		log := filepath.Join(t.TempDir(), "runs.log")
+		t.Setenv("FAKE_TORNO_LOG", log)
+
+		code := run([]string{
+			"--tasks", root, "--torno", bin, "--models", "a,b",
+			"-j", "1", "--jsonl", "-",
+		}, io.Discard, io.Discard)
+		if code != 0 {
+			t.Fatalf("run = %d, want 0", code)
+		}
+
+		overall, perModel := inFlight(t, log)
+		if overall != 1 {
+			t.Errorf("runs in flight = %d, want 1 (-j 1)", overall)
+		}
+		if perModel["a"] != 1 || perModel["b"] != 1 {
+			t.Errorf("runs in flight per model = %v, want 1 for each", perModel)
+		}
+	})
+
+	t.Run("two runs of the same model", func(t *testing.T) {
+		log := filepath.Join(t.TempDir(), "runs.log")
+		t.Setenv("FAKE_TORNO_LOG", log)
+
+		code := run([]string{
+			"--tasks", root, "--torno", bin, "--models", "a",
+			"-j", "2", "--per-model", "2", "--jsonl", "-",
+		}, io.Discard, io.Discard)
+		if code != 0 {
+			t.Fatalf("run = %d, want 0", code)
+		}
+
+		// --per-model raises the cap the default of one run per model sets,
+		// so the two runs of the slow model a go together.
+		if got := maxOpenRuns(t, log); got != 2 {
+			t.Errorf("runs of the model in flight = %d, want 2 (--per-model 2)", got)
+		}
+	})
+}
+
+// TestParallelResultsComplete checks that a parallel run reports every
+// scenario and model exactly once, with the table totals of a sequential run.
+func TestParallelResultsComplete(t *testing.T) {
+	requireTools(t)
+	root := t.TempDir()
+	for _, name := range []string{"one", "two", "three"} {
+		writeScenario(t, root, name)
+	}
+	log := filepath.Join(t.TempDir(), "runs.log")
+	t.Setenv("FAKE_TORNO_LOG", log)
+	path := filepath.Join(t.TempDir(), "results.jsonl")
+
+	var stderr bytes.Buffer
+	code := run([]string{
+		"--tasks", root, "--torno", fakeTornoTimed(t), "--models", "a,b",
+		"-j", "4", "--jsonl", path,
+	}, io.Discard, &stderr)
+	if code != 0 {
+		t.Fatalf("run = %d, want 0; stderr: %s", code, stderr.String())
+	}
+
+	lines := readLines(t, path)
+	if len(lines) != 6 {
+		t.Fatalf("the report has %d lines, want 6:\n%s", len(lines), strings.Join(lines, "\n"))
+	}
+	seen := map[string]bool{}
+	for i, line := range lines {
+		var got struct {
+			Scenario string `json:"scenario"`
+			Model    string `json:"model"`
+			Pass     bool   `json:"pass"`
+		}
+		if err := json.Unmarshal([]byte(line), &got); err != nil {
+			t.Fatalf("line %d: %v", i, err)
+		}
+		if !got.Pass {
+			t.Errorf("line %d (%s/%s) is not a pass", i, got.Scenario, got.Model)
+		}
+		key := got.Scenario + "/" + got.Model
+		if seen[key] {
+			t.Errorf("line %d repeats %s", i, key)
+		}
+		seen[key] = true
+	}
+	for _, sc := range []string{"one", "two", "three"} {
+		for _, model := range []string{"a", "b"} {
+			if key := sc + "/" + model; !seen[key] {
+				t.Errorf("the report has no line for %s", key)
+			}
+		}
+	}
+
+	// Every run reports a start line and a result line under its own label,
+	// whatever order the runs finish in.
+	count := map[int]int{}
+	labels := map[int]bool{}
+	for _, line := range reportLines(stderr.String()) {
+		start := strings.HasSuffix(line, ": running...")
+		if !start && !strings.Contains(line, ": pass ") && !strings.Contains(line, ": fail ") {
+			continue
+		}
+		var i, total int
+		if _, err := fmt.Sscanf(line, "[%d/%d]", &i, &total); err != nil {
+			t.Errorf("progress line %q has no label: %v", line, err)
+			continue
+		}
+		count[i]++
+		if total != 6 {
+			t.Errorf("label %q names %d runs, want 6", line, total)
+		}
+		if start {
+			labels[i] = true
+		}
+	}
+	for i := 1; i <= 6; i++ {
+		if count[i] != 2 || !labels[i] {
+			t.Errorf("run %d has %d progress lines (start line: %v), want 2 and true:\n%s",
+				i, count[i], labels[i], stderr.String())
+		}
+	}
+
+	// The summary table has a row per model with the totals of the six runs.
+	rows := map[string][]string{}
+	for _, line := range reportLines(stderr.String()) {
+		f := strings.Fields(line)
+		if len(f) == 6 && (f[0] == "a" || f[0] == "b") {
+			rows[f[0]] = f
+		}
+	}
+	for _, model := range []string{"a", "b"} {
+		f, ok := rows[model]
+		if !ok {
+			t.Errorf("the table has no row for %s:\n%s", model, stderr.String())
+			continue
+		}
+		if f[1] != "3" || f[2] != "3" {
+			t.Errorf("table row %s = %q, want 3 runs and 3 passes", model, f)
+		}
+	}
+}
+
+// TestParallelDeterministicReport checks that the JSONL report and the summary
+// table keep the queue order — scenario, then model — even when the runs finish
+// in another order.
+func TestParallelDeterministicReport(t *testing.T) {
+	requireTools(t)
+	root := t.TempDir()
+	writeScenario(t, root, "one")
+	writeScenario(t, root, "two")
+	log := filepath.Join(t.TempDir(), "runs.log")
+	t.Setenv("FAKE_TORNO_LOG", log)
+	path := filepath.Join(t.TempDir(), "results.jsonl")
+
+	var stderr bytes.Buffer
+	code := run([]string{
+		"--tasks", root, "--torno", fakeTornoTimed(t), "--models", "a,b",
+		"-j", "4", "--jsonl", path,
+	}, io.Discard, &stderr)
+	if code != 0 {
+		t.Fatalf("run = %d, want 0; stderr: %s", code, stderr.String())
+	}
+
+	// The slow model finishes last: the report order cannot be the finish
+	// order.
+	finish := finishes(t, log)
+	if len(finish) != 4 || finish[0] != "b" || finish[1] != "b" {
+		t.Fatalf("finish order = %v, want the fast model b first", finish)
+	}
+
+	lines := readLines(t, path)
+	want := []struct{ scenario, model string }{
+		{"one", "a"}, {"one", "b"}, {"two", "a"}, {"two", "b"},
+	}
+	if len(lines) != len(want) {
+		t.Fatalf("the report has %d lines, want %d", len(lines), len(want))
+	}
+	for i, w := range want {
+		var got struct {
+			Scenario string `json:"scenario"`
+			Model    string `json:"model"`
+		}
+		if err := json.Unmarshal([]byte(lines[i]), &got); err != nil {
+			t.Fatalf("line %d: %v", i, err)
+		}
+		if got.Scenario != w.scenario || got.Model != w.model {
+			t.Errorf("line %d = %s/%s, want %s/%s", i, got.Scenario, got.Model, w.scenario, w.model)
+		}
+	}
+
+	var models []string
+	for _, line := range reportLines(stderr.String()) {
+		if f := strings.Fields(line); len(f) == 6 && (f[0] == "a" || f[0] == "b") {
+			models = append(models, f[0])
+		}
+	}
+	if !reflect.DeepEqual(models, []string{"a", "b"}) {
+		t.Errorf("table rows = %v, want the queue order [a b]", models)
+	}
+}
+
+// span is the part of a run of fakeTornoTimed between its start and its end.
+type span struct{ start, end int64 }
+
+// inFlight parses the start and end log of fakeTornoTimed and returns the
+// largest number of runs that were going at once, overall and per model.
+func inFlight(t *testing.T, log string) (overall int, perModel map[string]int) {
+	t.Helper()
+	byModel := map[string][]span{}
+	open := map[string]int64{}
+	for _, line := range readLines(t, log) {
+		f := strings.Fields(line)
+		if len(f) != 3 {
+			t.Fatalf("log line %q, want \"start|end model timestamp\"", line)
+		}
+		kind, model, ts := f[0], f[1], f[2]
+		n, err := strconv.ParseInt(ts, 10, 64)
+		if err != nil {
+			t.Fatalf("log line %q: %v", line, err)
+		}
+		switch kind {
+		case "start":
+			open[model] = n
+		case "end":
+			start, ok := open[model]
+			if !ok {
+				t.Fatalf("end of %s without a start", model)
+			}
+			delete(open, model)
+			byModel[model] = append(byModel[model], span{start, n})
+		default:
+			t.Fatalf("log line %q, want start or end", line)
+		}
+	}
+	if len(open) > 0 {
+		t.Fatalf("runs still open at the end of the log: %v", open)
+	}
+
+	perModel = make(map[string]int, len(byModel))
+	var all []span
+	for model, spans := range byModel {
+		perModel[model] = maxOverlap(spans)
+		all = append(all, spans...)
+	}
+	return maxOverlap(all), perModel
+}
+
+// maxOpenRuns is the largest number of runs that were open at the same time in
+// the log of a fakeTornoTimed run of a single model, in log order.
+func maxOpenRuns(t *testing.T, log string) int {
+	t.Helper()
+	open, best := 0, 0
+	for _, line := range readLines(t, log) {
+		f := strings.Fields(line)
+		if len(f) != 3 {
+			t.Fatalf("log line %q, want \"start|end model timestamp\"", line)
+		}
+		switch f[0] {
+		case "start":
+			open++
+			best = max(best, open)
+		case "end":
+			open--
+		default:
+			t.Fatalf("log line %q, want start or end", line)
+		}
+	}
+	if open != 0 {
+		t.Fatalf("%d runs still open at the end of the log", open)
+	}
+	return best
+}
+
+// finishes is the models of the finished runs, in the order they ended.
+func finishes(t *testing.T, log string) []string {
+	t.Helper()
+	var out []string
+	for _, line := range readLines(t, log) {
+		if f := strings.Fields(line); len(f) == 3 && f[0] == "end" {
+			out = append(out, f[1])
+		}
+	}
+	return out
+}
+
+// maxOverlap is the largest number of spans that were open at the same time.
+// A start and an end at the same instant do not count as an overlap.
+func maxOverlap(spans []span) int {
+	events := make([][2]int64, 0, 2*len(spans))
+	for _, s := range spans {
+		events = append(events, [2]int64{s.start, 1}, [2]int64{s.end, -1})
+	}
+	sort.Slice(events, func(i, j int) bool {
+		if events[i][0] != events[j][0] {
+			return events[i][0] < events[j][0]
+		}
+		return events[i][1] < events[j][1]
+	})
+	cur, best := 0, 0
+	for _, e := range events {
+		cur += int(e[1])
+		best = max(best, cur)
+	}
+	return best
+}
+
 // requireTools skips the test when a tool the harness shells out to is missing.
 func requireTools(t *testing.T) {
 	t.Helper()
@@ -478,6 +846,38 @@ func fakeTorno(t *testing.T) string {
 	writeFile(t, path, `#!/usr/bin/env bash
 set -euo pipefail
 printf '%s\n' "$@" > "${FAKE_TORNO_ARGS:-/dev/null}"
+cat <<'JSON'
+`+resultStream+"\nJSON\n")
+	if err := os.Chmod(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// fakeTornoTimed writes an executable torno stub that appends "<kind> <model>
+// <nanoseconds>" lines for the start and the end of every invocation to the
+// file named by FAKE_TORNO_LOG, sleeps for the dwell of the model — "a" is
+// slow, everything else fast — and prints one successful stream-json result
+// line. Two runs of the same model can only overlap if the harness lets them.
+func fakeTornoTimed(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "torno")
+	writeFile(t, path, `#!/usr/bin/env bash
+set -euo pipefail
+model=default
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --model) model="${2:-}"; shift 2;;
+    *) shift;;
+  esac
+done
+case "${model}" in
+  a) dwell=0.20;;
+  *) dwell=0.05;;
+esac
+printf 'start %s %s\n' "${model}" "$(date +%s%N)" >> "${FAKE_TORNO_LOG}"
+sleep "${dwell}"
+printf 'end %s %s\n' "${model}" "$(date +%s%N)" >> "${FAKE_TORNO_LOG}"
 cat <<'JSON'
 `+resultStream+"\nJSON\n")
 	if err := os.Chmod(path, 0o755); err != nil {

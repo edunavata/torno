@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -24,6 +25,9 @@ const (
 	defaultTasks    = "eval/tasks"
 	defaultMaxTurns = 30
 	defaultMaxCost  = 1.00
+	// defaultPerModel keeps one run per model in flight: the free models
+	// rate-limit, so the same model is not asked to run twice at once.
+	defaultPerModel = 1
 )
 
 // heartbeatInterval is how often a run that is still going reports its elapsed
@@ -60,6 +64,8 @@ type options struct {
 	TornoArgs []string      // --torno-arg, repeatable; empty means defaultTornoArgs
 	MaxTurns  int           // --max-turns
 	MaxCost   float64       // --max-cost, the dollar budget per run
+	Jobs      int           // -j, runs in flight; 0 is resolved to one per model
+	PerModel  int           // --per-model, most runs of the same model at once
 	JSONL     string        // --jsonl; empty means the default file, "-" means stdout
 	Timeout   time.Duration // --timeout; 0 means none
 	Verbose   bool          // -v; forward each run's stderr
@@ -67,10 +73,19 @@ type options struct {
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
+// job is one scenario against one model: the unit of work of a harness run.
+type job struct {
+	idx      int // 1-based place in the queue, the [i/N] of its label
+	scenario eval.Scenario
+	model    string // the model asked for; empty means the configured one
+	label    string // "[i/N] scenario model", fixed when the queue is built
+}
+
 // run parses the command line, loads every scenario under the tasks root, runs
-// them one after another and writes the JSONL report and the summary table. A
-// failed run belongs to the report: only a bad command line (exit 2) or a setup
-// error (exit 1) fails the command.
+// every scenario against every model — up to -j runs in flight, and no more
+// than --per-model runs of the same model — and writes the JSONL report and the
+// summary table. A failed run belongs to the report: only a bad command line
+// (exit 2) or a setup error (exit 1) fails the command.
 func run(args []string, stdout, stderr io.Writer) int {
 	opt, err := parse(args, stderr)
 	switch {
@@ -95,79 +110,174 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	st := styler{color: useColor(stderr)}
+	// Several runs write to stderr at the same time; wrapping it keeps each
+	// progress, heartbeat or forwarded line whole.
+	errw := &syncWriter{w: stderr}
 	if path != "" {
-		fmt.Fprintln(stderr, st.bold("torno-eval: writing results to "+path))
+		fmt.Fprintln(errw, st.bold("torno-eval: writing results to "+path))
 	}
 
-	// After a signal the run in flight is cancelled; the scenarios already done
-	// keep their results.
+	// After a signal every run in flight is cancelled; the runs already done
+	// keep their results, and the runs still queued fail at once instead of
+	// writing to the model.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	// One run at a time: the progress lines then know the place of each run in
-	// the queue and the heartbeat can be tied to it.
 	models := opt.Models
 	if len(models) == 0 {
 		models = []string{""}
 	}
+	// The queue fixes the place of every run — scenario first, then model —
+	// so the labels and the report stay deterministic whatever the finish
+	// order.
 	total := len(scs) * len(models)
-	done := 0
-
-	var rs []eval.Result
+	queue := make([]job, 0, total)
 	for _, sc := range scs {
 		for _, model := range models {
-			done++
-			label := runLabel(done, total, sc.Name, model)
-			fmt.Fprintln(stderr, st.bold(label+": running..."))
-
-			o := eval.Options{
-				Torno: opt.Torno, TornoArgs: opt.TornoArgs, Models: []string{model},
-				MaxTurns: opt.MaxTurns, MaxCostUSD: opt.MaxCost, Timeout: opt.Timeout,
-			}
-			stopBeat := func() {}
-			if opt.Verbose {
-				o.OnStderr = prefixed(stderr, verbosePrefix(done, total, sc.Name, model))
-			} else {
-				stopBeat = heartbeat(stderr, label, time.Now(), heartbeatInterval)
-			}
-
-			got := eval.Run(ctx, sc, o)
-			stopBeat()
-			rs = append(rs, got...)
-			for _, r := range got {
-				progress(stderr, st, done, total, r)
-			}
-			if err := eval.WriteJSONL(out, got); err != nil {
-				fmt.Fprintf(stderr, "torno-eval: %v\n", err)
-				return 1
-			}
+			i := len(queue) + 1
+			queue = append(queue, job{
+				idx: i, scenario: sc, model: model,
+				label: runLabel(i, total, sc.Name, model),
+			})
 		}
 	}
+
+	rep := eval.NewReporter(out)
+	runJob := func(j job) {
+		fmt.Fprintln(errw, st.bold(j.label+": running..."))
+
+		o := eval.Options{
+			Torno: opt.Torno, TornoArgs: opt.TornoArgs, Models: []string{j.model},
+			MaxTurns: opt.MaxTurns, MaxCostUSD: opt.MaxCost, Timeout: opt.Timeout,
+		}
+		stopBeat := func() {}
+		if opt.Verbose {
+			o.OnStderr = prefixed(errw, verbosePrefix(j.idx, total, j.scenario.Name, j.model))
+		} else {
+			stopBeat = heartbeat(errw, j.label, time.Now(), heartbeatInterval)
+		}
+
+		got := eval.Run(ctx, j.scenario, o)
+		stopBeat()
+		for _, r := range got {
+			progress(errw, st, j.label, r)
+			rep.Add(j.idx-1, r)
+		}
+	}
+	runQueue(queue, opt.Jobs, opt.PerModel, runJob)
+
+	if err := rep.Err(); err != nil {
+		fmt.Fprintf(errw, "torno-eval: %v\n", err)
+		return 1
+	}
 	if err := closeOut(); err != nil {
-		fmt.Fprintf(stderr, "torno-eval: %v\n", err)
+		fmt.Fprintf(errw, "torno-eval: %v\n", err)
 		return 1
 	}
 	if path != "" {
-		fmt.Fprintln(stderr, st.bold("torno-eval: results in "+path))
+		fmt.Fprintln(errw, st.bold("torno-eval: results in "+path))
 	}
 	// The table is for a human, so it goes to stderr: stdout stays a clean
-	// JSONL stream when no --jsonl file was given.
-	eval.WriteTable(stderr, rs, st.color)
+	// JSONL stream when no --jsonl file was given. The reporter holds the runs
+	// in queue order, so the rows do not follow the finish order either.
+	eval.WriteTable(errw, rep.Results(), st.color)
 	return 0
+}
+
+// runQueue runs every job with at most inFlight of them going at once and at
+// most perModel ones of the same model, calling do for each. It returns when
+// every job has been run. A worker picks the first queued job whose model has a
+// free slot, so a busy model never blocks the others; the place of a run in the
+// queue is therefore not the order it starts in. A run whose context is already
+// cancelled fails at once and keeps its line in the report.
+func runQueue(jobs []job, inFlight, perModel int, do func(job)) {
+	if inFlight > len(jobs) {
+		inFlight = len(jobs)
+	}
+	if inFlight < 1 {
+		inFlight = 1
+	}
+	if perModel < 1 {
+		perModel = 1
+	}
+	var (
+		mu      sync.Mutex
+		cond    = sync.NewCond(&mu)
+		pending = make([]int, len(jobs)) // queued job places, in queue order
+		busy    = make(map[string]int)   // runs of a model in flight
+	)
+	for i := range pending {
+		pending[i] = i
+	}
+
+	var wg sync.WaitGroup
+	for range inFlight {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				mu.Lock()
+				pick := -1
+				for k, i := range pending {
+					if busy[jobs[i].model] < perModel {
+						pick = k
+						break
+					}
+				}
+				if pick < 0 {
+					if len(pending) == 0 {
+						mu.Unlock()
+						return
+					}
+					// Every queued job waits for a run of its model: wait
+					// for one to finish, which broadcasts.
+					cond.Wait()
+					mu.Unlock()
+					continue
+				}
+				j := jobs[pending[pick]]
+				pending = append(pending[:pick], pending[pick+1:]...)
+				busy[j.model]++
+				mu.Unlock()
+
+				do(j)
+
+				mu.Lock()
+				busy[j.model]--
+				cond.Broadcast()
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+// syncWriter serialises the writes of the runs in flight, so two progress or
+// forwarded lines cannot interleave inside one line.
+type syncWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (s *syncWriter) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.w.Write(p)
 }
 
 // progress writes the one-line report of a finished run: its place in the
 // queue, the scenario, the model, pass or fail, turns, cost, elapsed time,
-// tokens and, on a failure, the first line of the reason. The table and the
-// progress lines are for a human, so they go to stderr: stdout stays a clean
-// JSONL stream when no --jsonl file was given.
-func progress(w io.Writer, st styler, i, total int, r eval.Result) {
+// tokens and, on a failure, the first line of the reason. The label is the one
+// the run was queued with, so interleaved lines stay readable. The table and
+// the progress lines are for a human, so they go to stderr: stdout stays a
+// clean JSONL stream when no --jsonl file was given.
+func progress(w io.Writer, st styler, label string, r eval.Result) {
 	verdict := st.fail("fail")
 	if r.Pass {
 		verdict = st.pass("pass")
 	}
 	line := fmt.Sprintf("%s: %s %d turns $%.4f %s in=%d out=%d cached=%d",
-		runLabel(i, total, r.Scenario, r.Model), verdict, r.Turns, r.Usage.CostUSD,
+		label, verdict, r.Turns, r.Usage.CostUSD,
 		elapsed(r.Duration), r.Usage.InputTokens, r.Usage.OutputTokens, r.Usage.CachedTokens)
 	if !r.Pass {
 		line += ": " + firstLine(r.Error)
@@ -298,6 +408,8 @@ func parse(args []string, errw io.Writer) (options, error) {
 		torno    = fs.String("torno", "", "`path` of the torno binary (default: torno from PATH)")
 		maxTurns = fs.Int("max-turns", defaultMaxTurns, "model calls per run")
 		maxCost  = fs.Float64("max-cost", defaultMaxCost, "dollar budget per run")
+		jobs     = fs.Int("j", 0, "runs in flight (0: one per model)")
+		perModel = fs.Int("per-model", defaultPerModel, "most runs of the same model at once")
 		jsonl    = fs.String("jsonl", "", "results `file`, - for stdout (default: ~/"+resultsDir+"/eval-<timestamp>.jsonl)")
 		timeout  = fs.Duration("timeout", 0, "limit for each torno run and verify.sh (0: none)")
 		verbose  bool
@@ -322,15 +434,25 @@ func parse(args []string, errw io.Writer) (options, error) {
 		return options{}, badUsage(errw, "--timeout must not be negative")
 	case *tasks == "":
 		return options{}, badUsage(errw, "--tasks must not be empty")
+	case *jobs < 0:
+		return options{}, badUsage(errw, "-j must not be negative")
+	case *perModel < 1:
+		return options{}, badUsage(errw, "--per-model must be at least 1")
 	}
 	// Without --torno-arg the run gets the permissions a scenario needs.
 	if len(tornoArg) == 0 {
 		tornoArg = defaultTornoArgs
 	}
+	// Without -j every model runs one at a time, and the models run side by
+	// side, so the default is one run per model in flight.
+	ms := splitList(*models)
+	if *jobs == 0 {
+		*jobs = max(1, len(ms))
+	}
 	return options{
-		Models: splitList(*models), Tasks: *tasks, Torno: *torno, TornoArgs: tornoArg,
-		MaxTurns: *maxTurns, MaxCost: *maxCost, JSONL: *jsonl, Timeout: *timeout,
-		Verbose: verbose,
+		Models: ms, Tasks: *tasks, Torno: *torno, TornoArgs: tornoArg,
+		MaxTurns: *maxTurns, MaxCost: *maxCost, Jobs: *jobs, PerModel: *perModel,
+		JSONL: *jsonl, Timeout: *timeout, Verbose: verbose,
 	}, nil
 }
 

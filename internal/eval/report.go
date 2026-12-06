@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
+	"sync"
 	"text/tabwriter"
 )
 
@@ -50,6 +52,67 @@ func WriteJSONL(w io.Writer, rs []Result) error {
 		}
 	}
 	return nil
+}
+
+// Reporter writes the results of one harness invocation to a JSONL report.
+// Runs are added by their place in the queue and their lines are written in
+// that order, whatever order the runs finish in, so the report of a parallel
+// run is the report of a sequential one. It is safe for concurrent use and it
+// keeps the results for the summary table.
+type Reporter struct {
+	mu   sync.Mutex
+	w    io.Writer
+	held map[int]Result // finished, still waiting for the runs before them
+	next int            // place of the next line to write
+	rs   []Result       // the written runs, in queue order
+	err  error          // first write error
+}
+
+// NewReporter returns a Reporter that writes its lines to w. The places passed
+// to Add are 0-based positions in the queue of runs.
+func NewReporter(w io.Writer) *Reporter {
+	return &Reporter{w: w, held: make(map[int]Result)}
+}
+
+// Add records the result of the run at place and writes every held result
+// whose place is next, so the report keeps the queue order. The first write
+// error is kept and later results are only collected.
+func (r *Reporter) Add(place int, res Result) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.held[place] = res
+	var batch []Result
+	for {
+		got, ok := r.held[r.next]
+		if !ok {
+			break
+		}
+		delete(r.held, r.next)
+		r.next++
+		r.rs = append(r.rs, got)
+		batch = append(batch, got)
+	}
+	if len(batch) == 0 || r.err != nil {
+		return
+	}
+	if err := WriteJSONL(r.w, batch); err != nil {
+		r.err = err
+	}
+}
+
+// Results returns the collected runs in queue order.
+func (r *Reporter) Results() []Result {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.rs)
+}
+
+// Err returns the first JSONL write error, if any.
+func (r *Reporter) Err() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.err
 }
 
 // WriteTable writes a summary table with one row per model: runs, passes,

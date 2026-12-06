@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -64,6 +65,49 @@ func TestWriteJSONL(t *testing.T) {
 	}
 	if got["error"] != "cost budget exceeded" {
 		t.Errorf("error = %v, want the failure of the run", got["error"])
+	}
+}
+
+// TestReporterQueueOrder checks that results added from concurrent runs, out
+// of order, are written in queue order and kept for the summary table.
+func TestReporterQueueOrder(t *testing.T) {
+	rs := results() // three results: places 0, 1 and 2
+
+	var buf bytes.Buffer
+	rep := NewReporter(&buf)
+
+	var wg sync.WaitGroup
+	for _, place := range []int{2, 0, 1} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			rep.Add(place, rs[place])
+		}()
+	}
+	wg.Wait()
+
+	if err := rep.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if got := rep.Results(); !slices.Equal(got, rs) {
+		t.Errorf("Results = %+v, want the queue order %+v", got, rs)
+	}
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	if len(lines) != len(rs) {
+		t.Fatalf("the report has %d lines, want %d:\n%s", len(lines), len(rs), buf.String())
+	}
+	for i, line := range lines {
+		var got struct {
+			Scenario string `json:"scenario"`
+			Model    string `json:"model"`
+		}
+		if err := json.Unmarshal([]byte(line), &got); err != nil {
+			t.Fatalf("line %d: %v", i, err)
+		}
+		if got.Scenario != rs[i].Scenario || got.Model != rs[i].Model {
+			t.Errorf("line %d = %s/%s, want %s/%s",
+				i, got.Scenario, got.Model, rs[i].Scenario, rs[i].Model)
+		}
 	}
 }
 

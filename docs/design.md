@@ -380,8 +380,8 @@ Accepted trade-off: the auto-allowed `sort` may write temporary files to `TMPDIR
 The evaluation harness is a separate program that only uses that mode:
 
 - **One task is one folder:** `repo/` with starting code, `prompt.md` with the task prompt, `verify.sh`, which exits 0 if the task is done properly (usually `go test` on hidden tests), and `solved/`, a reference solution with the same layout as `repo/` that the scenario's own tests check. The folders live under `eval/tasks/<name>/`.
-- **Execution:** for each task and model, copy `repo/` to a temp directory, launch `torno -p --output-format json` with a turn and dollar budget, and then run `verify.sh`.
-- **Result:** one JSONL line per run with pass or fail, turns, tokens, cached tokens, cost, duration, and session path. A summary table per model.
+- **Execution:** for each task and model, copy `repo/` to a temp directory, launch `torno -p --output-format json` with a turn and dollar budget, and then run `verify.sh`. Runs go in parallel: `-j` bounds the runs in flight (default: one per model) and `--per-model` bounds how many runs of the same model overlap (default: 1, because the free models rate-limit). Each run keeps its own copy of the repository and its own `--max-cost` budget, and Ctrl-C cancels every run in flight through its context. Progress lines carry the `[i/N scenario model]` label of their run, so interleaved output stays readable.
+- **Result:** one JSONL line per run with pass or fail, turns, tokens, cached tokens, cost, duration, and session path. A summary table per model. Lines and rows keep the queue order — scenario first, then model — whatever order the runs finish in, and the JSONL writer is safe under concurrency.
 
 Follows Terminal-Bench and the Aider benchmark: real task, automatic verification, no LLM judge. Start with 5 to 10 small tasks.
 
