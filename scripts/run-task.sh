@@ -102,6 +102,32 @@ if [ ! -f "$spec" ]; then
 	exit 1
 fi
 spec=$(readlink -f -- "$spec")
+
+# A spec may start with two machine-readable lines: "paths: <glob> <glob>"
+# (the allowed paths) and "tests: <TestName> <TestName>" (the named tests).
+# Both are optional: a missing or empty line skips that gate check. read -a
+# splits the lists on spaces without expanding globs, which matters for paths
+# such as "internal/agent/*.go".
+spec_paths=()
+spec_tests=()
+spec_words=()
+while IFS= read -r line; do
+	case $line in
+	paths:*)
+		spec_words=()
+		read -r -a spec_words <<<"${line#paths:}" || true
+		spec_paths+=("${spec_words[@]}")
+		;;
+	tests:*)
+		spec_words=()
+		read -r -a spec_words <<<"${line#tests:}" || true
+		spec_tests+=("${spec_words[@]}")
+		;;
+	'') continue ;;
+	*) break ;;
+	esac
+done <"$spec"
+
 if ! command -v python3 >/dev/null 2>&1 && ! command -v jq >/dev/null 2>&1; then
 	echo "run-task: python3 or jq is needed to read the run json" >&2
 	exit 1
@@ -281,7 +307,7 @@ set_commit_subject() {
 }
 
 # final_summary prints the closing block before the question: files changed,
-# make check result and the total cost of every run.
+# make check result, gate result and the total cost of every run.
 final_summary() {
 	local stat cost
 	stat=$(<"$diffstat")
@@ -296,8 +322,152 @@ final_summary() {
 	else
 		fail_line "make check FAIL"
 	fi
+	if [ "$gate_code" -eq 0 ]; then
+		ok_line "gate PASS"
+	else
+		fail_line "gate FAIL: $gate_note"
+	fi
 	cost=$(awk -v c="$total_cost" 'BEGIN { printf "%.4f", c }')
 	phase "total cost of runs: \$$cost"
+}
+
+# --- gate ---------------------------------------------------------------
+# The gate runs after make check, on the worktree. Git is fine here:
+# run-task.sh runs outside torno.
+
+# glob_match <path> <glob> is true when path matches the glob. The glob comes
+# from the spec, so the right hand side stays unquoted on purpose.
+glob_match() {
+	# shellcheck disable=SC2053 # the spec glob must not be quoted
+	[[ $1 == $2 ]]
+}
+
+# path_allowed <path> is true when path matches one of the spec's globs.
+path_allowed() {
+	local g
+	for g in "${spec_paths[@]}"; do
+		if glob_match "$1" "$g"; then return 0; fi
+	done
+	return 1
+}
+
+# list_join <word>... prints the words on one line, at most eight of them,
+# with a trailing "..." when there were more.
+list_join() {
+	local out='' w i=0
+	for w in "$@"; do
+		if [ "$i" -ge 8 ]; then
+			out="$out ..."
+			break
+		fi
+		out=${out:+$out }$w
+		i=$((i + 1))
+	done
+	printf '%s\n' "$out"
+}
+
+# gate_pass <check> prints a green PASS line; gate_fail <check> [detail]
+# prints a red FAIL line with the offending files or tests and records the
+# failure for the closing question.
+gate_code=0
+gate_note=
+gate_pass() { ok_line "gate $1: PASS"; }
+gate_fail() {
+	gate_code=1
+	gate_note=${gate_note:+$gate_note; }$1${2:+ ($2)}
+	fail_line "gate $1: FAIL${2:+ ($2)}"
+}
+
+# run_gate checks the worktree against the spec: (a) every changed or new file
+# matches one of the allowed paths, (b) every named test exists and passes,
+# (c) no untracked file outside the allowed paths and no stray scratch name.
+# A check whose list is empty is skipped. Prints one line per check, then the
+# verdict; sets gate_code.
+run_gate() {
+	local line status path bad name pattern log
+	local missing
+	local -a changed=() new_files=()
+
+	while IFS= read -r line; do
+		[ -n "$line" ] || continue
+		status=${line:0:2}
+		path=${line:3}
+		# A rename shows as "R  old -> new": both sides are changes.
+		if [[ $path == *" -> "* ]]; then
+			changed+=("${path%% -> *}")
+		fi
+		path=${path##* -> }
+		changed+=("$path")
+		if [ "$status" = '??' ]; then new_files+=("$path"); fi
+	done < <(git -C "$wt" status --porcelain -uall)
+
+	# (a) changed and new files live inside the allowed paths.
+	if [ "${#spec_paths[@]}" -eq 0 ]; then
+		phase "gate paths: SKIP (the spec has no paths: line)"
+	else
+		bad=()
+		for path in "${changed[@]}"; do
+			if ! path_allowed "$path"; then bad+=("$path"); fi
+		done
+		if [ "${#bad[@]}" -eq 0 ]; then
+			gate_pass paths
+		else
+			gate_fail paths "$(list_join "${bad[@]}")"
+		fi
+	fi
+
+	# (b) the named tests exist and pass.
+	if [ "${#spec_tests[@]}" -eq 0 ]; then
+		phase "gate tests: SKIP (the spec has no tests: line)"
+	else
+		pattern=$(IFS='|'; printf '%s' "${spec_tests[*]}")
+		log=$cache/t$n-gate-test.txt
+		missing=()
+		for name in "${spec_tests[@]}"; do
+			if ! grep -rqF --include='*_test.go' --exclude-dir=.git \
+				-- "func $name(" "$wt"; then
+				missing+=("$name")
+			fi
+		done
+		local -a failed=()
+		if ! (cd "$wt" && go test ./... -run "^($pattern)$" -count=1) >"$log" 2>&1; then
+			mapfile -t failed < <(awk '$2 == "FAIL:" { print $3 }' "$log" | sort -u)
+		fi
+		if [ "${#missing[@]}" -eq 0 ] && [ "${#failed[@]}" -eq 0 ]; then
+			gate_pass tests
+		else
+			bad=()
+			for name in "${missing[@]}"; do bad+=("$name: missing"); done
+			for name in "${failed[@]}"; do bad+=("$name: failed"); done
+			if [ "${#bad[@]}" -eq 0 ]; then bad+=("go test failed, see $log"); fi
+			gate_fail tests "$(list_join "${bad[@]}")"
+		fi
+	fi
+
+	# (c) untracked files: inside the allowed paths, with a sane name.
+	bad=()
+	for path in "${new_files[@]}"; do
+		if [ "${#spec_paths[@]}" -gt 0 ] && ! path_allowed "$path"; then
+			bad+=("$path: outside the allowed paths")
+			continue
+		fi
+		case $path in
+		*debug* | *tmp* | *probe* | *scratch* | del/* | */del/*)
+			bad+=("$path: stray name")
+			;;
+		esac
+	done
+	if [ "${#bad[@]}" -eq 0 ]; then
+		gate_pass untracked
+	else
+		gate_fail untracked "$(list_join "${bad[@]}")"
+	fi
+
+	if [ "$gate_code" -eq 0 ]; then
+		ok_line "gate: PASS"
+	else
+		fail_line "gate: FAIL"
+	fi
 }
 
 # 1. Worktree on a fresh branch from origin/main.
@@ -343,7 +513,11 @@ else
 	fail_line "make check FAILED"
 fi
 
-# 5. Report, at most 60 lines: the json files and the logs hold the rest.
+# 5. Gate: allowed paths, named tests and stray files.
+phase "gate in $wt"
+run_gate
+
+# 6. Report, at most 60 lines: the json files and the logs hold the rest.
 git -C "$wt" diff --stat >"$diffstat"
 untracked=$(git -C "$wt" ls-files --others --exclude-standard)
 summary=$(json_field "$last" result)
@@ -391,8 +565,13 @@ cat "$report"
 
 final_summary
 
-# 6. Close the task, hand it over, or leave the worktree in place.
-ask "Close $branch? [y/N] (e to escalate)"
+# 7. Close the task, hand it over, or leave the worktree in place.
+# A failed gate answers N by default and says why; y still closes.
+if [ "$gate_code" -eq 0 ]; then
+	ask "Close $branch? [y/N] (e to escalate)"
+else
+	ask "Close $branch? [y/N] (e to escalate) gate FAILED: $gate_note"
+fi
 case $answer in
 y | Y)
 	set_commit_subject "$summary"

@@ -31,6 +31,18 @@ How a task (Tn in TASKS.md) is executed by the agent, and what the human does.
 
 - Give exact signatures, named tests, and an out-of-scope line.
 - On a conflict between spec and code, the agent stops and asks.
+- A spec may start with two machine-readable lines, both optional:
+
+  ```
+  paths: scripts/run-task.sh docs/workflow.md
+  tests: TestGatePaths TestGateTests
+  ```
+
+  `paths:` lists the allowed paths as glob patterns, matched against the whole
+  path of every changed or new file (`*` also matches `/`); `tests:` lists test
+  names. A line that is missing or empty skips that gate check. The globs are
+  split on spaces and never expanded while reading the spec, so
+  `internal/agent/*.go` stays a pattern.
 
 ## Turns
 
@@ -80,7 +92,22 @@ scripts/run-task.sh 55 run-task-script spec.md [--model M] [--max-turns T] [-v]
   turns, cost and exit reason per run, `git diff --stat`, the check result and the
   last summary) goes to `~/.cache/run-task/tN.txt` and to the clipboard. Before
   the closing question a summary block repeats the diffstat, the `make check`
-  result and the total cost of all runs.
+  result, the gate result and the total cost of all runs.
+- The gate then runs on the worktree (git is fine here: run-task.sh runs outside
+  torno). It prints one line per check, `PASS` in green or `FAIL` in red with the
+  offending files or tests, and ends with `gate: PASS` or `gate: FAIL`:
+  - `paths`: every changed or new file (`git status --porcelain -uall`, untracked
+    files included and both sides of a rename) matches one of the `paths:` globs.
+    Skipped when the spec has no `paths:` line.
+  - `tests`: every name in `tests:` has a `func TestName(` in some `*_test.go`
+    and `go test ./... -run '^(A|B)$' -count=1` is green; the output of that run
+    goes to `~/.cache/run-task/tN-gate-test.txt`. Skipped when the spec has no
+    `tests:` line.
+  - `untracked`: every untracked file is inside the allowed paths and no
+    untracked name matches `*debug*`, `*tmp*`, `*probe*`, `*scratch*`, `del/*` or
+    `*/del/*`. Without a `paths:` line only the names are checked.
+- A failed gate makes the closing question default to `N` and says why (the
+  summary block repeats it); answering `y` still closes the task.
 - Every `torno` run gets `</dev/null` as stdin, and questions are read from
   `/dev/tty` (falling back to stdin when there is no terminal), so a run cannot
   eat the answers.
