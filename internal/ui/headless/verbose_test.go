@@ -300,6 +300,69 @@ func TestVerboseDeniedReason(t *testing.T) {
 	}
 }
 
+// TestVerboseSkipsEmptyAssistant checks that a turn with reasoning and tool
+// calls but no assistant text prints no empty "assistant:" line: empty and
+// whitespace-only deltas are dropped.
+func TestVerboseSkipsEmptyAssistant(t *testing.T) {
+	var stderr bytes.Buffer
+	run := events(
+		agent.ReasoningDelta{Text: "weighing the options"},
+		agent.TextDelta{Text: ""},
+		agent.TextDelta{Text: "\n \t "},
+		agent.ToolCallStart{Call: llm.ToolCall{Name: "bash", Input: json.RawMessage(`{"command":"echo hi"}`)}},
+		agent.TurnEnd{Reason: "stop"},
+	)
+	if code := Run(context.Background(), &bytes.Buffer{}, nil, FormatText, NewVerbose(&stderr, false),
+		run, "p", "m", "sid", "sp"); code != ExitOK {
+		t.Fatalf("exit = %d, want %d", code, ExitOK)
+	}
+
+	got := stderr.String()
+	for _, want := range []string{"reasoning: weighing the options", "▸ tool bash echo hi"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("stderr = %q, want %q", got, want)
+		}
+	}
+	if strings.Contains(got, "assistant:") {
+		t.Errorf("stderr has an assistant line for empty text:\n%s", got)
+	}
+}
+
+// TestVerboseSingleLinePerDenial checks that a denied call prints one line: the
+// denial from PermissionRequest, carrying the reason, and no second error line
+// from its ToolResult.
+func TestVerboseSingleLinePerDenial(t *testing.T) {
+	call := llm.ToolCall{Name: "bash", Input: json.RawMessage(`{"command":"rm -rf x"}`)}
+	reason := `subcommand "rm -rf x": not allowed in acceptEdits`
+
+	var stderr bytes.Buffer
+	run := events(
+		agent.ToolCallStart{Call: call},
+		// Run answers the request itself, so the channel must be buffered.
+		agent.PermissionRequest{Call: call, Reason: reason, Reply: make(chan agent.Decision, 1)},
+		agent.ToolResult{Call: call, Denied: true, Result: tool.Result{
+			Content: `bash denied: subcommand "rm -rf x": not allowed in acceptEdits`,
+			IsError: true,
+		}},
+		agent.TurnEnd{Reason: "stop"},
+	)
+	if code := Run(context.Background(), &bytes.Buffer{}, nil, FormatText, NewVerbose(&stderr, false),
+		run, "p", "m", "sid", "sp"); code != ExitOK {
+		t.Fatalf("exit = %d, want %d", code, ExitOK)
+	}
+
+	got := stderr.String()
+	if n, want := strings.Count(got, "✗ denied"), 1; n != want {
+		t.Errorf("denied lines = %d, want %d:\n%s", n, want, got)
+	}
+	if !strings.Contains(got, "✗ denied bash rm -rf x: "+reason) {
+		t.Errorf("stderr = %q, want the denial with its reason", got)
+	}
+	if strings.Contains(got, "✗ tool") {
+		t.Errorf("stderr has a second error line for the denied call:\n%s", got)
+	}
+}
+
 // TestNoVerboseUnchanged checks that a nil Verbose leaves the output exactly as
 // it was, and that the same run with verbose on does not alter it either.
 func TestNoVerboseUnchanged(t *testing.T) {

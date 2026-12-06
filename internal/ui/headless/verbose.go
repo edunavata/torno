@@ -84,6 +84,11 @@ func (v *Verbose) event(ev agent.Event) {
 		v.line(colorCyan, "▸ tool %s %s", e.Call.Name, callText(e.Call))
 	case agent.ToolResult:
 		v.flush()
+		if e.Denied {
+			// The denial already has its own line at PermissionRequest; a second
+			// error line for the same call would only add noise.
+			return
+		}
 		name := v.toolName(e.Call)
 		if e.Result.IsError {
 			if name == "" {
@@ -160,9 +165,15 @@ func (v *Verbose) toolName(c llm.ToolCall) string {
 	return v.names[c.ID]
 }
 
-// flush prints the collected text or reasoning block, if any.
+// flush prints the collected text or reasoning block, if any. A block that is
+// empty or only whitespace is dropped without a line: a model that answers with
+// reasoning and tool calls alone must not print an empty "assistant:".
 func (v *Verbose) flush() {
-	if v == nil || v.buf.Len() == 0 {
+	if v == nil {
+		return
+	}
+	if strings.TrimSpace(v.buf.String()) == "" {
+		v.discard()
 		return
 	}
 	msg := v.kind + ": " + clip(v.buf.String())
