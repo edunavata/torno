@@ -71,8 +71,8 @@ func (v *Verbose) event(ev agent.Event) {
 		v.flush()
 		v.turns++
 		u := e.Usage
-		v.line("", "turn %d in=%d out=%d cached=%d cost=$%.4f",
-			v.turns, u.InputTokens, u.OutputTokens, u.CachedTokens, u.CostUSD)
+		v.line("", "turn %d in=%d out=%d cached=%d (%d%%) cost=$%.4f",
+			v.turns, u.InputTokens, u.OutputTokens, u.CachedTokens, cachedPercent(u), u.CostUSD)
 	case agent.ToolCallStart:
 		v.flush()
 		if e.Call.ID != "" && e.Call.Name != "" {
@@ -140,6 +140,15 @@ func (v *Verbose) event(ev agent.Event) {
 		// but the text collected so far still belongs to a line of its own.
 		v.flush()
 	}
+}
+
+// cachedPercent is how much of the input the provider served from its cache,
+// as a whole percentage. A response without input tokens is 0%.
+func cachedPercent(u llm.Usage) int {
+	if u.InputTokens <= 0 {
+		return 0
+	}
+	return u.CachedTokens * 100 / u.InputTokens
 }
 
 // toolName is the name of the tool a result belongs to: the name carried by the

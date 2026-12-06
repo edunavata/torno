@@ -50,7 +50,7 @@ func TestVerboseWritesStderrOnly(t *testing.T) {
 	// The lines went to stderr instead.
 	got := stderr.String()
 	for _, want := range []string{"assistant: hello", "▸ tool bash echo hi", "✓ tool",
-		"turn 1 in=0 out=0 cached=0 cost=$0.0000", "end stop, 1 turns, $0.0001"} {
+		"turn 1 in=0 out=0 cached=0 (0%) cost=$0.0000", "end stop, 1 turns, $0.0001"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("stderr = %q, want %q", got, want)
 		}
@@ -204,8 +204,8 @@ func TestVerboseTurnLines(t *testing.T) {
 	got := stderr.String()
 	for _, want := range []string{
 		"model=acme/model session=/tmp/s.jsonl",
-		"turn 1 in=10 out=5 cached=2 cost=$0.0010",
-		"turn 2 in=20 out=7 cached=3 cost=$0.0020",
+		"turn 1 in=10 out=5 cached=2 (20%) cost=$0.0010",
+		"turn 2 in=20 out=7 cached=3 (15%) cost=$0.0020",
 		"end stop, 2 turns, $0.0030",
 	} {
 		if !strings.Contains(got, want) {
@@ -214,6 +214,54 @@ func TestVerboseTurnLines(t *testing.T) {
 	}
 	if strings.Contains(got, "usage in=") {
 		t.Errorf("stderr still has the old usage line:\n%s", got)
+	}
+}
+
+// TestVerboseShowsCachedPercent checks that the per-turn line spells out how
+// much of the input the provider served from its cache, and that the percentage
+// is verbose-only: stdout stays exactly what it is without -v.
+func TestVerboseShowsCachedPercent(t *testing.T) {
+	tests := []struct {
+		name  string
+		usage llm.Usage
+		want  string
+	}{
+		{
+			"cache hit",
+			llm.Usage{InputTokens: 1000, OutputTokens: 40, CachedTokens: 750, CostUSD: 0.0123},
+			"cached=750 (75%)",
+		},
+		{"no input tokens", llm.Usage{}, "cached=0 (0%)"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			run := events(
+				agent.TextDelta{Text: "ok"},
+				agent.UsageUpdate{Usage: tt.usage},
+				agent.TurnEnd{Usage: tt.usage, Reason: "stop"},
+			)
+			var stdout, stderr bytes.Buffer
+			if code := Run(context.Background(), &stdout, nil, FormatText, NewVerbose(&stderr, false),
+				run, "p", "m", "sid", "sp"); code != ExitOK {
+				t.Fatalf("exit = %d, want %d", code, ExitOK)
+			}
+			if !strings.Contains(stderr.String(), tt.want) {
+				t.Errorf("stderr = %q, want %q", stderr.String(), tt.want)
+			}
+
+			// Without -v: same stdout, and no percentage anywhere.
+			var plain bytes.Buffer
+			if code := Run(context.Background(), &plain, nil, FormatText, nil,
+				run, "p", "m", "sid", "sp"); code != ExitOK {
+				t.Fatalf("plain exit = %d, want %d", code, ExitOK)
+			}
+			if stdout.String() != plain.String() {
+				t.Errorf("stdout changed with -v:\n off: %q\n  on: %q", plain.String(), stdout.String())
+			}
+			if strings.Contains(stdout.String(), "%") {
+				t.Errorf("stdout carries a percentage:\n%s", stdout.String())
+			}
+		})
 	}
 }
 

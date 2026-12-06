@@ -133,6 +133,7 @@ type ModelRef struct {
 // Agent keeps the conversation in memory across Run calls.
 type Agent struct {
 	cfg      Config
+	note     string // workspace note; opens the first user message of the session
 	exec     executor
 	history  []llm.Message
 	ids      []string // record ID of each history message; "" when not recorded or synthetic
@@ -158,8 +159,14 @@ func New(cfg Config) (*Agent, error) {
 	if cfg.MaxTurns == 0 {
 		cfg.MaxTurns = DefaultMaxTurns
 	}
+	// The prompt a caller built with SystemPrompt carries the workspace note
+	// after a marker. It is per-session data, so it moves out of the cacheable
+	// prefix and opens the first user message instead.
+	system, note := splitWorkspace(cfg.System)
+	cfg.System = system
 	return &Agent{
 		cfg:      cfg,
+		note:     note,
 		history:  append([]llm.Message(nil), cfg.History...),
 		ids:      seedIDs(cfg.History, cfg.HistoryIDs),
 		exec:     executor{tools: cfg.Tools, before: cfg.Before, after: cfg.After},
