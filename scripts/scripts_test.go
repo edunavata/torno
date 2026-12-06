@@ -53,6 +53,30 @@ printf '{"type":"result","subtype":"%s","num_turns":%s,"total_cost_usd":%s,"resu
 exit "$code"
 `
 
+// fakeGH is the gh on PATH: it logs its arguments, answers `run list` with an
+// empty id for the first FAKE_GH_EMPTY calls and 42 after that, and `run
+// watch` succeeds. FAKE_GH_COUNT is the file holding the call counter.
+const fakeGH = `#!/usr/bin/env bash
+set -euo pipefail
+
+if [ -n "${FAKE_GH_LOG:-}" ]; then
+	printf '%s\n' "$*" >>"$FAKE_GH_LOG"
+fi
+case "${1:-} ${2:-}" in
+"run list")
+	n=$(($(cat "$FAKE_GH_COUNT" 2>/dev/null || echo 0) + 1))
+	echo "$n" >"$FAKE_GH_COUNT"
+	if [ "$n" -le "${FAKE_GH_EMPTY:-0}" ]; then
+		echo
+	else
+		echo 42
+	fi
+	;;
+"run watch") ;;
+*) exit 1 ;;
+esac
+`
+
 // fixture is the temp world the scripts run in.
 type fixture struct {
 	base   string
@@ -92,6 +116,7 @@ func newFixture(t *testing.T) *fixture {
 	f.script, _ = filepath.Abs(".")
 
 	writeFile(t, f.bin, fakeTorno, 0o755)
+	writeFile(t, filepath.Join(filepath.Dir(f.bin), "gh"), fakeGH, 0o755)
 	writeFile(t, f.spec, "paths: *\nDo the task.\n", 0o644)
 	writeFile(t, filepath.Join(f.root, "Makefile"), "check:\n\ttrue\n", 0o644)
 	writeFile(t, filepath.Join(f.root, "README.md"), "fixture\n", 0o644)
@@ -113,7 +138,9 @@ func newFixture(t *testing.T) *fixture {
 // override any of them.
 func (f *fixture) env(extra ...string) []string {
 	env := []string{
-		"PATH=" + os.Getenv("PATH"),
+		"PATH=" + filepath.Dir(f.bin) + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"FAKE_GH_COUNT=" + filepath.Join(f.base, "gh-count.txt"),
+		"FAKE_GH_LOG=" + filepath.Join(f.base, "gh-args.txt"),
 		"HOME=" + f.home,
 		"XDG_CACHE_HOME=" + f.cache,
 		"XDG_STATE_HOME=" + f.state,
@@ -751,6 +778,76 @@ func divergedWorktree(t *testing.T, f *fixture) (string, string) {
 	f.git(t, f.root, "push", "-q", "origin", "main")
 	f.git(t, f.root, "worktree", "add", "-q", wt, "t1-x")
 	return wt, branchSHA
+}
+
+// waitCI sources lib.sh in bash and runs wait_ci, returning stdout, stderr and
+// the exit code.
+func (f *fixture) waitCI(t *testing.T, extra ...string) (string, string, int) {
+	t.Helper()
+	cmd := exec.Command(bashPath(t), "-c",
+		`LIB_PREFIX=test:; . "$1"; wait_ci t1-x 0123456789abcdef`, "bash",
+		filepath.Join(f.script, "lib.sh"))
+	cmd.Dir = f.root
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	cmd.Env = f.env(extra...)
+	err := cmd.Run()
+	code := 0
+	if err != nil {
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) {
+			t.Fatalf("wait_ci: %v", err)
+		}
+		code = exit.ExitCode()
+	}
+	return stdout.String(), stderr.String(), code
+}
+
+func TestWaitCIPrintsWhileWaiting(t *testing.T) {
+	f := newFixture(t)
+	stdout, stderr, code := f.waitCI(t, "CI_POLL_SECONDS=0", "FAKE_GH_EMPTY=7")
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
+	}
+	if stdout != "42\n" {
+		t.Errorf("stdout = %q, want %q", stdout, "42\n")
+	}
+	for _, want := range []string{"waiting for CI on 0123456", "still waiting for CI on 0123456", "CI run 42"} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr does not contain %q:\n%s", want, stderr)
+		}
+	}
+}
+
+func TestWaitCINoRun(t *testing.T) {
+	f := newFixture(t)
+	stdout, stderr, code := f.waitCI(t, "CI_POLL_SECONDS=0", "FAKE_GH_EMPTY=1000")
+	if code != 1 {
+		t.Fatalf("exit = %d, want 1; stderr:\n%s", code, stderr)
+	}
+	if stdout != "" {
+		t.Errorf("stdout = %q, want it empty", stdout)
+	}
+	if want := "no CI run for 0123456"; !strings.Contains(stderr, want) {
+		t.Errorf("stderr does not contain %q:\n%s", want, stderr)
+	}
+}
+
+func TestScriptsShareLib(t *testing.T) {
+	for _, name := range []string{"run-task.sh", "close-task.sh"} {
+		data, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(data)
+		if !strings.Contains(text, `lib.sh"`) || !strings.Contains(text, `. "$(dirname "$0")/lib.sh"`) {
+			t.Errorf("%s does not source lib.sh", name)
+		}
+		if strings.Contains(text, "color_line()") {
+			t.Errorf("%s defines color_line itself", name)
+		}
+	}
 }
 
 func TestCloseTaskHelpAnywhere(t *testing.T) {

@@ -10,51 +10,9 @@ set -euo pipefail
 # Never let a git child wait for credentials on the terminal.
 export GIT_TERMINAL_PROMPT=0
 
-# Colors only on a terminal and when NO_COLOR is unset.
-color=0
-if [ -z "${NO_COLOR+x}" ] && [ -t 2 ]; then
-	color=1
-fi
-
-# color_line <sgr> <text> prints text to stderr in the given color, or plain
-# when colors are off.
-color_line() {
-	if [ "$color" -eq 1 ]; then
-		printf '\033[%sm%s\033[0m\n' "$1" "$2" >&2
-	else
-		printf '%s\n' "$2" >&2
-	fi
-}
-
-# phase prints a phase line of the run.
-phase() { color_line '1;36' "run-task: $*"; }
-
-# ok_line prints a step that succeeded.
-ok_line() { color_line '1;32' "run-task: $*"; }
-
-# fail_line prints a step that failed.
-fail_line() { color_line '1;31' "run-task: $*"; }
-
-# ask prints a question in bold yellow, after a blank line and a separator, and
-# reads the answer into answer. Answers come from the terminal, falling back to
-# stdin when there is no /dev/tty, so a torno run that never got stdin cannot
-# eat them.
-ask() {
-	printf '\n%s\n' "$rule" >&2
-	if [ "$color" -eq 1 ]; then
-		printf '\033[1;33m%s\033[0m ' "$1" >&2
-	else
-		printf '%s ' "$1" >&2
-	fi
-	if { exec 3</dev/tty; } 2>/dev/null; then
-		read -r answer <&3 || answer=
-		exec 3<&-
-	else
-		read -r answer || answer=
-	fi
-}
-
-rule=$(printf -- '-%.0s' {1..60})
+LIB_PREFIX=run-task:
+# shellcheck source=scripts/lib.sh
+. "$(dirname "$0")/lib.sh"
 
 # usage prints the command line of the script to stdout.
 usage() {
@@ -771,24 +729,7 @@ y | Y)
 	fi
 	git -C "$wt" push -q -u --force-with-lease origin HEAD </dev/null
 	sha=$(git -C "$wt" rev-parse HEAD)
-	phase "pushed ${sha:0:7}, waiting for CI"
-	# CI needs a moment to start: wait, then watch the run of the pushed commit.
-	sleep 20
-	id=
-	tries=0
-	while [ -z "$id" ] && [ "$tries" -lt 12 ]; do
-		id=$(gh run list --branch "$branch" --commit "$sha" --limit 1 --json databaseId -q '.[0].databaseId // ""' </dev/null)
-		if [ -z "$id" ]; then
-			tries=$((tries + 1))
-			sleep 10
-		fi
-	done
-	if [ -z "$id" ]; then
-		echo "run-task: no CI run for ${sha:0:7} after two minutes; watch it and run scripts/close-task.sh by hand" >&2
-		exit 1
-	fi
-	gh run watch --exit-status "$id" </dev/null
-	phase "CI green, closing"
+	phase "pushed ${sha:0:7}, closing (close-task.sh waits for CI)"
 	(cd "$root" && scripts/close-task.sh "$branch" "$wt")
 	;;
 e | E)

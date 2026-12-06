@@ -190,9 +190,10 @@ scripts/run-task.sh 55 run-task-script spec.md [--model M] [--max-turns T]
   `GIT_TERMINAL_PROMPT=0`, so no child can read them either.
 - Closing: `y` stages everything, commits with the message taken from the run
   summary (or one you type), rebases on `origin/main`, pushes with
-  `--force-with-lease`, prints `run-task: pushed <sha7>, waiting for CI`, waits
-  20s, watches CI `run watch`, prints `run-task: CI green, closing` and runs
-  `scripts/close-task.sh`. `e` prints the `codex exec --sandbox workspace-write`
+  `--force-with-lease`, prints `run-task: pushed <sha7>, closing (close-task.sh
+  waits for CI)` and runs `scripts/close-task.sh`. CI is awaited once, by
+  close-task.sh, with progress lines (`waiting for CI on <sha7>`, `still waiting
+  ...` every 30s, `CI run <id>`). `e` prints the `codex exec --sandbox workspace-write`
   command for the same spec and does nothing else; any other answer leaves the
   worktree in place.
 - `-h` or `--help` anywhere prints the usage to stdout and exits 0. Any other bad

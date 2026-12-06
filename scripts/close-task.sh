@@ -60,50 +60,9 @@ if [ -d "$worktree" ]; then
 	fi
 fi
 
-# Colors only on a terminal and when NO_COLOR is unset.
-color=0
-if [ -z "${NO_COLOR+x}" ] && [ -t 2 ]; then
-	color=1
-fi
-
-# color_line <sgr> <text> prints text to stderr in the given color, or plain
-# when colors are off.
-color_line() {
-	if [ "$color" -eq 1 ]; then
-		printf '\033[%sm%s\033[0m\n' "$1" "$2" >&2
-	else
-		printf '%s\n' "$2" >&2
-	fi
-}
-
-# phase prints a phase line of the close.
-phase() { color_line '1;36' "close-task: $*"; }
-
-# ok_line prints a step that succeeded.
-ok_line() { color_line '1;32' "close-task: $*"; }
-
-# fail_line prints a step that failed.
-fail_line() { color_line '1;31' "close-task: $*"; }
-
-# ask prints a question in bold yellow, after a blank line and a separator, and
-# reads the answer into answer. Answers come from the terminal, falling back to
-# stdin when there is no /dev/tty (same helper as run-task.sh).
-ask() {
-	printf '\n%s\n' "$rule" >&2
-	if [ "$color" -eq 1 ]; then
-		printf '\033[1;33m%s\033[0m ' "$1" >&2
-	else
-		printf '%s ' "$1" >&2
-	fi
-	if { exec 3</dev/tty; } 2>/dev/null; then
-		read -r answer <&3 || answer=
-		exec 3<&-
-	else
-		read -r answer || answer=
-	fi
-}
-
-rule=$(printf -- '-%.0s' {1..60})
+LIB_PREFIX=close-task:
+# shellcheck source=scripts/lib.sh
+. "$(dirname "$0")/lib.sh"
 
 # sha is the commit being merged; pushed_sha the branch commit CI can see on
 # the remote, so a rebase or a failed push is pushed again on the next attempt;
@@ -166,26 +125,13 @@ push_branch() {
 	return 1
 }
 
-# ci_id waits up to five minutes for a CI run on sha and prints its database id,
-# or nothing when no run starts.
-ci_id() {
-	local sha=$1 id=''
-	for _ in $(seq 60); do
-		id=$(gh run list --branch "$branch" --commit "$sha" --limit 1 \
-			--json databaseId -q '.[0].databaseId // ""' </dev/null)
-		[ -n "$id" ] && break
-		sleep 5
-	done
-	printf '%s\n' "$id"
-}
-
 # ci_green waits for CI on sha to be green. A red run is rerun once with
 # --failed; red again is a real failure and stops the script. Returns 1 with
 # reason set when no run started or the run ended for another reason, so the
 # attempt is retried.
 ci_green() {
 	local sha=$1 id conclusion
-	id=$(ci_id "$sha")
+	id=$(wait_ci "$branch" "$sha") || id=
 	if [ -z "$id" ]; then
 		reason="CI did not start on ${sha:0:7}"
 		return 1
