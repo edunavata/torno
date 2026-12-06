@@ -84,9 +84,10 @@ At most 10 lines, no implementation detail:
   "Done when" tests. It stops before committing.
 - torno itself, with a free OpenRouter model, does all text work:
   - commit messages are written by you, not torno (D-009);
-  - doc edits and drafts (TASKS.md, AGENTS.md, docs/, README.md):
-    `scripts/doc-edit.sh "<exact instruction>"` in a clean worktree. The
-    script undoes everything if torno touches any other file.
+  - doc edits and drafts (TASKS.md, AGENTS.md, docs/, README.md): a spec with
+    the exact instruction and its `paths:` line, run with
+    `scripts/run-task.sh <N> <slug> <spec-file>`, which creates the worktree,
+    runs torno, gates the result and reports.
   Give torno exact, self-contained instructions: it has none of your context.
   When torno fails, do the text work yourself and record the failure in the
   scoreboard. There is no other fallback model.
@@ -112,16 +113,17 @@ Per task:
 5. Edu approves once per wave: one table with task, goal, your verdict,
    your commit message and any
    important decision. No commit before his OK.
-6. After his OK, ship each task with one command from the main checkout,
-   strictly one at a time in wave order:
-   `scripts/ship-task.sh <worktree> <message-file>`. It commits (adding the
-   attribution line), pushes, waits for green CI, rebases on origin/main and
-   waits again if main moved, then runs `scripts/close-task.sh`. If it
-   stops, fix the cause it prints and run it again.
-7. After the wave: on a `chore-wave-N` worktree, `scripts/doc-edit.sh`
-   marks the merged tasks `[x]` in TASKS.md and drafts the docs of section 4
-   and the new entries of docs/decisions.md from your notes. Verify, then one
-   `chore` commit shipped with `scripts/ship-task.sh`.
+6. After his OK, ship each task from the main checkout, strictly one at a
+   time in wave order: `scripts/run-task.sh <N> <slug> <spec-file>` runs a
+   task end to end and, on `y`, commits, pushes, waits for green CI, rebases
+   on origin/main and closes it with `scripts/close-task.sh`. For a worktree
+   an implementer already filled, commit and push the branch yourself and
+   run `scripts/close-task.sh <branch> <worktree>`; it waits for CI, rebases
+   and merges. If a command stops, fix the cause it prints and run it again.
+7. After the wave: a `scripts/run-task.sh` spec marks the merged tasks `[x]`
+   in TASKS.md and drafts the docs of section 4 and the new entries of
+   docs/decisions.md from your notes. Verify, then close the branch with
+   `scripts/close-task.sh`.
 
 Never merge with red CI, never force-push main, never rewrite main.
 

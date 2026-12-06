@@ -11,16 +11,23 @@ Tasks in TASKS.md. Do only the task you are asked to do.
 2. Do not invent design: if something is not in docs/design.md or the task, stop and ask.
 3. No "just in case" abstractions. Only the interfaces from the design.
 4. No future milestones, not even sketched out.
-5. Git: follow the Git workflow section.
+5. Git: follow the section below for your agent type.
 
-## Git workflow
+## If you are torno (sandboxed run)
+- `.git` is read-only and there is no network.
+- Never run git commands that write, and never push.
+- Only edit files and run `make check`.
+- Finish with a short summary and ONE `type(scope): summary (Tn)` line.
+- The human or `scripts/run-task.sh` does all git.
+
+## Other agents (Claude Code, Codex, ...)
 - After `git pull`, re-read AGENTS.md before starting.
 - Starting task Tn: `git pull --ff-only` on main, then a worktree `../torno-tn` on branch `tn-<slug>`.
 - Work only in that worktree. When done: `make check`, summary, proposed commit, then WAIT for OK.
 - With OK: commit, push, `gh run watch`. If CI is green: rebase on main if needed.
 - Close a task only with `scripts/close-task.sh <branch> <worktree>`, run from the main checkout.
 - Mark the task [x] in TASKS.md in the task's own commit.
-- Commit messages follow Conventional Commits: type(scope): summary (feat, fix, refactor, test, docs, chore).
+- Commit messages follow Conventional Commits: `type(scope): summary (Tn)`, e.g. `fix(scripts): quiet CI wait (T84)`.
 - Task runs with torno: see docs/workflow.md.
 - Force-push is forbidden on main. On your own task branch, after a rebase, use --force-with-lease.
 - Never rewrite main, never merge with red CI.
@@ -44,8 +51,7 @@ A task is not finished until `make check` passes.
 
 ## Go
 - Go 1.27. Standard library by default.
-- Allowed dependencies: github.com/BurntSushi/toml, mvdan.cc/sh/v3, and from the
-  TUI milestone onward, charm.land/bubbletea/v2, lipgloss/v2, and bubbles/v2.
+- Allowed dependencies: github.com/BurntSushi/toml, mvdan.cc/sh/v3.
   Anything else: ask first and explain why.
 - Every blocking function takes context.Context as its first parameter and respects it.
 - No goroutine without a clear way to terminate.
