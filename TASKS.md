@@ -147,6 +147,8 @@ Order: T46 | T47 | T48, T50 in parallel | T49 | T51.
 - [ ] T78 session cost.
 - [ ] T91 audit session logs for wasted turns, including `diff -r` and `grep -r` following symlinks — T91a and T91b done, the log audit is still pending.
 - [ ] T99 `torno eval` subcommand (optional, with T77).
+- [ ] T105 cli+permission: read-only `--add-dir` and spec `read_paths:`, grep pattern path fix, and no-change run-2 handover.
+- [ ] T106 scripts: deny `Bash(go run *)` in `run-task.sh` to close uninspected Go script reads.
 
 ## H6. Efficient reading for cheap models (docs/design.md §4 H6)
 Enters only if an A/B eval shows fewer tokens at an equal pass rate.
