@@ -20,11 +20,14 @@ var defaults []byte
 
 // Config is the merged configuration.
 type Config struct {
-	DefaultModel string              `toml:"default_model"`
-	MaxTurns     int                 `toml:"max_turns"` // model calls per run, 1..500
-	Providers    map[string]Provider `toml:"providers"`
-	Models       map[string]Model    `toml:"models"`
-	Permissions  Permissions         `toml:"permissions"`
+	DefaultModel string `toml:"default_model"`
+	MaxTurns     int    `toml:"max_turns"` // model calls per run, 1..500
+	// MaxCost is the dollar budget of a run; 0 means unlimited. The user layer
+	// sets it freely; the project layer can only lower it.
+	MaxCost     float64             `toml:"max_cost"`
+	Providers   map[string]Provider `toml:"providers"`
+	Models      map[string]Model    `toml:"models"`
+	Permissions Permissions         `toml:"permissions"`
 	// Sandbox is "on" (default) or "off": whether bash runs in the OS sandbox.
 	// SandboxNetwork gives the sandbox network access. User layer only.
 	Sandbox        string `toml:"sandbox"`
@@ -178,7 +181,19 @@ func decode(data []byte, c *Config, name string, project bool) error {
 			return fmt.Errorf("config %s: max_turns %d must be between 1 and 500", name, n)
 		}
 	}
+	if l.MaxCost < 0 {
+		return fmt.Errorf("config %s: max_cost %v must be >= 0", name, l.MaxCost)
+	}
 	c.merge(l)
+	// merge leaves max_cost alone. The user layer sets it as is; an untrusted
+	// project layer applies only when it lowers the budget (or there is none).
+	if !project {
+		if md.IsDefined("max_cost") {
+			c.MaxCost = l.MaxCost
+		}
+	} else if l.MaxCost > 0 && (c.MaxCost == 0 || l.MaxCost < c.MaxCost) {
+		c.MaxCost = l.MaxCost
+	}
 	if project && l.DefaultModel != "" {
 		c.DefaultModelFromProject = true
 	}

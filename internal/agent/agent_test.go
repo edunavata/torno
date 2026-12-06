@@ -468,6 +468,48 @@ func TestUsageSummed(t *testing.T) {
 	}
 }
 
+// costlyProvider returns a provider with n scripts, each asking for the echo
+// tool and costing $0.10.
+func costlyProvider(n int) *fakeProvider {
+	p := &fakeProvider{}
+	for i := range n {
+		p.scripts = append(p.scripts, []step{
+			call("c"+string(rune('1'+i)), "echo", `{}`),
+			{chunk: &llm.Chunk{Usage: &llm.Usage{CostUSD: 0.10}}},
+		})
+	}
+	return p
+}
+
+func TestMaxCostStopsBeforeNextCall(t *testing.T) {
+	p := costlyProvider(10)
+	echo := okTool("echo")
+	a := newAgent(t, p, Config{MaxCostUSD: 0.25}, echo)
+	evs := drain(t, a, context.Background(), "go")
+	if r := endOf(t, evs).Reason; r != ReasonMaxCost {
+		t.Errorf("reason = %q, want %q", r, ReasonMaxCost)
+	}
+	if p.n != 3 || echo.ran != 3 {
+		t.Errorf("model calls = %d, tool runs = %d; want 3 and 3", p.n, echo.ran)
+	}
+	validHistory(t, a.history)
+	if last := a.history[len(a.history)-1]; last.Role != llm.RoleTool || last.ToolCallID != "c3" {
+		t.Errorf("last history message = %+v, want the result of c3", last)
+	}
+}
+
+func TestMaxCostZeroUnlimited(t *testing.T) {
+	p := costlyProvider(5)
+	a := newAgent(t, p, Config{MaxTurns: 5}, okTool("echo"))
+	evs := drain(t, a, context.Background(), "go")
+	if r := endOf(t, evs).Reason; r != ReasonMaxTurns {
+		t.Errorf("reason = %q, want %q", r, ReasonMaxTurns)
+	}
+	if p.n != 5 {
+		t.Errorf("model calls = %d, want 5", p.n)
+	}
+}
+
 // A consumer that stops reading must not leak the goroutine once ctx is cancelled.
 func TestCancelReleasesGoroutineWithoutConsumer(t *testing.T) {
 	p := &fakeProvider{scripts: [][]step{{text("a"), text("b"), text("c"), {block: true}}}}

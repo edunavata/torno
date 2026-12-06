@@ -55,7 +55,7 @@ func TestHelpToStdout(t *testing.T) {
 		"torno models [flags]      (torno models -h for its flags)",
 		"flags:",
 		"-p",
-		"exit codes: 0 ok, 1 error, 2 max turns, 64 usage, 130 cancelled",
+		"exit codes: 0 ok, 1 error, 2 max turns, 3 max cost, 64 usage, 130 cancelled",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("help = %q, want %q", got, want)

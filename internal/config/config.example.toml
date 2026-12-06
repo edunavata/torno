@@ -15,6 +15,9 @@ default_model = "glm-flash"
 # --max-turns flag overrides whichever wins.
 max_turns = 50
 
+# max_cost is the dollar budget of a run (0 or unset: unlimited); a project file can only lower it.
+# max_cost = 0.50
+
 [providers.openrouter]
 base_url    = "https://openrouter.ai/api/v1"
 api_key_env = "OPENROUTER_API_KEY"

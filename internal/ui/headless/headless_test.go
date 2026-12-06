@@ -225,6 +225,18 @@ func TestRunExitCodeMaxTurns(t *testing.T) {
 	}
 }
 
+func TestRunExitCodeMaxCost(t *testing.T) {
+	for _, format := range allFormats {
+		code, res := runOnce(t, format, events(agent.TurnEnd{Reason: agent.ReasonMaxCost}))
+		if code != ExitMaxCost || ExitMaxCost != 3 {
+			t.Fatalf("%s: exit = %d, want 3", format, code)
+		}
+		if format != FormatText && (res.Subtype != "error_max_cost" || !res.IsError) {
+			t.Fatalf("%s: result = %+v", format, res)
+		}
+	}
+}
+
 func TestRunExitCodeCancelled(t *testing.T) {
 	for _, format := range allFormats {
 		code, res := runOnce(t, format, events(agent.TurnEnd{Reason: agent.ReasonCancelled}))

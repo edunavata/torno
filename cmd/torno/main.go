@@ -43,6 +43,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		prompt   = fs.String("p", "", "run `task` non-interactively and print the answer")
 		model    = fs.String("model", "", "model alias from config, or a raw id like vendor/name (default: default_model)")
 		maxTurns = fs.Int("max-turns", 0, "model calls per run (0: config max_turns)")
+		maxCost  = fs.Float64("max-cost", 0, "dollar budget per run (0: config max_cost; unlimited if unset)")
 		format   = fs.String("output-format", headless.FormatText, "output format: text, json or stream-json")
 		debug    = fs.Bool("debug", false, "debug logging")
 		verbose  = fs.Bool("v", false, "print one line per agent event to stderr")
@@ -64,6 +65,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	if *prompt == "" {
 		return usageError(stderr, errors.New("-p TASK is required"))
+	}
+	if *maxCost < 0 {
+		return usageError(stderr, fmt.Errorf("invalid --max-cost %v: must be >= 0", *maxCost))
 	}
 	if !validFormat(*format) {
 		return usageError(stderr, fmt.Errorf("invalid --output-format %q: want text, json or stream-json", *format))
@@ -101,7 +105,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}()
 
 	a, modelID, closeSession, err := build(ctx, buildOpts{
-		alias: *model, maxTurns: *maxTurns, sessionID: sessionID, resumed: resumed, sessDir: sessDir,
+		alias: *model, maxTurns: *maxTurns, maxCost: *maxCost, sessionID: sessionID, resumed: resumed, sessDir: sessDir,
 		permMode: *permFlag, allow: allow,
 	})
 	if err != nil {
@@ -130,7 +134,7 @@ func printHelp(w io.Writer, fs *flag.FlagSet) {
 		"flags:\n")
 	fs.SetOutput(w)
 	fs.PrintDefaults()
-	fmt.Fprint(w, "\nexit codes: 0 ok, 1 error, 2 max turns, 64 usage, 130 cancelled\n")
+	fmt.Fprint(w, "\nexit codes: 0 ok, 1 error, 2 max turns, 3 max cost, 64 usage, 130 cancelled\n")
 }
 
 // usageError reports a bad command line: one error line and the hint to -h, to
@@ -161,6 +165,7 @@ func fail(err error) int {
 type buildOpts struct {
 	alias     string
 	maxTurns  int
+	maxCost   float64 // --max-cost, 0 for config
 	sessionID string
 	resumed   bool   // reopen sessionID instead of creating it
 	sessDir   string // per-project session directory
@@ -260,7 +265,8 @@ func build(ctx context.Context, o buildOpts) (*agent.Agent, string, func(), erro
 		Before:   permission.Before(checker),
 		Provider: client, Tools: reg, Model: chain[0], Fallbacks: chain[1:], SessionID: sessionID,
 		System: agent.SystemPrompt(cwd, reg, instr), MaxRetries: retries, MaxTurns: maxTurnsFor(o.maxTurns, cfg),
-		History: history, HistoryIDs: historyIDs, Recorder: w.Recorder(), Checkpoints: snaps,
+		MaxCostUSD: maxCostFor(o.maxCost, cfg),
+		History:    history, HistoryIDs: historyIDs, Recorder: w.Recorder(), Checkpoints: snaps,
 	}))
 	if err != nil {
 		return nil, "", nil, err
@@ -284,6 +290,15 @@ func maxTurnsFor(flagValue int, cfg *config.Config) int {
 		return flagValue
 	}
 	return cfg.MaxTurns
+}
+
+// maxCostFor returns the dollar budget handed to the agent: the --max-cost flag
+// when it was given, else the merged config value (0 is unlimited).
+func maxCostFor(flagValue float64, cfg *config.Config) float64 {
+	if flagValue != 0 {
+		return flagValue
+	}
+	return cfg.MaxCost
 }
 
 // checkProjectDefault refuses a default model the project config chose when it

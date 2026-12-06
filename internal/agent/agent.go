@@ -71,6 +71,11 @@ type Config struct {
 	MaxRetries int    // retries per model call on transient errors and rate limits
 	MaxTurns   int    // model calls per Run; 0 means DefaultMaxTurns
 
+	// MaxCostUSD is the dollar budget of a Run; 0 means unlimited. It is checked
+	// only before each model call, so tool calls always get their results and
+	// the last model call may overrun the budget.
+	MaxCostUSD float64
+
 	// AllowPaidFallback lets a free model fall back to a paid one priced at or
 	// below MaxFallbackCompletionPrice.
 	AllowPaidFallback bool
@@ -214,6 +219,10 @@ func (a *Agent) loop(ctx context.Context, input string, emit func(Event)) {
 		return a.maybeCompact(ctx, &total, emit, &compactFailed, true)
 	}
 	for range a.cfg.MaxTurns {
+		if a.cfg.MaxCostUSD > 0 && total.CostUSD >= a.cfg.MaxCostUSD {
+			end(ReasonMaxCost)
+			return
+		}
 		// Compaction happens here and nowhere else: never mid-stream, never
 		// between a tool call and its results, and never as a turn of its own.
 		if _, err := a.maybeCompact(ctx, &total, emit, &compactFailed, false); err != nil {

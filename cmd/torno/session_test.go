@@ -271,6 +271,34 @@ func TestMaxTurnsFlagOverrides(t *testing.T) {
 	}
 }
 
+func TestMaxCostFlag(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	path := filepath.Join(home, ".config", "torno", "config.toml")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("max_cost = 0.25\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := maxCostFor(0, cfg); got != 0.25 {
+		t.Errorf("maxCostFor(0) = %v, want the config value 0.25", got)
+	}
+	if got := maxCostFor(0.5, cfg); got != 0.5 {
+		t.Errorf("maxCostFor(0.5) = %v, want the flag to win", got)
+	}
+	for _, v := range []string{"-1", "-0.01", "cheap"} {
+		var stdout, stderr strings.Builder
+		if got := run([]string{"-p", "x", "--max-cost", v}, &stdout, &stderr); got != headless.ExitUsage {
+			t.Errorf("--max-cost %s: exit = %d, want %d; stderr: %s", v, got, headless.ExitUsage, stderr.String())
+		}
+	}
+}
+
 func TestCheckProjectDefault(t *testing.T) {
 	price := func(p float64) agent.ModelRef {
 		return agent.ModelRef{ID: "v/m", Info: catalog.Model{CompletionPrice: p}}

@@ -22,22 +22,24 @@ const (
 )
 
 // Exit codes. They follow the run's end reason only: a denied permission is
-// counted, never signalled, so no run reaches ExitPermissionDenied today.
-// ExitCancelled follows the SIGINT convention; ExitUsage is EX_USAGE, returned
-// by cmd/torno for a bad command line (never by Run, which starts after one).
+// counted, never signalled. ExitMaxCost is returned when the run stopped at its
+// dollar budget. ExitCancelled follows the SIGINT convention; ExitUsage is
+// EX_USAGE, returned by cmd/torno for a bad command line (never by Run, which
+// starts after one).
 const (
-	ExitOK               = 0
-	ExitError            = 1
-	ExitMaxTurns         = 2
-	ExitPermissionDenied = 3
-	ExitUsage            = 64
-	ExitCancelled        = 130
+	ExitOK        = 0
+	ExitError     = 1
+	ExitMaxTurns  = 2
+	ExitMaxCost   = 3
+	ExitUsage     = 64
+	ExitCancelled = 130
 )
 
 // Result subtypes, as in `claude -p --output-format json`.
 const (
 	subSuccess   = "success"
 	subMaxTurns  = "error_max_turns"
+	subMaxCost   = "error_max_cost"
 	subExecution = "error_during_execution"
 	subCancelled = "cancelled"
 )
@@ -140,6 +142,9 @@ func Run(ctx context.Context, w, summary io.Writer, format string, verbose *Verb
 	case agent.ReasonMaxTurns:
 		res.Subtype, exit = subMaxTurns, ExitMaxTurns
 		res.Error = fmt.Sprintf("max turns reached (%d)", turns)
+	case agent.ReasonMaxCost:
+		res.Subtype, exit = subMaxCost, ExitMaxCost
+		res.Error = fmt.Sprintf("cost budget reached ($%.4f spent)", end.Usage.CostUSD)
 	case agent.ReasonCancelled:
 		res.Subtype, exit = subCancelled, ExitCancelled
 		res.Error = "cancelled"

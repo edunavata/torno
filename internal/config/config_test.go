@@ -412,3 +412,56 @@ func TestCompactionProjectLayerRejected(t *testing.T) {
 		t.Fatalf("err = %v, want the project rejection naming %s", err, p)
 	}
 }
+
+func TestMaxCostConfig(t *testing.T) {
+	tests := []struct {
+		name, body, wantErr string
+		want                float64
+	}{
+		{"default", "", "", 0},
+		{"valid", "max_cost = 0.5\n", "", 0.5},
+		{"explicit zero", "max_cost = 0\n", "", 0},
+		{"negative", "max_cost = -1\n", "max_cost -1 must be >= 0", 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, err := load(write(t, t.TempDir(), "u.toml", tt.body), noProject)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want containing %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil || c.MaxCost != tt.want {
+				t.Fatalf("max_cost = %v, %v; want %v", c.MaxCost, err, tt.want)
+			}
+		})
+	}
+	p := write(t, t.TempDir(), "p.toml", "max_cost = -2\n")
+	if _, err := load(noProject, p); err == nil || !strings.Contains(err.Error(), "max_cost -2 must be >= 0") {
+		t.Fatalf("project layer: err = %v", err)
+	}
+}
+
+func TestMaxCostProjectCanOnlyLower(t *testing.T) {
+	tests := []struct {
+		name, user, project string
+		want                float64
+	}{
+		{"project lowers", "max_cost = 1.0\n", "max_cost = 0.2\n", 0.2},
+		{"project cannot raise", "max_cost = 0.2\n", "max_cost = 5\n", 0.2},
+		{"project sets when user has none", "", "max_cost = 0.3\n", 0.3},
+		{"project zero does not lift", "max_cost = 0.2\n", "max_cost = 0\n", 0.2},
+		{"user alone", "max_cost = 0.7\n", "", 0.7},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			u := write(t, t.TempDir(), "u.toml", tt.user)
+			p := write(t, t.TempDir(), "p.toml", tt.project)
+			c, err := load(u, p)
+			if err != nil || c.MaxCost != tt.want {
+				t.Fatalf("max_cost = %v, %v; want %v", c.MaxCost, err, tt.want)
+			}
+		})
+	}
+}

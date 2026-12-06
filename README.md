@@ -44,6 +44,7 @@ From a clone, `make check` runs exactly what CI runs (gofmt, vet, build for Linu
 | `-p <task>` | Required. Run non-interactively and print the answer. |
 | `--model <alias\|vendor/name>` | Model alias from config, or a raw id (default: `default_model`). |
 | `--max-turns <n>` | Model calls per run (0: config `max_turns`). |
+| `--max-cost <usd>` | Dollar budget per run (0: config `max_cost`; unlimited if unset). Stops before the next model call; exit code 3. |
 | `--output-format <f>` | `text` (default), `json` or `stream-json`. |
 | `--permission-mode <m>` | `default`, `acceptEdits`, `plan` or `bypass` (default: config). |
 | `--allow <rule>` | Allow a rule without asking, e.g. `"Bash(go test *)"`. Repeatable. |
@@ -127,7 +128,7 @@ The final `result` object carries `type`, `subtype`, `is_error`, `result`, `erro
 | `0` | Success. |
 | `1` | Run or setup error. |
 | `2` | Max turns reached. Only that. |
-| `3` | Permission denied — reserved; no run reaches it today (denials are counted in `num_denials` instead). |
+| `3` | Cost budget reached (`--max-cost` / `max_cost`). |
 | `64` | Command-line usage error (`EX_USAGE`): unknown flag, bad value, missing `-p` task, bad `--output-format`. |
 | `130` | Cancelled (SIGINT/SIGTERM). |
 

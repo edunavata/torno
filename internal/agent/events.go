@@ -13,6 +13,7 @@ type Event interface{ isEvent() }
 // TurnEnd.Reason values, besides the model's own finish reason ("stop", "length").
 const (
 	ReasonMaxTurns  = "max_turns"
+	ReasonMaxCost   = "max_cost"
 	ReasonCancelled = "cancelled"
 	ReasonError     = "error"
 )
