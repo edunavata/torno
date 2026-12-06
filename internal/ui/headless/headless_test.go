@@ -269,6 +269,33 @@ func TestRunExitCodeLoopDetected(t *testing.T) {
 	}
 }
 
+func TestExitCodeDeniedStreakIs5(t *testing.T) {
+	run := events(agent.TurnEnd{Reason: agent.ReasonDeniedStreak})
+	for _, format := range allFormats {
+		code, res := runOnce(t, format, run)
+		if code != ExitDeniedStreak || ExitDeniedStreak != 5 {
+			t.Fatalf("%s: exit = %d, want 5", format, code)
+		}
+		if format != FormatText && res.Subtype != "error_denied_streak" {
+			t.Fatalf("%s: subtype = %q, want error_denied_streak", format, res.Subtype)
+		}
+	}
+}
+
+// TestTextUsageLineOnStderr checks that in text format stdout holds exactly
+// the answer and the usage line goes to the summary (stderr) writer.
+func TestTextUsageLineOnStderr(t *testing.T) {
+	end := agent.TurnEnd{Usage: llm.Usage{InputTokens: 1, OutputTokens: 2, CostUSD: 0.5}, Reason: "stop"}
+	var out, sum bytes.Buffer
+	Run(context.Background(), &out, &sum, FormatText, nil, events(agent.TextDelta{Text: "the answer"}, end), "p", "m", "sid", "sp")
+	if out.String() != "the answer\n" {
+		t.Errorf("stdout = %q, want exactly the answer", out.String())
+	}
+	if !strings.HasPrefix(sum.String(), "model=m tokens in=1 out=2") {
+		t.Errorf("stderr = %q, want the usage line", sum.String())
+	}
+}
+
 func TestRunExitCodeDeniedStreak(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -287,8 +314,8 @@ func TestRunExitCodeDeniedStreak(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			for _, format := range allFormats {
 				code, res := runOnce(t, format, tt.run)
-				if code != ExitLoopDetected || ExitLoopDetected != 4 {
-					t.Fatalf("%s: exit = %d, want 4", format, code)
+				if code != ExitDeniedStreak {
+					t.Fatalf("%s: exit = %d, want %d", format, code, ExitDeniedStreak)
 				}
 				if format == FormatText {
 					continue

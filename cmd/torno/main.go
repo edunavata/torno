@@ -11,6 +11,8 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
+	"strings"
 	"syscall"
 
 	"github.com/edunavata/torno/internal/agent"
@@ -45,23 +47,30 @@ func run(args []string, stdout, stderr io.Writer) int {
 		maxTurns = fs.Int("max-turns", 0, "model calls per run (0: config max_turns)")
 		maxCost  = fs.Float64("max-cost", 0, "dollar budget per run (0: config max_cost; unlimited if unset)")
 		format   = fs.String("output-format", headless.FormatText, "output format: text, json or stream-json")
-		debug    = fs.Bool("debug", false, "debug logging")
+		debugLog = fs.Bool("debug", false, "debug logging")
 		verbose  = fs.Bool("v", false, "print one line per agent event to stderr")
 		quiet    = fs.Bool("quiet", false, "do not print the usage line (text format)")
 		permFlag = fs.String("permission-mode", "", "permission mode: default, acceptEdits, plan or bypass (default: config)")
 		resume   = fs.String("resume", "", "resume session `id`")
 		cont     = fs.Bool("continue", false, "resume the newest session of this directory")
+		version  = fs.Bool("version", false, "print the version and exit")
 		allow    stringList
 	)
 	fs.Var(&allow, "allow", "allow `rule` without asking, e.g. \"Bash(go test *)\" (repeatable)")
 	fs.BoolVar(verbose, "verbose", false, "alias of -v")
+	fs.BoolVar(version, "V", false, "alias of --version")
 	fs.Usage = func() {}
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			printHelp(stdout, fs)
+			printHelp(stdout)
 			return headless.ExitOK
 		}
-		return usageError(stderr, err)
+		return usageError(stderr, parseError(err, args))
+	}
+	if *version {
+		info, ok := debug.ReadBuildInfo()
+		fmt.Fprintln(stdout, versionLine(info, ok))
+		return headless.ExitOK
 	}
 	if *prompt == "" {
 		return usageError(stderr, errors.New("-p TASK is required"))
@@ -91,7 +100,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		sessionID = id.New()
 	}
 	sessionPath := filepath.Join(sessDir, sessionID+".jsonl")
-	closeLog, err := setupLogging(sessionID, *debug)
+	closeLog, err := setupLogging(sessionID, *debugLog)
 	if err != nil {
 		return fail(err)
 	}
@@ -124,17 +133,141 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return headless.Run(ctx, stdout, summary, *format, verboseLog, a.Run, *prompt, modelID, sessionID, sessionPath)
 }
 
-// printHelp writes the usage of torno to w: the two forms, the flag defaults
-// and the exit codes.
-func printHelp(w io.Writer, fs *flag.FlagSet) {
-	fmt.Fprint(w, "torno: a coding agent.\n\n"+
-		"usage:\n"+
-		"  torno -p TASK [flags]\n"+
-		"  torno models [flags]      (torno models -h for its flags)\n\n"+
-		"flags:\n")
-	fs.SetOutput(w)
-	fs.PrintDefaults()
-	fmt.Fprint(w, "\nexit codes: 0 ok, 1 error, 2 max turns, 3 max cost, 64 usage, 130 cancelled\n")
+// helpText is the usage of torno. Its two %s are the default model and the
+// user config path.
+const helpText = `torno: a coding agent.
+
+usage:
+  torno -p TASK [flags]
+  torno models [flags]      (torno models -h for its flags)
+  torno --version
+
+Task and session:
+  -p TASK                 run TASK non-interactively and print the answer (required)
+  --model MODEL           model alias from config, or a raw id like vendor/name
+                          (default: %s)
+  --resume ID             resume session ID
+  --continue              resume the newest session of this directory
+
+Safety and budget:
+  --permission-mode MODE  default, acceptEdits, plan or bypass (default: from config)
+  --allow RULE            allow RULE without asking, e.g. "Bash(go test *)" (repeatable)
+  --max-turns N           model calls per run (default: max_turns from config)
+  --max-cost USD          dollar budget per run (default: max_cost from config, else unlimited)
+
+Output:
+  --output-format FORMAT  text (default), json, or stream-json (one JSON event per line)
+  --quiet                 do not print the usage and cost line (text format)
+  -v, --verbose           print one line per agent event to stderr
+  --debug                 debug logging
+  -V, --version           print the version and exit
+  -h, --help              show this help
+
+Exit codes:
+  0    success
+  1    run or setup error
+  2    max turns reached
+  3    cost budget reached
+  4    loop detected (same tool call failing three times in a row)
+  5    denied streak (five tool calls in a row denied by permissions)
+  64   usage error
+  130  cancelled (SIGINT, SIGTERM)
+
+User config: %s
+`
+
+// printHelp writes the usage of torno to w.
+func printHelp(w io.Writer) {
+	cwd, _ := os.Getwd()
+	user, _ := configPaths(cwd)
+	if user == "" {
+		user = "~/.config/torno/config.toml"
+	}
+	fmt.Fprintf(w, helpText, defaultModelText(cwd), user)
+}
+
+// defaultModelText describes the model used without --model: the alias and its
+// id from the merged config, or "none" when the config does not give one.
+func defaultModelText(cwd string) string {
+	cfg, err := config.Load(cwd)
+	if err != nil || cfg.DefaultModel == "" {
+		return "none"
+	}
+	if m, ok := cfg.Models[cfg.DefaultModel]; ok && m.ID != "" {
+		return cfg.DefaultModel + " (" + m.ID + ")"
+	}
+	return cfg.DefaultModel
+}
+
+// versionLine returns the one-line output of --version: the module version
+// ("devel" when unknown) and the short vcs revision, marked dirty when the
+// tree had local changes.
+func versionLine(info *debug.BuildInfo, ok bool) string {
+	version := "devel"
+	var rev string
+	var dirty bool
+	if ok && info != nil {
+		if v := info.Main.Version; v != "" && v != "(devel)" {
+			version = v
+		}
+		for _, s := range info.Settings {
+			switch s.Key {
+			case "vcs.revision":
+				rev = s.Value
+			case "vcs.modified":
+				dirty = s.Value == "true"
+			}
+		}
+	}
+	if len(rev) > 7 {
+		rev = rev[:7]
+	}
+	switch {
+	case rev == "":
+		return "torno " + version
+	case dirty:
+		return fmt.Sprintf("torno %s (%s, dirty)", version, rev)
+	}
+	return fmt.Sprintf("torno %s (%s)", version, rev)
+}
+
+// parseError rewrites the flag package's errors for the user: it echoes the
+// token as typed (--bogus, not -bogus) and says "value" instead of "argument".
+func parseError(err error, args []string) error {
+	msg := err.Error()
+	if name, ok := strings.CutPrefix(msg, "flag provided but not defined: -"); ok {
+		return fmt.Errorf("unknown flag: %s", flagToken(args, name, false))
+	}
+	if name, ok := strings.CutPrefix(msg, "flag needs an argument: -"); ok {
+		return fmt.Errorf("flag needs a value: %s", flagToken(args, name, true))
+	}
+	return err
+}
+
+// flagToken finds in args the flag token the user typed for name, without any
+// "=value". An unknown flag is the first match; a flag missing its value is the
+// last argument, so the last match. It falls back to the single-dash form.
+func flagToken(args []string, name string, last bool) string {
+	found := ""
+	for _, a := range args {
+		if a == "--" {
+			break
+		}
+		if !strings.HasPrefix(a, "-") {
+			continue
+		}
+		tok, _, _ := strings.Cut(a, "=")
+		if strings.TrimLeft(tok, "-") == name {
+			found = tok
+			if !last {
+				break
+			}
+		}
+	}
+	if found == "" {
+		return "-" + name
+	}
+	return found
 }
 
 // usageError reports a bad command line: one error line and the hint to -h, to

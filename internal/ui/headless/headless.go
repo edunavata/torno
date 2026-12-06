@@ -24,9 +24,9 @@ const (
 // Exit codes. They follow the run's end reason only: a denied permission is
 // counted, never signalled, until the denials themselves become the reason the
 // run stops. ExitMaxCost is returned when the run stopped at its dollar budget.
-// ExitLoopDetected is returned when the run stopped making progress: the same
-// tool call failed with the same output three times in a row (ReasonLoopDetected)
-// or the permission engine denied five tool calls in a row (ReasonDeniedStreak).
+// ExitLoopDetected is returned when the same tool call failed with the same
+// output three times in a row (ReasonLoopDetected); ExitDeniedStreak when the
+// permission engine denied five tool calls in a row (ReasonDeniedStreak).
 // ExitCancelled follows the SIGINT convention; ExitUsage is EX_USAGE, returned by
 // cmd/torno for a bad command line (never by Run, which starts after one).
 const (
@@ -35,6 +35,7 @@ const (
 	ExitMaxTurns     = 2
 	ExitMaxCost      = 3
 	ExitLoopDetected = 4
+	ExitDeniedStreak = 5
 	ExitUsage        = 64
 	ExitCancelled    = 130
 )
@@ -168,7 +169,7 @@ func Run(ctx context.Context, w, summary io.Writer, format string, verbose *Verb
 		res.Subtype, exit = subLoopDetected, ExitLoopDetected
 		res.Error = loopError(failTool)
 	case agent.ReasonDeniedStreak:
-		res.Subtype, exit = subDeniedStreak, ExitLoopDetected
+		res.Subtype, exit = subDeniedStreak, ExitDeniedStreak
 		res.Error = deniedStreakError(deniedTool)
 	case agent.ReasonCancelled:
 		res.Subtype, exit = subCancelled, ExitCancelled

@@ -53,16 +53,12 @@ func TestHelpToStdout(t *testing.T) {
 		"usage:",
 		"torno -p TASK [flags]",
 		"torno models [flags]      (torno models -h for its flags)",
-		"flags:",
-		"-p",
-		"exit codes: 0 ok, 1 error, 2 max turns, 3 max cost, 64 usage, 130 cancelled",
+		"-p TASK",
+		"Exit codes:",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("help = %q, want %q", got, want)
 		}
-	}
-	if strings.Contains(got, "--verbose") && !strings.Contains(got, "alias of -v") {
-		t.Errorf("--verbose help is not 'alias of -v':\n%s", got)
 	}
 }
 
@@ -74,7 +70,7 @@ func TestUsageErrorMessages(t *testing.T) {
 		args []string
 		want string
 	}{
-		{"unknown flag", []string{"-p", "x", "--nope"}, "torno: flag provided but not defined: -nope"},
+		{"unknown flag", []string{"-p", "x", "--nope"}, "torno: unknown flag: --nope"},
 		{"missing prompt", []string{"--model", "x"}, "torno: -p TASK is required"},
 		{"empty prompt", []string{"-p", ""}, "torno: -p TASK is required"},
 		{"bad format", []string{"-p", "x", "--output-format", "yaml"}, `torno: invalid --output-format "yaml": want text, json or stream-json`},
