@@ -9,6 +9,9 @@
 # automatic rerun are real failures: the script stops at once, non-zero.
 set -euo pipefail
 
+# Never let a git child wait for credentials on the terminal.
+export GIT_TERMINAL_PROMPT=0
+
 # usage prints the command line of the script to stdout.
 usage() {
 	cat <<'EOF'
@@ -29,13 +32,16 @@ die() {
 	exit "$code"
 }
 
-# -h or --help prints the usage and exits 0, the way gh, rg and fd do.
-case ${1:-} in
--h | --help)
-	usage
-	exit 0
-	;;
-esac
+# -h or --help anywhere on the command line prints the usage and exits 0, the
+# way gh, rg and fd do.
+for arg in "$@"; do
+	case $arg in
+	-h | --help)
+		usage
+		exit 0
+		;;
+	esac
+done
 
 [ $# -eq 2 ] || die 2 "usage: close-task.sh <branch> <worktree>"
 branch=$1
@@ -43,6 +49,16 @@ worktree=$2
 
 [ "$(git rev-parse --abbrev-ref HEAD)" = main ] || die 1 "run from the main checkout (on main)"
 [ -z "$(git status --porcelain)" ] || die 1 "main has local changes: commit or stash them first"
+
+# A worktree in the middle of a rebase or a merge is never touched: the human
+# has to finish or abort it first.
+if [ -d "$worktree" ]; then
+	gitdir=$(git -C "$worktree" rev-parse --absolute-git-dir 2>/dev/null || true)
+	if [ -n "$gitdir" ] && { [ -d "$gitdir/rebase-merge" ] ||
+		[ -d "$gitdir/rebase-apply" ] || [ -e "$gitdir/MERGE_HEAD" ]; }; then
+		die 1 "a rebase or merge is in progress in $worktree: finish or abort it first"
+	fi
+fi
 
 # Colors only on a terminal and when NO_COLOR is unset.
 color=0
@@ -79,7 +95,7 @@ ask() {
 	else
 		printf '%s ' "$1" >&2
 	fi
-	if exec 3</dev/tty 2>/dev/null; then
+	if { exec 3</dev/tty; } 2>/dev/null; then
 		read -r answer <&3 || answer=
 		exec 3<&-
 	else
@@ -96,12 +112,12 @@ rule=$(printf -- '-%.0s' {1..60})
 sha=
 reason=
 pre_rebase_sha=
-git fetch -q origin || true
+git fetch -q origin </dev/null || true
 pushed_sha=$(git rev-parse "origin/$branch" 2>/dev/null || true)
 
 # rebase_branch rebases the worktree branch on origin/main. A conflict is never
-# retried: the rebase is aborted, the branch stays where it was, the conflicting
-# files are printed and the script stops.
+# retried: the rebase is always aborted before the script exits, the branch
+# stays where it was, the conflicting files are printed and the script stops.
 rebase_branch() {
 	local conflicts
 	if [ -n "$(git -C "$worktree" status --porcelain)" ]; then
@@ -112,8 +128,8 @@ rebase_branch() {
 	if git -C "$worktree" rebase -q origin/main; then
 		return 0
 	fi
-	conflicts=$(git -C "$worktree" diff --name-only --diff-filter=U)
-	git -C "$worktree" rebase --abort ||
+	conflicts=$(git -C "$worktree" diff --name-only --diff-filter=U 2>/dev/null || true)
+	git -C "$worktree" rebase --abort >/dev/null 2>&1 ||
 		fail_line "could not abort the rebase in $worktree: check it by hand"
 	fail_line "rebase conflict on $branch against origin/main, rebase aborted"
 	printf '%s\n' "${conflicts:-(no conflicted files: see git status in $worktree)}" >&2
@@ -126,7 +142,7 @@ rebase_branch() {
 check_after_rebase() {
 	local log
 	log=$(mktemp)
-	if (cd "$worktree" && make check) >"$log" 2>&1; then
+	if (cd "$worktree" && make check </dev/null) >"$log" 2>&1; then
 		rm -f -- "$log"
 		ok_line "make check green after the rebase"
 		return 0
@@ -143,7 +159,7 @@ check_after_rebase() {
 # commit that will be merged. --force-with-lease, because a rebase rewrote it;
 # the pre-push hook runs make check.
 push_branch() {
-	if git -C "$worktree" push -q --force-with-lease -u origin "$branch"; then
+	if git -C "$worktree" push -q --force-with-lease -u origin "$branch" </dev/null; then
 		return 0
 	fi
 	reason="push of $branch rejected or network error"
@@ -156,7 +172,7 @@ ci_id() {
 	local sha=$1 id=''
 	for _ in $(seq 60); do
 		id=$(gh run list --branch "$branch" --commit "$sha" --limit 1 \
-			--json databaseId -q '.[0].databaseId // ""')
+			--json databaseId -q '.[0].databaseId // ""' </dev/null)
 		[ -n "$id" ] && break
 		sleep 5
 	done
@@ -174,20 +190,20 @@ ci_green() {
 		reason="CI did not start on ${sha:0:7}"
 		return 1
 	fi
-	if gh run watch --exit-status "$id"; then
+	if gh run watch --exit-status "$id" </dev/null; then
 		return 0
 	fi
-	conclusion=$(gh run view "$id" --json conclusion -q '.conclusion // ""' 2>/dev/null || true)
+	conclusion=$(gh run view "$id" --json conclusion -q '.conclusion // ""' 2>/dev/null </dev/null || true)
 	if [ "$conclusion" != failure ] && [ "$conclusion" != timed_out ]; then
 		reason="CI run $id is not green (${conclusion:-no conclusion})"
 		return 1
 	fi
 	fail_line "CI red on ${sha:0:7} (run $id): rerunning the failed jobs once"
-	gh run rerun --failed "$id" >/dev/null 2>&1 || gh run rerun "$id" >/dev/null ||
+	gh run rerun --failed "$id" >/dev/null 2>&1 </dev/null || gh run rerun "$id" >/dev/null </dev/null ||
 		{ fail_line "cannot rerun CI run $id"; exit 1; }
 	# Give the rerun a moment, so the watch below follows the new attempt.
 	sleep 10
-	if ! gh run watch --exit-status "$id"; then
+	if ! gh run watch --exit-status "$id" </dev/null; then
 		fail_line "CI red again on ${sha:0:7}: gh run view $id --log-failed"
 		exit 1
 	fi
@@ -199,7 +215,7 @@ ci_green() {
 # and returns 1. The fatal failures (rebase conflict, red make check after a
 # rebase, CI red after its rerun) print and exit 1 without returning.
 close_once() {
-	git fetch -q origin || {
+	git fetch -q origin </dev/null || {
 		reason='git fetch failed'
 		return 1
 	}
@@ -226,13 +242,22 @@ close_once() {
 		fail_line "cannot fast-forward main to $branch: main is not on $branch, check the main checkout"
 		exit 1
 	fi
-	if ! git push origin main; then
+	if ! git push origin main </dev/null; then
 		reason='push of main rejected or network error'
-		git fetch -q origin || true
-		git reset --hard origin/main >/dev/null || {
-			fail_line 'cannot reset main to origin/main'
+		git fetch -q origin </dev/null || true
+		# Put local main back where origin/main is, so the next attempt starts
+		# from a clean fast-forward. Only on a clean tree, and preferring a
+		# fast-forward over a --hard reset.
+		if [ -n "$(git status --porcelain)" ]; then
+			fail_line 'main has local changes after the failed push: not touching it'
 			exit 1
-		}
+		fi
+		if ! git merge --ff-only origin/main >/dev/null 2>&1; then
+			git reset --hard origin/main >/dev/null || {
+				fail_line 'cannot reset main to origin/main'
+				exit 1
+			}
+		fi
 		return 1
 	fi
 	if [ "$(git rev-parse origin/main)" != "$sha" ]; then
@@ -241,7 +266,7 @@ close_once() {
 	fi
 
 	# Main is updated: only cleanup is left, and that is not worth a retry.
-	if ! git push origin --delete "$branch"; then
+	if ! git push origin --delete "$branch" </dev/null; then
 		fail_line "main is at ${sha:0:7}, but origin/$branch could not be deleted: delete it by hand"
 		exit 1
 	fi

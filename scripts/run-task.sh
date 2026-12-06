@@ -7,6 +7,9 @@
 # N is the task number (55 for T55), SLUG the branch slug (t55-<slug>).
 set -euo pipefail
 
+# Never let a git child wait for credentials on the terminal.
+export GIT_TERMINAL_PROMPT=0
+
 # Colors only on a terminal and when NO_COLOR is unset.
 color=0
 if [ -z "${NO_COLOR+x}" ] && [ -t 2 ]; then
@@ -43,7 +46,7 @@ ask() {
 	else
 		printf '%s ' "$1" >&2
 	fi
-	if exec 3</dev/tty 2>/dev/null; then
+	if { exec 3</dev/tty; } 2>/dev/null; then
 		read -r answer <&3 || answer=
 		exec 3<&-
 	else
@@ -106,17 +109,17 @@ verbose=0
 while [ $# -gt 0 ]; do
 	case $1 in
 	--model)
-		[ $# -ge 2 ] || die '--model needs a value'
+		{ [ $# -ge 2 ] && [[ $2 != -* ]]; } || die '--model needs a value'
 		model=$2
 		shift 2
 		;;
 	--max-turns)
-		[ $# -ge 2 ] || die '--max-turns needs a value'
+		{ [ $# -ge 2 ] && [[ $2 != -* ]]; } || die '--max-turns needs a value'
 		max=$2
 		shift 2
 		;;
 	--escalate-model)
-		[ $# -ge 2 ] || die '--escalate-model needs a value'
+		{ [ $# -ge 2 ] && [[ $2 != -* ]]; } || die '--escalate-model needs a value'
 		escalate=$2
 		shift 2
 		;;
@@ -199,13 +202,19 @@ if [ "$verbose" -eq 1 ]; then
 fi
 
 # json_field prints one top-level field of a headless json result, strings as
-# they are (newlines included).
+# they are (newlines included). A json null (or None) prints nothing; invalid
+# json or a missing key fails, so the caller can tell the two apart.
 json_field() {
 	local file=$1 key=$2
 	if command -v python3 >/dev/null 2>&1; then
-		python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$file" "$key"
+		python3 -c 'import json,sys
+v = json.load(open(sys.argv[1]))[sys.argv[2]]
+if v is None:
+    sys.exit(0)
+print(v)' "$file" "$key"
 	else
-		jq -r --arg k "$key" '.[$k]' "$file"
+		jq -r --arg k "$key" \
+			'if has($k) then (if .[$k] == null then empty else .[$k] end) else error("no key: " + $k) end' "$file"
 	fi
 }
 
@@ -251,8 +260,10 @@ heartbeat() {
 # run_line <label> <json> <exit code> <elapsed> prints the one-line end of a run.
 run_line() {
 	local label=$1 turns cost reason
-	turns=$(json_field "$2" num_turns)
-	cost=$(awk -v c="$(json_field "$2" total_cost_usd)" 'BEGIN { printf "%.4f", c }')
+	turns=$(json_field "$2" num_turns 2>/dev/null || true)
+	turns=${turns:-?}
+	cost=$(awk -v c="$(json_field "$2" total_cost_usd 2>/dev/null || true)" \
+		'BEGIN { printf "%.4f", c + 0 }')
 	reason=$(run_reason "$3")
 	if [ "$3" -eq 0 ]; then
 		ok_line "$label: $reason in ${4}s, $turns turns, cost \$$cost"
@@ -322,14 +333,21 @@ run_torno() {
 # add_cost <json> adds one run's cost to total_cost.
 total_cost=0
 add_cost() {
-	total_cost=$(awk -v a="$total_cost" -v b="$(json_field "$1" total_cost_usd)" \
+	total_cost=$(awk -v a="$total_cost" -v b="$(json_field "$1" total_cost_usd 2>/dev/null || true)" \
 		'BEGIN { printf "%.6f", a + b }')
 }
 
-# set_run_info <json> <exit code> sets run_info for the report.
+# set_run_info <json> <exit code> sets run_info for the report. An unreadable
+# json is reported as "(no json)" instead of aborting the run.
 run_info=
 set_run_info() {
-	run_info="turns=$(json_field "$1" num_turns) cost=\$$(json_field "$1" total_cost_usd) exit=$2 ($(run_reason "$2"))"
+	local turns cost
+	if ! turns=$(json_field "$1" num_turns 2>/dev/null) ||
+		! cost=$(json_field "$1" total_cost_usd 2>/dev/null); then
+		run_info='(no json)'
+		return 0
+	fi
+	run_info="turns=$turns cost=\$$cost exit=$2 ($(run_reason "$2"))"
 }
 
 # set_commit_subject <summary> sets subject to the last Conventional Commits
@@ -365,9 +383,12 @@ cap_lines() {
 # build_diffstat writes $diffstat: git diff --stat HEAD, followed by one line
 # per untracked file as " <path> (new, <N> lines)", so a run that only creates
 # files does not look like a run that changed nothing. The block is capped at
-# 12 lines: the last one then reads "... and K more".
+# 12 lines: the last one then reads "... and K more". Sets changes_none when
+# there is nothing at all.
+changes_none=0
 build_diffstat() {
 	local path n
+	changes_none=0
 	: >"$diffstat"
 	git -C "$wt" diff --stat HEAD >>"$diffstat" || true
 	while IFS= read -r path; do
@@ -377,6 +398,7 @@ build_diffstat() {
 	done < <(git -C "$wt" ls-files --others --exclude-standard)
 	if [ ! -s "$diffstat" ]; then
 		printf 'no files changed\n' >"$diffstat"
+		changes_none=1
 	fi
 	cap_lines "$diffstat" 12
 }
@@ -386,7 +408,11 @@ build_diffstat() {
 final_summary() {
 	local cost
 	phase "summary"
-	printf '%s\n' "$(<"$diffstat")" >&2
+	if [ "$changes_none" -eq 1 ]; then
+		phase 'no files changed'
+	else
+		printf '%s\n' "$(<"$diffstat")" >&2
+	fi
 	if [ "$check_code" -eq 0 ]; then
 		ok_line "make check PASS"
 	else
@@ -458,6 +484,11 @@ run_gate() {
 	local missing
 	local -a changed=() new_files=()
 
+	# A second pass (after an escalated session) starts from a clean slate:
+	# otherwise the first failure would keep gating the second run.
+	gate_code=0
+	gate_note=
+
 	while IFS= read -r line; do
 		[ -n "$line" ] || continue
 		status=${line:0:2}
@@ -500,7 +531,7 @@ run_gate() {
 			fi
 		done
 		local -a failed=()
-		if ! (cd "$wt" && go test ./... -run "^($pattern)$" -count=1) >"$log" 2>&1; then
+		if ! (cd "$wt" && go test ./... -run "^($pattern)$" -count=1 </dev/null) >"$log" 2>&1; then
 			mapfile -t failed < <(awk '$2 == "FAIL:" { print $3 }' "$log" | sort -u)
 		fi
 		if [ "${#missing[@]}" -eq 0 ] && [ "${#failed[@]}" -eq 0 ]; then
@@ -533,9 +564,12 @@ run_gate() {
 		gate_fail untracked "$(list_join "${bad[@]}")"
 	fi
 
-	# (d) the last session ended cleanly and left a summary.
+	# (d) the last session ended cleanly, did not hit max turns, and left a
+	# summary.
 	if [ "$last_code" -ne 0 ]; then
 		gate_fail run "$last_label ended on $(run_reason "$last_code"), exit $last_code"
+	elif [ "$(json_field "$last_json" subtype 2>/dev/null || true)" = error_max_turns ]; then
+		gate_fail run "$last_label hit max turns (error_max_turns)"
 	elif [ -z "$(printf '%s' "$summary" | tr -d '[:space:]')" ]; then
 		gate_fail run 'empty summary'
 	else
@@ -567,6 +601,7 @@ write_report() {
 		if [ -n "${code3:-}" ]; then
 			set_run_info "$run3" "$code3"
 			echo "run3: $run_info"
+			echo "model3: $escalate"
 		fi
 		echo "make check: $check_word"
 		echo "changes:"
@@ -599,7 +634,7 @@ write_report() {
 steps() {
 	phase "make check in $wt"
 	set +e
-	(cd "$wt" && make check) 2>&1 | tee "$check_log"
+	(cd "$wt" && make check </dev/null) 2>&1 | tee "$check_log"
 	check_code=${PIPESTATUS[0]}
 	set -e
 	check_word=FAIL
@@ -611,8 +646,9 @@ steps() {
 	fi
 
 	# summary first: the run gate checks it, the report and the closing
-	# question use it too.
-	summary=$(json_field "$last_json" result)
+	# question use it too. A json the script cannot read must not abort the
+	# run before the report and the question.
+	summary=$(json_field "$last_json" result 2>/dev/null || true)
 	phase "gate in $wt"
 	run_gate
 
@@ -639,7 +675,7 @@ check_code=0
 check_word=PASS
 
 # 1. Worktree on a fresh branch from origin/main.
-git -C "$root" fetch -q origin
+git -C "$root" fetch -q origin </dev/null
 if [ -e "$wt" ] || git -C "$root" show-ref --verify --quiet "refs/heads/$branch"; then
 	echo "run-task: $wt or branch $branch already exists; close or remove it first" >&2
 	exit 1
@@ -655,7 +691,7 @@ last_code=$code1
 add_cost "$run1"
 
 # 3. On max turns, ONE fresh session: never --continue.
-subtype=$(json_field "$run1" subtype)
+subtype=$(json_field "$run1" subtype 2>/dev/null || true)
 if [ "$code1" -eq 2 ] || [ "$subtype" = error_max_turns ]; then
 	phase "max turns reached, one fresh session"
 	fresh="Task partially done by a previous session. Inspect git diff, re-read the spec below, complete what is missing, make check green, end with summary and Conventional Commits message.
@@ -728,12 +764,12 @@ y | Y)
 		exit 1
 	fi
 	git -C "$wt" commit -q -m "$subject"
-	git -C "$root" fetch -q origin
+	git -C "$root" fetch -q origin </dev/null
 	if ! git -C "$wt" rebase -q origin/main; then
 		echo "run-task: rebase conflict in $wt: resolve it, then run scripts/ship-task.sh" >&2
 		exit 1
 	fi
-	git -C "$wt" push -q -u --force-with-lease origin HEAD
+	git -C "$wt" push -q -u --force-with-lease origin HEAD </dev/null
 	sha=$(git -C "$wt" rev-parse HEAD)
 	phase "pushed ${sha:0:7}, waiting for CI"
 	# CI needs a moment to start: wait, then watch the run of the pushed commit.
@@ -741,7 +777,7 @@ y | Y)
 	id=
 	tries=0
 	while [ -z "$id" ] && [ "$tries" -lt 12 ]; do
-		id=$(gh run list --branch "$branch" --commit "$sha" --limit 1 --json databaseId -q '.[0].databaseId // ""')
+		id=$(gh run list --branch "$branch" --commit "$sha" --limit 1 --json databaseId -q '.[0].databaseId // ""' </dev/null)
 		if [ -z "$id" ]; then
 			tries=$((tries + 1))
 			sleep 10
@@ -751,7 +787,7 @@ y | Y)
 		echo "run-task: no CI run for ${sha:0:7} after two minutes; watch it and run scripts/close-task.sh by hand" >&2
 		exit 1
 	fi
-	gh run watch --exit-status "$id"
+	gh run watch --exit-status "$id" </dev/null
 	phase "CI green, closing"
 	(cd "$root" && scripts/close-task.sh "$branch" "$wt")
 	;;

@@ -8,6 +8,7 @@ package scripts_test
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,12 +16,14 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"unsafe"
 )
 
 // fakeTorno is the TORNO_BIN the script runs: it counts its invocations, logs
 // its arguments, optionally creates a file in the worktree, prints one headless
 // json result and exits with the code the test asked for. FAKE_TORNO_EXITS
-// lists one exit code per invocation; a missing entry means 0.
+// lists one exit code per invocation; a missing entry means 0. FAKE_TORNO_RAW
+// replaces the whole json line, so a test can feed an unreadable result.
 const fakeTorno = `#!/usr/bin/env bash
 set -euo pipefail
 
@@ -39,6 +42,10 @@ code=0
 if [ -n "${FAKE_TORNO_EXITS:-}" ]; then
 	code=$(printf '%s\n' $FAKE_TORNO_EXITS | awk -v n="$count" \
 		'$0 != "" { i++; if (i == n) { print; found=1 } } END { if (!found) print 0 }')
+fi
+if [ -n "${FAKE_TORNO_RAW:-}" ]; then
+	printf '%s\n' "$FAKE_TORNO_RAW"
+	exit "$code"
 fi
 printf '{"type":"result","subtype":"%s","num_turns":%s,"total_cost_usd":%s,"result":"%s","session_path":"%s"}\n' \
 	"${FAKE_TORNO_SUBTYPE:-success}" "${FAKE_TORNO_TURNS:-2}" "${FAKE_TORNO_COST:-0.01}" \
@@ -140,6 +147,21 @@ func (f *fixture) git(t *testing.T, dir string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
+// gitFail runs one git command that must fail and returns its combined output.
+func (f *fixture) gitFail(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	if dir != "" {
+		cmd.Dir = dir
+	}
+	cmd.Env = f.env()
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatalf("git %s: expected it to fail:\n%s", strings.Join(args, " "), out)
+	}
+	return string(out)
+}
+
 // run runs one script of the repository from the main checkout, with stdin
 // closed to the given answers, and returns stdout, stderr and the exit code.
 func (f *fixture) run(t *testing.T, name string, args []string, stdin string, extra ...string) (string, string, int) {
@@ -154,6 +176,81 @@ func (f *fixture) run(t *testing.T, name string, args []string, stdin string, ex
 	// No controlling terminal: ask falls back to stdin.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	err := cmd.Run()
+	code := 0
+	if err != nil {
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) {
+			t.Fatalf("run %s: %v", name, err)
+		}
+		code = exit.ExitCode()
+	}
+	return stdout.String(), stderr.String(), code
+}
+
+// ioctl runs one ioctl on fd with the given request and argument.
+func ioctl(fd, req, arg uintptr) error {
+	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, fd, req, arg)
+	if errno != 0 {
+		return errno
+	}
+	return nil
+}
+
+// openPTY opens a pty pair. The caller decides what to do when /dev/ptmx is
+// not usable.
+func openPTY() (*os.File, *os.File, error) {
+	master, err := os.OpenFile("/dev/ptmx", os.O_RDWR, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	var unlock int32
+	if err := ioctl(master.Fd(), syscall.TIOCSPTLCK, uintptr(unsafe.Pointer(&unlock))); err != nil {
+		master.Close()
+		return nil, nil, err
+	}
+	var n int32
+	if err := ioctl(master.Fd(), syscall.TIOCGPTN, uintptr(unsafe.Pointer(&n))); err != nil {
+		master.Close()
+		return nil, nil, err
+	}
+	slave, err := os.OpenFile(fmt.Sprintf("/dev/pts/%d", n), os.O_RDWR, 0)
+	if err != nil {
+		master.Close()
+		return nil, nil, err
+	}
+	return master, slave, nil
+}
+
+// ptyRun runs one script of the repository with a controlling terminal (a pty)
+// and returns stdout, stderr and the exit code. The answers are typed on the
+// terminal, so ask reads them from /dev/tty. The test is skipped when no pty
+// can be opened.
+func (f *fixture) ptyRun(t *testing.T, name string, args []string, answers []string, extra ...string) (string, string, int) {
+	t.Helper()
+	master, slave, err := openPTY()
+	if err != nil {
+		t.Skipf("cannot open a pty: %v", err)
+	}
+	defer master.Close()
+
+	cmd := exec.Command(bashPath(t), append([]string{filepath.Join(f.script, name)}, args...)...)
+	cmd.Dir = f.root
+	cmd.Stdin = slave
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	cmd.Env = f.env(extra...)
+	// The slave is fd 0 in the child, so /dev/tty resolves to it.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
+	if err := cmd.Start(); err != nil {
+		slave.Close()
+		t.Fatalf("start %s: %v", name, err)
+	}
+	slave.Close()
+	for _, a := range answers {
+		master.WriteString(a + "\n")
+	}
+	err = cmd.Wait()
 	code := 0
 	if err != nil {
 		var exit *exec.ExitError
@@ -426,6 +523,160 @@ func TestRunTaskVerbose(t *testing.T) {
 	}
 }
 
+func TestRunTaskGateResetsOnSecondPass(t *testing.T) {
+	f := newFixture(t)
+	stdout, stderr, code := f.runTask(t,
+		runRequest{task: 83, slug: "reset", args: []string{"--escalate-model", "escalate/model"}},
+		"y\nn\n", "FAKE_TORNO_EXITS=2 2 0")
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
+	}
+	if n := f.invocations(t); n != 3 {
+		t.Fatalf("torno ran %d times, want 3:\n%s", n, stderr)
+	}
+	// The first pass fails the run gate; the second, after run 3, must pass.
+	if want := "run-task: gate: PASS"; !strings.Contains(stderr, want) {
+		t.Errorf("the second gate pass did not reset the first: stderr does not contain %q:\n%s", want, stderr)
+	}
+	if !strings.Contains(stderr, "run-task: gate PASS") {
+		t.Errorf("the summary block does not show the passing gate:\n%s", stderr)
+	}
+	if !strings.Contains(stdout, "model3: escalate/model") {
+		t.Errorf("the report does not name the escalated model:\n%s", stdout)
+	}
+	// Nothing changed on disk: the summary block says so as a phase line
+	// instead of printing an empty diffstat.
+	if !strings.Contains(stderr, "run-task: no files changed") {
+		t.Errorf("the summary block does not report the empty diffstat:\n%s", stderr)
+	}
+}
+
+func TestRunTaskStderrVisibleWithTTY(t *testing.T) {
+	req := runRequest{task: 88, slug: "stderr", args: []string{"--escalate-model", "escalate/model"}}
+	for _, tc := range []struct {
+		name string
+		pty  bool
+	}{
+		{"with a pty", true},
+		{"without a tty", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			var stdout, stderr string
+			var code int
+			if tc.pty {
+				args := append([]string{"88", "stderr", f.spec}, req.args...)
+				stdout, stderr, code = f.ptyRun(t, "run-task.sh", args, []string{"y", "n"},
+					"FAKE_TORNO_EXITS=2 2 0")
+			} else {
+				stdout, stderr, code = f.runTask(t, req, "y\nn\n", "FAKE_TORNO_EXITS=2 2 0")
+			}
+			_ = stdout
+			if code != 0 {
+				t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
+			}
+			// Every line after the first prompt (the escalation question)
+			// must still reach stderr.
+			for _, want := range []string{
+				"run-task: run 3 (escalated): escalate/model",
+				"run-task: gate: PASS",
+				"run-task: summary",
+				"run-task: left ",
+			} {
+				if !strings.Contains(stderr, want) {
+					t.Errorf("stderr does not contain %q after the first prompt:\n%s", want, stderr)
+				}
+			}
+		})
+	}
+}
+
+func TestRunTaskChildrenDoNotEatAnswers(t *testing.T) {
+	f := newFixture(t)
+	// make check reads stdin: without </dev/null on the child it would swallow
+	// the answer meant for the escalation question.
+	writeFile(t, filepath.Join(f.root, "Makefile"), "check:\n\tread -r x || true\n", 0o644)
+	f.git(t, f.root, "add", "-A")
+	f.git(t, f.root, "commit", "-q", "-m", "make check reads stdin")
+	f.git(t, f.root, "push", "-q", "origin", "main")
+
+	_, stderr, code := f.runTask(t,
+		runRequest{task: 87, slug: "stdin", args: []string{"--escalate-model", "escalate/model"}},
+		"y\n", "FAKE_TORNO_EXITS=2 2 0")
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
+	}
+	if n := f.invocations(t); n != 3 {
+		t.Fatalf("torno ran %d times, want 3 (make check ate the answer y):\n%s", n, stderr)
+	}
+}
+
+func TestRunTaskBadJSONDoesNotAbort(t *testing.T) {
+	f := newFixture(t)
+	stdout, stderr, code := f.runTask(t, runRequest{task: 86, slug: "badjson"},
+		"n\n", "FAKE_TORNO_RAW=not json at all")
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0 (the report and the question must still happen); stderr:\n%s", code, stderr)
+	}
+	if !strings.Contains(stderr, "Close t86-badjson?") {
+		t.Errorf("the closing question was not asked:\n%s", stderr)
+	}
+	if !strings.Contains(stdout, "run1: (no json)") {
+		t.Errorf("the report does not show the unreadable run json:\n%s", stdout)
+	}
+}
+
+func TestRunTaskNullSummaryFails(t *testing.T) {
+	nullJSON := `{"type":"result","subtype":"success","num_turns":2,"total_cost_usd":0.01,"result":null,"session_path":"/tmp/session.jsonl"}`
+	maxTurnsJSON := `{"type":"result","subtype":"error_max_turns","num_turns":2,"total_cost_usd":0.01,"result":"done","session_path":"/tmp/session.jsonl"}`
+
+	t.Run("null result", func(t *testing.T) {
+		f := newFixture(t)
+		_, stderr, code := f.runTask(t, runRequest{task: 84, slug: "nullsummary"},
+			"", "FAKE_TORNO_RAW="+nullJSON)
+		if code != 0 {
+			t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
+		}
+		if want := "run-task: gate run: FAIL (empty summary)"; !strings.Contains(stderr, want) {
+			t.Errorf("stderr does not contain %q:\n%s", want, stderr)
+		}
+	})
+
+	t.Run("error_max_turns subtype", func(t *testing.T) {
+		f := newFixture(t)
+		_, stderr, code := f.runTask(t, runRequest{task: 85, slug: "maxsubtype"},
+			"", "FAKE_TORNO_RAW="+maxTurnsJSON, "FAKE_TORNO_EXITS=0 0")
+		if code != 0 {
+			t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
+		}
+		if want := "run-task: gate run: FAIL (run 2 hit max turns (error_max_turns))"; !strings.Contains(stderr, want) {
+			t.Errorf("stderr does not contain %q:\n%s", want, stderr)
+		}
+	})
+}
+
+func TestRunTaskOptionValueDash(t *testing.T) {
+	f := newFixture(t)
+	for _, tt := range []struct {
+		name string
+		args []string
+	}{
+		{"model", []string{"12", "slug", "spec.md", "--model", "--verbose"}},
+		{"max turns", []string{"12", "slug", "spec.md", "--max-turns", "-1"}},
+		{"escalate model", []string{"12", "slug", "spec.md", "--escalate-model", "--model"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, stderr, code := f.run(t, "run-task.sh", tt.args, "")
+			if code != 2 {
+				t.Fatalf("exit = %d, want 2; stderr:\n%s", code, stderr)
+			}
+			if want := "run-task: " + tt.args[3] + " needs a value"; !strings.Contains(stderr, want) {
+				t.Errorf("stderr does not contain %q:\n%s", want, stderr)
+			}
+		})
+	}
+}
+
 func TestCloseTaskErrors(t *testing.T) {
 	f := newFixture(t)
 
@@ -478,6 +729,91 @@ func TestCloseTaskErrors(t *testing.T) {
 			t.Errorf("stderr does not contain %q:\n%s", want, stderr)
 		}
 	})
+}
+
+// divergedWorktree adds a branch t1-x that conflicts with main on
+// conflict.txt, plus its worktree, and returns the worktree path and the
+// branch head.
+func divergedWorktree(t *testing.T, f *fixture) (string, string) {
+	t.Helper()
+	wt := filepath.Join(f.base, "torno-t1")
+	f.git(t, f.root, "checkout", "-q", "-b", "t1-x")
+	writeFile(t, filepath.Join(f.root, "conflict.txt"), "branch\n", 0o644)
+	f.git(t, f.root, "add", "-A")
+	f.git(t, f.root, "commit", "-q", "-m", "branch change")
+	branchSHA := f.git(t, f.root, "rev-parse", "HEAD")
+
+	f.git(t, f.root, "push", "-q", "-u", "origin", "t1-x")
+	f.git(t, f.root, "checkout", "-q", "main")
+	writeFile(t, filepath.Join(f.root, "conflict.txt"), "main\n", 0o644)
+	f.git(t, f.root, "add", "-A")
+	f.git(t, f.root, "commit", "-q", "-m", "main change")
+	f.git(t, f.root, "push", "-q", "origin", "main")
+	f.git(t, f.root, "worktree", "add", "-q", wt, "t1-x")
+	return wt, branchSHA
+}
+
+func TestCloseTaskHelpAnywhere(t *testing.T) {
+	f := newFixture(t)
+	wt := filepath.Join(f.base, "torno-t1")
+	for _, args := range [][]string{
+		{"-h"},
+		{"--help"},
+		{"t1-x", wt, "--help"},
+		{"t1-x", "--help", wt},
+		{"--help", "t1-x", wt},
+	} {
+		stdout, stderr, code := f.run(t, "close-task.sh", args, "")
+		if code != 0 {
+			t.Fatalf("%q: exit = %d, want 0; stderr:\n%s", args, code, stderr)
+		}
+		if !strings.Contains(stdout, "usage: close-task.sh <branch> <worktree>") {
+			t.Errorf("%q: help did not go to stdout:\n%s", args, stdout)
+		}
+		if stderr != "" {
+			t.Errorf("%q: help wrote to stderr: %q", args, stderr)
+		}
+	}
+}
+
+func TestCloseTaskRefusesRebaseInProgress(t *testing.T) {
+	f := newFixture(t)
+	wt, _ := divergedWorktree(t, f)
+	// Leave a conflicting rebase in progress in the worktree.
+	f.gitFail(t, wt, "rebase", "origin/main")
+
+	_, stderr, code := f.run(t, "close-task.sh", []string{"t1-x", wt}, "")
+	if code != 1 {
+		t.Fatalf("exit = %d, want 1; stderr:\n%s", code, stderr)
+	}
+	if want := "close-task: a rebase or merge is in progress in " + wt; !strings.Contains(stderr, want) {
+		t.Errorf("stderr does not contain %q:\n%s", want, stderr)
+	}
+	if status := f.git(t, wt, "status"); !strings.Contains(status, "rebase in progress") {
+		t.Errorf("the rebase in progress was not left alone:\n%s", status)
+	}
+}
+
+func TestCloseTaskAbortsOnConflict(t *testing.T) {
+	f := newFixture(t)
+	wt, branchSHA := divergedWorktree(t, f)
+
+	_, stderr, code := f.run(t, "close-task.sh", []string{"t1-x", wt}, "")
+	if code != 1 {
+		t.Fatalf("exit = %d, want 1; stderr:\n%s", code, stderr)
+	}
+	if want := "rebase conflict on t1-x against origin/main, rebase aborted"; !strings.Contains(stderr, want) {
+		t.Errorf("stderr does not contain %q:\n%s", want, stderr)
+	}
+	if !strings.Contains(stderr, "conflict.txt") {
+		t.Errorf("the conflicting file was not printed:\n%s", stderr)
+	}
+	if status := f.git(t, wt, "status"); strings.Contains(status, "rebase in progress") {
+		t.Errorf("the rebase was left in progress:\n%s", status)
+	}
+	if got := f.git(t, wt, "rev-parse", "HEAD"); got != branchSHA {
+		t.Errorf("the branch moved from %s to %s: a commit was made", branchSHA, got)
+	}
 }
 
 // requireTools skips the test when a tool the scripts shell out to is missing.

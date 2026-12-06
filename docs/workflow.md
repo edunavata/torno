@@ -71,10 +71,12 @@ the branch into main fast-forward, pushes main, deletes the branch and removes
 the worktree. CI must be green on exactly the commit being merged, so a rebased
 branch is pushed again before the merge.
 
-`-h` or `--help` prints the usage to stdout and exits 0. Every early error is
-prefixed `close-task: ` and exits non-zero: a missing argument with the usage and
-exit 2, a checkout that is not main with `run from the main checkout (on main)`,
-and local changes with `main has local changes: commit or stash them first`.
+`-h` or `--help` anywhere in the arguments prints the usage to stdout and exits
+0. Every early error is prefixed `close-task: ` and exits non-zero: a missing
+argument with the usage and exit 2, a checkout that is not main with `run from
+the main checkout (on main)`, local changes with `main has local changes:
+commit or stash them first`, and a worktree in the middle of a rebase or a merge
+with `a rebase or merge is in progress in <worktree>: finish or abort it first`.
 
 A failed close is classified and retried:
 
@@ -82,15 +84,22 @@ A failed close is classified and retried:
   fetches, rebases the branch onto `origin/main`, runs `make check` in the
   worktree, pushes the branch, waits for CI on the new head, and merges and
   pushes main again. A failed push of main puts local main back on
-  `origin/main`, so the next attempt starts from a clean fast-forward.
+  `origin/main` (a clean tree is required, `git merge --ff-only` is preferred
+  over `git reset --hard`), so the next attempt starts from a clean
+  fast-forward.
 - CI red or never started: a run that did not start is waited for again; a red
   run is rerun once with `gh run rerun --failed` (plain `gh run rerun` when the
   run cannot be rerun that way). Red again is a real failure and stops the
   script.
 - A rebase conflict, a red `make check` after the rebase, and a worktree with
-  local changes are never retried: the rebase is aborted, the branch stays
-  where it was (after a red check it is reset to its pre-rebase commit), the
-  conflicting files are printed and the script exits non-zero.
+  local changes are never retried: the rebase is always aborted before the
+  script exits, the branch stays where it was (after a red check it is reset to
+  its pre-rebase commit), the conflicting files are printed and the script exits
+  non-zero without committing anything.
+
+`make check`, `git fetch` and every `gh` call run with stdin closed
+(`</dev/null`) and `GIT_TERMINAL_PROMPT=0`, so no child can read the answers
+meant for a question.
 
 Three automatic attempts, one red `attempt N: <reason>` line per attempt: 10s
 after the first failure, 30s after the second, then the question
@@ -131,14 +140,17 @@ scripts/run-task.sh 55 run-task-script spec.md [--model M] [--max-turns T]
 - A run that ends on max turns gets ONE fresh session, told to inspect the diff,
   re-read the spec and finish. `--continue` is never used.
 - `make check` then runs outside torno. A report of at most 60 lines (task, model,
-  turns, cost and exit reason per run, the changed files, the check result and the
-  last summary) goes to `~/.cache/run-task/tN.txt` and to the clipboard. Before
-  the closing question a summary block repeats the changed files, the `make check`
-  result, the gate result and the total cost of all runs.
+  turns, cost and exit reason per run — `(no json)` when the run json cannot be
+  read — the changed files, the check result and the last summary) goes to
+  `~/.cache/run-task/tN.txt` and to the clipboard. Before the closing question a
+  summary block repeats the changed files, the `make check` result, the gate
+  result and the total cost of all runs.
 - The changed-files block is `git diff --stat HEAD` followed by one line per
   untracked file, ` <path> (new, <N> lines)`; `no files changed` is printed only
   when both parts are empty. The block is capped at 12 lines, the last one then
-  reading `... and K more`. The report prints it under `changes:`.
+  reading `... and K more`. The report prints it under `changes:`, and when there
+  is nothing at all the summary block prints `run-task: no files changed` as a
+  phase line.
 - The gate then runs on the worktree (git is fine here: run-task.sh runs outside
   torno). It prints one line per check, `PASS` in green or `FAIL` in red with the
   offending files or tests, and ends with `gate: PASS` or `gate: FAIL`:
@@ -152,24 +164,30 @@ scripts/run-task.sh 55 run-task-script spec.md [--model M] [--max-turns T]
   - `untracked`: every untracked file is inside the allowed paths and no
     untracked name matches `*debug*`, `*tmp*`, `*probe*`, `*scratch*`, `del/*` or
     `*/del/*`. Without a `paths:` line only the names are checked.
-  - `run`: the last session exited 0 and left a non-empty summary. A non-zero
-    exit fails with `run N ended on <reason>, exit <code>`, so an incomplete run
-    never looks like a pass.
+  - `run`: the last session exited 0, did not end on the `error_max_turns`
+    subtype of its result json, and left a non-empty summary (a `null` result
+    counts as empty). A non-zero exit fails with `run N ended on <reason>, exit
+    <code>`, so an incomplete run never looks like a pass. Every pass of the
+    gate starts from a clean state, so the gate after an escalated `run 3` is
+    judged on `run 3` alone.
 - Two sessions that both end on max turns are exhausted. With
   `--escalate-model M` (or `TORNO_TASK_ESCALATE_MODEL`) the script asks
   `Both sessions hit max turns. Escalate to M? [y/N]` after the first block of
   `make check`, gate, report and summary: `y` runs one more fresh session, `run 3`,
   with `--model M` and its own `~/.cache/run-task/tN-run3.json`, adds its cost,
   then repeats `make check`, the gate, the report and the summary once (the report
-  gets a `run3:` line) and asks the normal closing question. Any other answer
-  prints `run-task: left <wt> on <branch>` and exits 0. Without M the script
-  prints `run-task: both sessions hit max turns; --escalate-model M retries with
-  another model` before the normal closing question.
+  gets a `run3:` line and a `model3: <model>` line) and asks the normal closing
+  question. Any other answer prints `run-task: left <wt> on <branch>` and exits
+  0. Without M the script prints `run-task: both sessions hit max turns;
+  --escalate-model M retries with another model` before the normal closing
+  question.
 - A failed gate makes the closing question default to `N` and says why (the
   summary block repeats it); answering `y` still closes the task.
 - Every `torno` run gets `</dev/null` as stdin, and questions are read from
   `/dev/tty` (falling back to stdin when there is no terminal), so a run cannot
-  eat the answers.
+  eat the answers. `make check`, the gate's `go test`, every `git fetch`, every
+  `git push` and every `gh` call run with stdin closed and
+  `GIT_TERMINAL_PROMPT=0`, so no child can read them either.
 - Closing: `y` stages everything, commits with the message taken from the run
   summary (or one you type), rebases on `origin/main`, pushes with
   `--force-with-lease`, prints `run-task: pushed <sha7>, waiting for CI`, waits
@@ -181,7 +199,8 @@ scripts/run-task.sh 55 run-task-script spec.md [--model M] [--max-turns T]
   command line prints one `run-task: <problem>` line and then the usage to stderr
   and exits 2. The problems are `missing arguments: need N SLUG SPEC_FILE`,
   `N must be a number: <n>`, `invalid SLUG: <slug> (lowercase letters, digits and
-  -)`, `<opt> needs a value`, `--max-turns must be a positive integer: <v>` and
+  -)`, `<opt> needs a value` (also for a value that starts with `-`),
+  `--max-turns must be a positive integer: <v>` and
   `unknown option: <x>`. A missing spec file is still an error, exit 1.
 - Needs `python3` or `jq` to read the run json.
 - On stderr: phase lines (`run-task: ...`) in bold cyan, run end lines and
