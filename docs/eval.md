@@ -95,6 +95,24 @@ These validate the harness rather than the model:
 - `wrap-errors` — replace bare sentinel returns with `%w` wrapping;
 - `flag-parser` — complete an argument parser.
 
+## Results 2026-12-06
+
+All 10 scenarios (the 5 starter and the 5 T67 ones) per model:
+
+| model | passes | cost |
+| --- | --- | --- |
+| coder | 10/10 | $0.025 |
+| explorer | 10/10 | $0.036 |
+| glm-flash | 10/10 | $0.029 |
+| kimi-k2.5 | 9/10 | $0.246 |
+| qwen3-coder-next | 7/10 | $0.048 |
+| gemini-3.8-flash | 8/10 | $0.743 |
+
+One gemini-3.8-flash failure was a hidden-test name collision, fixed by T93
+(hidden test names are now prefixed with `TestHidden`). The scenarios no longer
+separate the top three (coder, explorer, glm-flash): harder scenarios are
+needed to choose between them.
+
 ## Running them
 
 ```bash

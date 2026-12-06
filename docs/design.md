@@ -9,12 +9,14 @@ v0 is a headless Go core that speaks Chat Completions with OpenRouter and emits 
 torno is an agent for unattended work: cheap, safe, and measurable. You hand it a task and can trust the result. It is not a chat app; nobody watches the loop, so the loop has to be right.
 
 1. **Safe without supervision by default.** An OS sandbox, strict permissions, and protected paths that no allow rule can bypass.
-2. **Honest cost.** Every token and every cent counted, a per-run budget, free models first with fallback, and careful prompt caching.
+2. **Honest, minimal cost per verified task: not the cheapest model, but the lowest total cost to get a task done and verified.** Every token and every cent counted, a per-run budget, free models first with fallback, and careful prompt caching.
 3. **Measurable.** The evaluation harness is built in; the model choice is tested on real tasks, not assumed.
 4. **Small and auditable.** Readable in an afternoon; trust comes from being reviewable, not from being large.
 5. **Stable contract for scripts.** `-p`, JSON output, and documented exit codes: a composable Unix piece, not an app.
 
 Rule: a feature that does not strengthen one of these pillars does not go in. Go helps — a static binary and cheap concurrency for parallel runs — but it is not itself the differentiator. Non-goal: competing with Claude Code, Codex, or OpenCode on features.
+
+Every optimization must show in the eval that it lowers cost, raises success or cuts time without weakening safety.
 
 **Role in the multi-agent harness** (a separate project): the default executor for bounded low and medium risk tasks, overflow when the flat-rate agents run out of quota, the reference adapter contract, and the source of model routing data through `torno-eval`.
 

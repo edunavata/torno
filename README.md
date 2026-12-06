@@ -129,7 +129,7 @@ The final `result` object carries `type`, `subtype`, `is_error`, `result`, `erro
 | `1` | Run or setup error. |
 | `2` | Max turns reached. Only that. |
 | `3` | Cost budget reached (`--max-cost` / `max_cost`). |
-| `4` | Loop detected: the same tool call failed with the same output 3 times in a row, or 5 tool calls in a row were denied by permissions. |
+| `4` | Loop detected (`error_loop_detected`: the same tool call failed with the same output 3 times in a row) or denied streak (`error_denied_streak`: 5 tool calls in a row denied by permissions). |
 | `64` | Command-line usage error (`EX_USAGE`): unknown flag, bad value, missing `-p` task, bad `--output-format`. |
 | `130` | Cancelled (SIGINT/SIGTERM). |
 
@@ -267,7 +267,7 @@ Open backlog items in `TASKS.md`: choosing a mid-tier model (now competing with 
 - `make check` — gofmt, `go vet`, `go build ./...`, `go build` for Windows, `go test -race ./...`. This is what CI runs, plus `govulncheck`.
 - `make fmt` — `gofmt -w .`
 - `docs/workflow.md` — how a task in `TASKS.md` is run with torno itself.
-- `scripts/run-task.sh N SLUG SPEC_FILE` — worktree, torno sessions, `make check`, report.
+- `scripts/run-task.sh N SLUG SPEC_FILE [--model M] [--max-turns T] [--escalate-model M] [--max-cost D] [--quiet]` — worktree, torno sessions, `make check`, report. torno streams `-v` by default; `--quiet` prints the session log path and a heartbeat instead, and `--max-cost` caps each torno run in dollars (exit 3). Every prompt starts with a fixed preamble saying this is a real task in a real repository, not a benchmark, and asks the model to end its summary with a `commit: <conventional commit message> (TN)` line, which the script reads to propose the commit.
 - `scripts/close-task.sh` — close a task branch (merge, push main, clean up).
 - Conventions and package dependencies: `AGENTS.md`. Decisions and their rationale: `docs/decisions.md`.
 

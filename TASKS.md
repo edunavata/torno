@@ -122,10 +122,22 @@ Order: T46 | T47 | T48, T50 in parallel | T49 | T51.
 - [x] T72 cli: `torno models` to list the catalog and config models.
 - [x] T75 scripts: run gate, escalate model, help and untracked report.
 - [x] T76 cli: help to stdout, clear usage errors and per-turn verbose lines.
-- [ ] T79 extend the read-only bash list: sort, read-only git (branch -a, stash list, ls-files), for loops whose body is allowed.
-- [ ] T83 --max-cost per run (exit 3).
-- [ ] T84 scripts/lib.sh and one loud CI wait.
-- [ ] T85 prune scripts, -v by default in run-task.
+- [x] T79 permission: allow safe read-only `sed`, `jq`, `sort`, `cut`, `uniq`, `diff`, `head` and `tail` (no for loops).
+- [x] T81b docs(agents): torno-specific section in AGENTS.md, drop deleted scripts.
+- [x] T83 agent: `--max-cost` dollar budget per run (exit 3).
+- [x] T84 scripts: share `lib.sh` and wait for CI once with progress output.
+- [x] T85 scripts: prune unused scripts, `run-task.sh` quiet and max-cost flags.
+- [x] T86 agent: stop `-p` on a repeated failing tool call (exit 4).
+- [x] T87 agent: keep the working directory out of the cacheable prefix; show cached % in `-v`.
+- [x] T88 scripts: `run-task.sh` tells the model this is a real task.
+- [x] T89 ui: skip empty verbose assistant lines and duplicate denial lines.
+- [x] T90 agent: stop `-p` after repeated permission denials.
+- [x] T92 scripts: `run-task.sh` always proposes a commit message.
+- [x] T93 eval: prefix hidden scenario test names with `TestHidden`.
+- [x] T95 agent: pass the workspace note as a `Config` field.
+- [ ] T77 torno-eval UX.
+- [ ] T78 session cost.
+- [ ] T91 audit session logs for wasted turns, including `diff -r` and `grep -r` following symlinks.
 
 ## H6. Efficient reading for cheap models (docs/design.md §4 H6)
 Enters only if an A/B eval shows fewer tokens at an equal pass rate.
@@ -137,4 +149,5 @@ Enters only if an A/B eval shows fewer tokens at an equal pass rate.
 - Wrapper hiding an earlier link mutation (`nice ln -s`, `env ln -s`, `command ln -s`) triggers the `afterLink` guard and asks on subsequent path/redirect checks (`TestWrappedLnThenReadAsks`).
 - doc-edit.sh: comprobar git limpio antes de empezar.
 - `close-task.sh`: rebuild `torno-stable` after each close.
+- Harder eval scenarios: the current ones no longer separate the top three models (see docs/eval.md).
 - Harness SDD: ver docs/ideas/harness.md.
