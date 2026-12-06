@@ -137,7 +137,7 @@ In `-p` mode a call that needs approval is refused, and the tool error the model
 
 ## Evaluation
 
-`torno-eval` copies each scenario's `repo/` to a temp directory, initializes a git repo there, runs `torno -p --output-format stream-json` under a turn and dollar budget, then grades with the scenario's `verify.sh`. Each scenario is a folder with `repo/`, `prompt.md`, `verify.sh` and a reference `solved/` copy.
+`torno-eval` copies each scenario's `repo/` to a temp directory, initializes a git repo there, runs `torno -p --output-format stream-json` under a turn and dollar budget, then grades with the scenario's `verify.sh`, whose hidden tests are copied in only at verify time. Each scenario is a folder with `repo/`, `prompt.md`, `verify.sh` and a reference `solved/` copy used by the harness tests. The scenarios are described in [docs/eval.md](docs/eval.md).
 
 ```bash
 torno-eval --models gemma-free,nemotron-free,coder --max-turns 30 --max-cost 1.00 --jsonl results.jsonl
@@ -253,7 +253,7 @@ From `docs/design.md` §4 and `TASKS.md`:
 | After H6: MCP client, hooks, skills, sandbox networking with a domain allowlist — each only if it passes the pillar rule; no subagents | planned |
 | TUI | moved to the separate multi-agent harness |
 
-Open backlog items in `TASKS.md`: friendlier eval scenarios taken from real tasks; choosing a mid-tier model (now competing with cached Sonnet); more providers with free tiers (e.g. Groq); model selection and fallback-chain editing from the CLI; `close-task.sh` rebuilding `torno-stable` after each close; `/rewind`.
+Open backlog items in `TASKS.md`: choosing a mid-tier model (now competing with cached Sonnet); more providers with free tiers (e.g. Groq); model selection and fallback-chain editing from the CLI; `close-task.sh` rebuilding `torno-stable` after each close; `/rewind`. T67 added five harder scenarios taken from real torno failures — stdin-prompt, exit-codes, provider-json, heartbeat-race and multi-file-rename — documented in [docs/eval.md](docs/eval.md).
 
 <details>
 <summary><b>Development</b></summary>

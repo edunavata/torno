@@ -18,8 +18,11 @@ import (
 // run only builds and tests a handful of files.
 const verifyTimeout = 3 * time.Minute
 
-// TestScenariosWellFormed checks the layout of every scenario: a repo/ with its
-// own module, a non-empty prompt.md, a verify.sh and a solved/ copy.
+// TestScenariosWellFormed checks the layout of every scenario: a non-empty
+// prompt.md and verify.sh and two copies of the code, repo/ with the starting
+// files and solved/ with the reference solution. The Go scenarios are modules
+// and ship a go.mod in both copies; stdin-prompt is a bash scenario and ships
+// none.
 func TestScenariosWellFormed(t *testing.T) {
 	dirs := scenarioDirs(t)
 	want := slices.Clone(Names)
@@ -29,24 +32,8 @@ func TestScenariosWellFormed(t *testing.T) {
 	}
 	for _, name := range Names {
 		t.Run(name, func(t *testing.T) {
-			for _, file := range []string{
-				"prompt.md",
-				"verify.sh",
-				filepath.Join("repo", "go.mod"),
-				filepath.Join("solved", "go.mod"),
-			} {
-				p := filepath.Join(name, file)
-				info, err := os.Stat(p)
-				if err != nil {
-					t.Fatalf("%s: %v", p, err)
-				}
-				if info.IsDir() {
-					t.Fatalf("%s is a directory", p)
-				}
-				if info.Size() == 0 {
-					t.Fatalf("%s is empty", p)
-				}
-			}
+			checkFile(t, filepath.Join(name, "prompt.md"))
+			checkFile(t, filepath.Join(name, "verify.sh"))
 			prompt, err := os.ReadFile(filepath.Join(name, "prompt.md"))
 			if err != nil {
 				t.Fatalf("prompt.md: %v", err)
@@ -54,7 +41,47 @@ func TestScenariosWellFormed(t *testing.T) {
 			if len(strings.TrimSpace(string(prompt))) == 0 {
 				t.Fatal("prompt.md has no prompt in it")
 			}
+
+			// repo/ holds the starting files and solved/ the reference
+			// solution. Both are required: solved/ is what proves the
+			// scenario is solvable. The Go scenarios are modules, so both
+			// copies ship a go.mod; stdin-prompt is bash and ships none.
+			goModule := false
+			if _, err := os.Stat(filepath.Join(name, "repo", "go.mod")); err == nil {
+				goModule = true
+			}
+			for _, variant := range []string{"repo", "solved"} {
+				dir := filepath.Join(name, variant)
+				checkDir(t, dir)
+				if goModule {
+					checkFile(t, filepath.Join(dir, "go.mod"))
+				}
+			}
 		})
+	}
+}
+
+// checkDir fails when p is missing or holds no files.
+func checkDir(t *testing.T, p string) {
+	t.Helper()
+	entries, err := os.ReadDir(p)
+	if err != nil {
+		t.Fatalf("%s: %v", p, err)
+	}
+	if len(entries) == 0 {
+		t.Fatalf("%s holds no files", p)
+	}
+}
+
+// checkFile fails when p is missing, a directory or empty.
+func checkFile(t *testing.T, p string) {
+	t.Helper()
+	info, err := os.Stat(p)
+	if err != nil {
+		t.Fatalf("%s: %v", p, err)
+	}
+	if info.IsDir() || info.Size() == 0 {
+		t.Fatalf("%s is not a file", p)
 	}
 }
 
@@ -71,7 +98,8 @@ func TestScenariosUnsolvedFail(t *testing.T) {
 }
 
 // runScenarios copies the variant directory of every scenario to a temp
-// directory and runs the scenario's verify.sh there.
+// directory and runs the scenario's verify.sh there. A variant that is missing
+// fails the test: it is never skipped.
 func runScenarios(t *testing.T, variant string, wantPass bool) {
 	t.Helper()
 	bash := bashPath(t)
@@ -82,8 +110,12 @@ func runScenarios(t *testing.T, variant string, wantPass bool) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			src := filepath.Join(name, variant)
+			if _, err := os.Stat(src); err != nil {
+				t.Fatalf("scenario %s has no %s copy: %v", name, variant, err)
+			}
 			dir := t.TempDir()
-			if err := copyTree(filepath.Join(name, variant), dir); err != nil {
+			if err := copyTree(src, dir); err != nil {
 				t.Fatalf("copy %s: %v", variant, err)
 			}
 			err = runVerify(t, bash, script, dir)

@@ -1,0 +1,106 @@
+# Evaluation scenarios
+
+`eval/tasks/` holds the scenarios `torno-eval` runs against a model. Each
+scenario is a directory with:
+
+- `repo/` — the starting files, copied to a temp directory before the run;
+- `prompt.md` — the task given to the model;
+- `verify.sh` — the hidden check, run after the model finishes;
+- `solved/` — a reference solution with the same layout as `repo/`.
+
+`verify.sh` writes its tests from a heredoc into the copy and runs them there,
+so a model never sees them and cannot pass by writing weak tests of its own.
+Every scenario ships `solved/`, which the harness tests run against the same
+`verify.sh` to prove the scenario is solvable.
+
+`eval/tasks/tasks_test.go` enforces this from `make check`:
+
+- `TestScenariosWellFormed` checks the layout (a non-empty `prompt.md` and
+  `verify.sh`, a non-empty `repo/` and `solved/`, and a `go.mod` in both for
+  the Go scenarios) and that every directory under `eval/tasks/` is listed in
+  `Names`.
+- `TestScenariosUnsolvedFail` runs every `verify.sh` against a copy of `repo/`
+  and fails if it passes, so each check actually tests its task.
+- `TestScenariosSolvedPass` runs `verify.sh` against every `solved/` copy.
+
+`solved/` is not optional: a missing copy fails the layout test and the
+fail/pass tests, which never skip a scenario.
+
+The scenarios are local-only: pure Go or bash, stdlib only, no network.
+
+## T67 scenarios
+
+These come from failures seen while running torno on real tasks. All of them
+fail on their starting code and pass with the reference fix.
+
+### stdin-prompt
+
+A bash script (`ask.sh`) runs a pre-flight command (`preflight.sh`) that drains
+standard input, then asks `y/N`. The child swallows the input meant for the
+prompt, so the prompt always sees EOF and aborts. The fix is to give the child
+its own standard input (`bash preflight.sh </dev/null`) and keep the script's
+input for the `read`.
+
+The hidden check pipes `y`, `n`, an empty stdin and a redirected file, and
+requires the pre-flight marker to still appear, so removing the child is not a
+pass.
+
+### exit-codes
+
+A small Go `lines` CLI whose usage errors and runtime line-limit share exit
+code `2`. Usage errors must be `64` (`EX_USAGE`), the limit stays `2`, an
+unreadable file is `66`, and `-h`/`--help` print the usage and exit `0`. The
+trap is `flag.ErrHelp`, which the starting code counts as a usage error.
+
+The hidden check is a table test over `Run`, with one case per exit code.
+
+### provider-json
+
+A request builder that must add `cache_control` only to `system` messages of
+models whose id starts with `anthropic/`, leaving every other model
+byte-identical. The starting code adds the marker to every message of every
+model; a careless fix adds `cache_control:null`, reorders the keys or turns the
+empty `messages` array into `null`.
+
+The hidden check is a golden-file test: five `testdata/*.json` files written at
+verify time and compared byte for byte.
+
+### heartbeat-race
+
+A progress reporter whose heartbeat goroutine races on the tick counter and
+never stops (`Stop` only sets an unused field). The fix adds a mutex and a done
+channel, makes `Stop` idempotent, and waits for the goroutine to exit.
+
+The hidden check runs with `go test -race` and covers a stopped heartbeat, a
+cancelled context, concurrent `Ticks` readers and a goroutine count that must
+return to its baseline.
+
+### multi-file-rename
+
+An exported type (`config.ClientOptions`) used across four packages, and also
+named in a doc comment and a README table. Rename it to `config.Options`
+everywhere. The trap is a leftover in a comment or a markdown table that the
+compiler does not see.
+
+The hidden check runs `go build ./...`, requires the new name in each package,
+and greps the whole tree for the old name.
+
+## Starter scenarios (T50)
+
+These validate the harness rather than the model:
+
+- `fix-off-by-one` — wrong boundary in a paging helper;
+- `implement-clamp` — two documented but missing functions;
+- `dedupe-slice` — order-preserving deduplication;
+- `wrap-errors` — replace bare sentinel returns with `%w` wrapping;
+- `flag-parser` — complete an argument parser.
+
+## Running them
+
+```bash
+torno-eval --models gemma-free,nemotron-free,coder --max-turns 30 --max-cost 1.00
+```
+
+See the Evaluation section of the [README](../README.md) for the flags and the
+result format. `go test ./eval/tasks/...` runs the layout and fail/pass checks
+from `make check`.
