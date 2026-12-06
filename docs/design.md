@@ -358,7 +358,7 @@ These rules are not a security boundary: `Bash` and `Read` `deny` rules are best
 
 ### Headless mode and evaluation
 
-`torno -p "task"` prints the final answer and exits with code 0, or non-zero on error: `1` run or setup error, `2` max turns reached (only that), `3` cost budget reached (`--max-cost` / `max_cost`), `64` command-line usage error (`EX_USAGE`), `130` cancelled. With `--output-format json`, it prints a final object with result, tokens, cost, model, and session id; with `stream-json`, one event per line. These are the same formats as `claude -p`. Other flags: `--model`, `--max-turns`, `--max-cost`, `--permission-mode`, `--allow`, `--resume <id>`, `--continue`.
+`torno -p "task"` prints the final answer and exits with code 0, or non-zero on error: `1` run or setup error, `2` max turns reached (only that), `3` cost budget reached (`--max-cost` / `max_cost`), `4` loop detected (the same tool call failed with the same output three times in a row), `64` command-line usage error (`EX_USAGE`), `130` cancelled. With `--output-format json`, it prints a final object with result, tokens, cost, model, and session id; with `stream-json`, one event per line. These are the same formats as `claude -p`. Other flags: `--model`, `--max-turns`, `--max-cost`, `--permission-mode`, `--allow`, `--resume <id>`, `--continue`.
 
 `torno models` is the only subcommand: it reads the catalog cache (or the merged config, with `--config`) and prints what the aliases and the provider offer, with `--free`, `--max-price`, `--search`, `--cache`, `--batch`, `--json` and `--refresh`. It never calls the model, only the model list.
 

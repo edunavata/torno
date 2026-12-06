@@ -23,25 +23,28 @@ const (
 
 // Exit codes. They follow the run's end reason only: a denied permission is
 // counted, never signalled. ExitMaxCost is returned when the run stopped at its
-// dollar budget. ExitCancelled follows the SIGINT convention; ExitUsage is
-// EX_USAGE, returned by cmd/torno for a bad command line (never by Run, which
-// starts after one).
+// dollar budget. ExitLoopDetected is returned when the same tool call failed
+// with the same output three times in a row. ExitCancelled follows the SIGINT
+// convention; ExitUsage is EX_USAGE, returned by cmd/torno for a bad command
+// line (never by Run, which starts after one).
 const (
-	ExitOK        = 0
-	ExitError     = 1
-	ExitMaxTurns  = 2
-	ExitMaxCost   = 3
-	ExitUsage     = 64
-	ExitCancelled = 130
+	ExitOK           = 0
+	ExitError        = 1
+	ExitMaxTurns     = 2
+	ExitMaxCost      = 3
+	ExitLoopDetected = 4
+	ExitUsage        = 64
+	ExitCancelled    = 130
 )
 
 // Result subtypes, as in `claude -p --output-format json`.
 const (
-	subSuccess   = "success"
-	subMaxTurns  = "error_max_turns"
-	subMaxCost   = "error_max_cost"
-	subExecution = "error_during_execution"
-	subCancelled = "cancelled"
+	subSuccess      = "success"
+	subMaxTurns     = "error_max_turns"
+	subMaxCost      = "error_max_cost"
+	subLoopDetected = "error_loop_detected"
+	subExecution    = "error_during_execution"
+	subCancelled    = "cancelled"
 )
 
 // RunFunc starts one agent run; *agent.Agent.Run fits.
@@ -81,6 +84,7 @@ func Run(ctx context.Context, w, summary io.Writer, format string, verbose *Verb
 		turns       int
 		denials     int
 		compactions int
+		failTool    string // tool of the last failing result; names the loop when one is detected
 		streamErr   error
 		runErr      error
 		end         agent.TurnEnd
@@ -98,6 +102,12 @@ func Run(ctx context.Context, w, summary io.Writer, format string, verbose *Verb
 			text.WriteString(e.Text)
 		case agent.ToolCallStart:
 			text.Reset() // text before a tool call is preamble, not the answer
+		case agent.ToolResult:
+			// The loop detector fires right after a failure, so the last failing
+			// result names the tool it stopped on.
+			if e.Result.IsError {
+				failTool = e.Call.Name
+			}
 		case agent.UsageUpdate:
 			turns++
 		case agent.Compacted:
@@ -145,6 +155,9 @@ func Run(ctx context.Context, w, summary io.Writer, format string, verbose *Verb
 	case agent.ReasonMaxCost:
 		res.Subtype, exit = subMaxCost, ExitMaxCost
 		res.Error = fmt.Sprintf("cost budget reached ($%.4f spent)", end.Usage.CostUSD)
+	case agent.ReasonLoopDetected:
+		res.Subtype, exit = subLoopDetected, ExitLoopDetected
+		res.Error = loopError(failTool)
 	case agent.ReasonCancelled:
 		res.Subtype, exit = subCancelled, ExitCancelled
 		res.Error = "cancelled"
@@ -175,6 +188,15 @@ func Run(ctx context.Context, w, summary io.Writer, format string, verbose *Verb
 		fmt.Fprintf(summary, "model=%s tokens in=%d out=%d cached=%d cost=$%.4f\n", res.Model, u.InputTokens, u.OutputTokens, u.CachedTokens, u.CostUSD)
 	}
 	return code
+}
+
+// loopError is the message of a run the loop detector stopped. tool names the
+// repeated tool; it is empty when the consumer saw no failing tool result.
+func loopError(tool string) string {
+	if tool == "" {
+		return "loop detected: the same tool call failed 3 times in a row with the same output"
+	}
+	return fmt.Sprintf("loop detected: tool %q failed 3 times in a row with the same output", tool)
 }
 
 // Fail reports a failure that happened before or outside a run, in the same

@@ -129,8 +129,11 @@ The final `result` object carries `type`, `subtype`, `is_error`, `result`, `erro
 | `1` | Run or setup error. |
 | `2` | Max turns reached. Only that. |
 | `3` | Cost budget reached (`--max-cost` / `max_cost`). |
+| `4` | Loop detected: the same tool call failed with the same output 3 times in a row. |
 | `64` | Command-line usage error (`EX_USAGE`): unknown flag, bad value, missing `-p` task, bad `--output-format`. |
 | `130` | Cancelled (SIGINT/SIGTERM). |
+
+Exit code `4` is the loop detector: the same tool, with the same arguments, returned the same error three times in a row, so the run stopped instead of spending its remaining turns. Its subtype is `error_loop_detected` and the error message names the tool.
 
 `torno -h` prints the usage to stdout and exits 0 (`torno models -h` for the subcommand). A bad command line prints one error line and `run 'torno -h' for usage` to stderr and exits 64, with no flag dump.
 

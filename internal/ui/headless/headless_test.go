@@ -237,6 +237,38 @@ func TestRunExitCodeMaxCost(t *testing.T) {
 	}
 }
 
+func TestRunExitCodeLoopDetected(t *testing.T) {
+	tests := []struct {
+		name     string
+		run      RunFunc
+		wantTool string // named by the error message; "" for a run with no tool result
+	}{
+		{"turn end alone", events(agent.TurnEnd{Reason: agent.ReasonLoopDetected}), ""},
+		{"names the repeated tool", events(
+			agent.ToolResult{Call: llm.ToolCall{Name: "bash"}, Result: tool.Result{Content: "boom", IsError: true}},
+			agent.TurnEnd{Reason: agent.ReasonLoopDetected}), "bash"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, format := range allFormats {
+				code, res := runOnce(t, format, tt.run)
+				if code != ExitLoopDetected || ExitLoopDetected != 4 {
+					t.Fatalf("%s: exit = %d, want 4", format, code)
+				}
+				if format == FormatText {
+					continue
+				}
+				if res.Subtype != "error_loop_detected" || !res.IsError || res.Error == "" {
+					t.Fatalf("%s: result = %+v", format, res)
+				}
+				if tt.wantTool != "" && !strings.Contains(res.Error, tt.wantTool) {
+					t.Fatalf("%s: error = %q, want it to name %q", format, res.Error, tt.wantTool)
+				}
+			}
+		})
+	}
+}
+
 func TestRunExitCodeCancelled(t *testing.T) {
 	for _, format := range allFormats {
 		code, res := runOnce(t, format, events(agent.TurnEnd{Reason: agent.ReasonCancelled}))

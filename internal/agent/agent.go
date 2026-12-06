@@ -27,6 +27,35 @@ const cancelGrace = 500 * time.Millisecond
 // maxMalformed consecutive malformed tool calls abort the Run.
 const maxMalformed = 3
 
+// maxLoopStreak is how many identical consecutive tool failures end the Run:
+// the same tool, with the same arguments, returning the same error.
+const maxLoopStreak = 3
+
+// loopTracker spots a model stuck on one tool call: it remembers the signature
+// of the last failure and counts how many times it has repeated. It lives for
+// one Run. Malformed calls never reach it; they have their own detector.
+type loopTracker struct {
+	sig    string // name, arguments and output of the last failure; "" after a success
+	streak int    // consecutive failures with that signature
+}
+
+// observe records one tool result and reports whether it is the maxLoopStreak
+// identical failure in a row. A success clears the streak; a different failure
+// starts a new one.
+func (l *loopTracker) observe(call llm.ToolCall, res tool.Result) bool {
+	if !res.IsError {
+		l.sig, l.streak = "", 0
+		return false
+	}
+	sig := call.Name + "\x00" + string(call.Input) + "\x00" + res.Content
+	if sig != l.sig {
+		l.sig, l.streak = sig, 1
+		return false
+	}
+	l.streak++
+	return l.streak >= maxLoopStreak
+}
+
 // ErrBusy is returned by Run while another Run is in progress.
 var ErrBusy = errors.New("agent: run already in progress")
 
@@ -209,6 +238,7 @@ func (a *Agent) loop(ctx context.Context, input string, emit func(Event)) {
 		ctx = checkpoint.WithID(ctx, cp)
 	}
 	malformed := 0
+	var loop loopTracker
 	compactFailed := false
 	a.overflowed = false
 	// forcedCompact is what call runs when the provider rejects a request the
@@ -265,7 +295,7 @@ func (a *Agent) loop(ctx context.Context, input string, emit func(Event)) {
 			end(resp.finish)
 			return
 		}
-		if reason := a.runTools(ctx, resp.msg.ToolCalls, &malformed, emit); reason != "" {
+		if reason := a.runTools(ctx, resp.msg.ToolCalls, &malformed, &loop, emit); reason != "" {
 			end(reason)
 			return
 		}
@@ -373,7 +403,7 @@ func (a *Agent) recordCompaction(summary, keepsFrom string) error {
 
 // runTools gives every call a result, in order. It returns a TurnEnd reason
 // when the Run must stop, or "" to continue.
-func (a *Agent) runTools(ctx context.Context, calls []llm.ToolCall, malformed *int, emit func(Event)) string {
+func (a *Agent) runTools(ctx context.Context, calls []llm.ToolCall, malformed *int, loop *loopTracker, emit func(Event)) string {
 	for i, c := range calls {
 		if ctx.Err() != nil {
 			a.fill(calls[i:], "cancelled by user", emit)
@@ -391,9 +421,16 @@ func (a *Agent) runTools(ctx context.Context, calls []llm.ToolCall, malformed *i
 			return ReasonError
 		}
 		if bad {
+			// A malformed call is a failure too, but the malformed detector
+			// below owns it: only well-formed calls can be a loop.
 			*malformed++
 		} else {
 			*malformed = 0
+			if loop.observe(c, res) {
+				a.fill(calls[i+1:], "skipped: repeated failing tool call", emit)
+				slog.Warn("tool call loop detected", "tool", c.Name, "failures", maxLoopStreak)
+				return ReasonLoopDetected
+			}
 		}
 		if *malformed >= maxMalformed {
 			a.fill(calls[i+1:], "skipped: too many malformed tool calls", emit)

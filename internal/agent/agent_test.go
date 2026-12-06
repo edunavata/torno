@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"reflect"
 	"strings"
@@ -200,6 +201,110 @@ func TestLoopBasics(t *testing.T) {
 			}
 			if _, ok := evs[0].(TurnStart); !ok {
 				t.Errorf("first event = %T", evs[0])
+			}
+			validHistory(t, a.history)
+		})
+	}
+}
+
+func TestLoopDetectedThreeInARow(t *testing.T) {
+	bad := &fakeTool{name: "bad", run: func(context.Context, json.RawMessage) (tool.Result, error) {
+		return tool.Result{}, errors.New("disk on fire")
+	}}
+	usage := func(in int) step {
+		return step{chunk: &llm.Chunk{Usage: &llm.Usage{InputTokens: in, CostUSD: 0.25}}}
+	}
+	const args = `{"path":"x"}`
+	p := &fakeProvider{scripts: [][]step{
+		{call("c1", "bad", args), usage(10)},
+		{call("c2", "bad", args), usage(10)},
+		{call("c3", "bad", args), usage(10)},
+	}}
+	a := newAgent(t, p, Config{}, bad)
+	evs := drain(t, a, context.Background(), "go")
+	te := endOf(t, evs)
+	if te.Reason != ReasonLoopDetected {
+		t.Fatalf("reason = %q, want %q", te.Reason, ReasonLoopDetected)
+	}
+	if p.n != 3 {
+		t.Errorf("model calls = %d, want 3: no call after the third failure", p.n)
+	}
+	if bad.ran != 3 {
+		t.Errorf("tool ran %d times, want 3", bad.ran)
+	}
+	if n := count[Error](evs); n != 0 {
+		t.Errorf("Error events = %d, want 0: a detected loop is not a failure", n)
+	}
+	want := llm.Usage{InputTokens: 30, CostUSD: 0.75}
+	if te.Usage != want {
+		t.Errorf("usage = %+v, want %+v (the Run total)", te.Usage, want)
+	}
+	validHistory(t, a.history)
+}
+
+func TestLoopResetsOnSuccessOrChange(t *testing.T) {
+	bad := func() *fakeTool {
+		return &fakeTool{name: "bad", run: func(context.Context, json.RawMessage) (tool.Result, error) {
+			return tool.Result{}, errors.New("disk on fire")
+		}}
+	}
+	byPath := func() *fakeTool {
+		return &fakeTool{name: "bad", run: func(_ context.Context, in json.RawMessage) (tool.Result, error) {
+			return tool.Result{}, fmt.Errorf("no such file: %s", in)
+		}}
+	}
+	flaky := func() *fakeTool {
+		n := 0
+		return &fakeTool{name: "bad", run: func(context.Context, json.RawMessage) (tool.Result, error) {
+			n++
+			return tool.Result{}, fmt.Errorf("failure %d", n)
+		}}
+	}
+	tests := []struct {
+		name    string
+		scripts [][]step
+		tools   []tool.Tool
+	}{
+		{
+			"a success resets the streak", [][]step{
+				{call("c1", "bad", `{}`)},
+				{call("c2", "bad", `{}`)},
+				{call("c3", "echo", `{}`)},
+				{call("c4", "bad", `{}`)},
+				{call("c5", "bad", `{}`)},
+				{text("done"), fin("stop")},
+			}, []tool.Tool{bad(), okTool("echo")},
+		},
+		{
+			"different arguments reset the streak", [][]step{
+				{call("c1", "bad", `{"path":"a"}`)},
+				{call("c2", "bad", `{"path":"a"}`)},
+				{call("c3", "bad", `{"path":"b"}`)},
+				{call("c4", "bad", `{"path":"a"}`)},
+				{call("c5", "bad", `{"path":"a"}`)},
+				{text("done"), fin("stop")},
+			}, []tool.Tool{byPath()},
+		},
+		{
+			"different output resets the streak", [][]step{
+				{call("c1", "bad", `{}`)},
+				{call("c2", "bad", `{}`)},
+				{call("c3", "bad", `{}`)},
+				{call("c4", "bad", `{}`)},
+				{text("done"), fin("stop")},
+			}, []tool.Tool{flaky()},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := &fakeProvider{scripts: tt.scripts}
+			a := newAgent(t, p, Config{}, tt.tools...)
+			evs := drain(t, a, context.Background(), "go")
+			if r := endOf(t, evs).Reason; r != "stop" {
+				t.Fatalf("reason = %q, want stop: the loop must not trigger", r)
+			}
+			if p.n != len(tt.scripts) {
+				t.Errorf("model calls = %d, want %d", p.n, len(tt.scripts))
 			}
 			validHistory(t, a.history)
 		})
