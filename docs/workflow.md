@@ -131,7 +131,9 @@ scripts/run-task.sh 55 run-task-script spec.md [--model M] [--max-turns T]
   real task in a real repository with no hidden solution, commit or grader to
   find, that `paths:` lists the only files it may change and `tests:` the tests
   it must write and make pass, that it cannot use writing git, the network or
-  files outside the worktree, and that `make check` must pass at the end.
+  files outside the worktree, that `make check` must pass at the end, and that
+  the summary must end with one line `commit: <conventional commit message>
+  (TN)`, with the task id in place of `TN`.
 - Every run starts with one line: `run-task: run 1: <model>, max <T> turns, in
   <wt>`. Run 2 reads `run 2 (fresh session)` and run 3 `run 3 (escalated)`.
 - `-v` is the default: every run passes `-v` to `torno`, so its verbose event log
@@ -198,8 +200,13 @@ scripts/run-task.sh 55 run-task-script spec.md [--model M] [--max-turns T]
   eat the answers. `make check`, the gate's `go test`, every `git fetch`, every
   `git push` and every `gh` call run with stdin closed and
   `GIT_TERMINAL_PROMPT=0`, so no child can read them either.
-- Closing: `y` stages everything, commits with the message taken from the run
-  summary (or one you type), rebases on `origin/main`, pushes with
+- Closing: `y` stages everything and commits. The message it proposes is the
+  last `commit:` line of the run summary (with ` (Tn)` appended when the model
+  left the task id out); without such a line it is `chore: <spec title> (Tn)`,
+  the title coming from the first `# TN ...` heading of the spec with the
+  `# TN ` or `# TN: ` prefix stripped. That message is always the default at
+  the `commit message: [<subject>]` prompt: Enter accepts it, any non-empty
+  answer replaces it. The script then rebases on `origin/main`, pushes with
   `--force-with-lease`, prints `run-task: pushed <sha7>, closing (close-task.sh
   waits for CI)` and runs `scripts/close-task.sh`. CI is awaited once, by
   close-task.sh, with progress lines (`waiting for CI on <sha7>`, `still waiting

@@ -255,7 +255,7 @@ run_line() {
 # preamble leads every prompt: a cheap model otherwise reads the paths:/tests:
 # header as a benchmark and spends its turns hunting for a hidden solution.
 # shellcheck disable=SC2016 # the backticks in the prompt are literal
-preamble='This is a real task in a real repository, not a benchmark: there is no hidden solution, commit or grader to find. `paths:` lists the only files you may change. `tests:` lists tests you must write and make pass. You cannot use git that writes, the network or files outside this directory; do not try. When done, make sure `make check` passes and summarize.'
+preamble='This is a real task in a real repository, not a benchmark: there is no hidden solution, commit or grader to find. `paths:` lists the only files you may change. `tests:` lists tests you must write and make pass. You cannot use git that writes, the network or files outside this directory; do not try. When done, make sure `make check` passes and summarize. End the summary with one line `commit: <conventional commit message> (TN)`, replacing TN with the task id.'
 
 # run_torno <prompt> <json out> <label> <model> [note] runs one session in the
 # worktree with stdin closed, streams the verbose log, tracks the session log
@@ -339,21 +339,48 @@ set_run_info() {
 	run_info="turns=$turns cost=\$$cost exit=$2 ($(run_reason "$2"))"
 }
 
-# set_commit_subject <summary> sets subject to the last Conventional Commits
-# subject of the summary, with the task id appended when the model left it out.
+# spec_title prints the title of the first "# TN ..." heading of the spec,
+# without the "# " and the "TN " or "TN: " prefix. Prints nothing when the
+# spec has no such heading.
+spec_title() {
+	local line
+	while IFS= read -r line; do
+		case $line in
+		"# T$n "* | "# T$n:"* | "# T$n") ;;
+		*) continue ;;
+		esac
+		line=${line#"# "}
+		line=${line#T"$n"}
+		line=${line#:}
+		line=${line#" "}
+		printf '%s\n' "$line"
+		return 0
+	done <"$spec"
+	return 0
+}
+
+# set_commit_subject <summary> sets subject to the commit message of the
+# summary: its last "commit:" line (stripped, with the task id appended when
+# the model left it out), or "chore: <spec title> (T$n)" when the summary has
+# no such line.
 subject=
 set_commit_subject() {
-	local found
+	local found title
 	found=$(printf '%s\n' "$1" |
-		grep -E '^(feat|fix|refactor|test|docs|chore|style|perf|build|ci)(\([^)]*\))?: .+' |
+		grep -E '^[[:space:]]*commit:' |
 		tail -n 1 || true)
 	if [ -n "$found" ]; then
+		found=${found#*commit:}
+		found=${found#"${found%%[![:space:]]*}"}
 		case $found in
 		*"(T$n)"* | *"(t$n)"*) ;;
 		*) found="$found (T$n)" ;;
 		esac
+		subject=$found
+		return 0
 	fi
-	subject=$found
+	title=$(spec_title)
+	subject="chore: ${title:-T$n} (T$n)"
 }
 
 # cap_lines <file> <max> keeps at most max lines of file; the rest becomes one
@@ -737,14 +764,8 @@ fi
 case $answer in
 y | Y)
 	set_commit_subject "$summary"
-	if [ -n "$subject" ]; then
-		echo "commit message from the summary:" >&2
-		printf '  %s\n' "$subject" >&2
-		ask "use it? [Y/n]"
-		case $answer in n | N) subject= ;; esac
-	fi
-	if [ -z "$subject" ]; then
-		ask "commit message:"
+	ask "commit message: [$subject]"
+	if [ -n "$answer" ]; then
 		subject=$answer
 	fi
 	if [ -z "$subject" ]; then

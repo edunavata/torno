@@ -103,7 +103,9 @@ type fixture struct {
 }
 
 // newFixture builds the temp repository: a bare origin, a main checkout with a
-// Makefile whose check target is true, a clip.sh stub and the fake torno.
+// Makefile whose check target is true, stubs for the scripts of the main
+// checkout (clip.sh and close-task.sh, which run-task.sh calls relative to it)
+// and the fake torno.
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	requireTools(t)
@@ -133,6 +135,8 @@ func newFixture(t *testing.T) *fixture {
 	writeFile(t, filepath.Join(f.root, "README.md"), "fixture\n", 0o644)
 	writeFile(t, filepath.Join(f.root, "scripts", "clip.sh"),
 		"#!/usr/bin/env bash\ncat >/dev/null\necho clip\n", 0o755)
+	writeFile(t, filepath.Join(f.root, "scripts", "close-task.sh"),
+		"#!/usr/bin/env bash\nset -euo pipefail\necho \"close-task: $1 $2\"\n", 0o755)
 
 	origin := filepath.Join(base, "origin.git")
 	f.git(t, "", "init", "--bare", "-b", "main", origin)
@@ -352,7 +356,7 @@ func TestRunTaskGateRun(t *testing.T) {
 		_, stderr, code := f.runTask(t, runRequest{task: 71, slug: "gate-run"}, "y\n",
 			"FAKE_TORNO_EXITS=2 2")
 		if code != 1 {
-			t.Fatalf("exit = %d, want 1 (no commit message); stderr:\n%s", code, stderr)
+			t.Fatalf("exit = %d, want 1 (nothing to commit); stderr:\n%s", code, stderr)
 		}
 		if want := "run-task: gate run: FAIL (run 2 ended on max turns, exit 2)"; !strings.Contains(stderr, want) {
 			t.Errorf("stderr does not contain %q:\n%s", want, stderr)
@@ -610,7 +614,7 @@ func TestRunTaskQuiet(t *testing.T) {
 // TestRunTaskPromptPreamble checks that every run gets the preamble before the
 // spec text: run 1 with the spec alone, run 2 with the fresh-session text.
 func TestRunTaskPromptPreamble(t *testing.T) {
-	const preamble = "This is a real task in a real repository, not a benchmark: there is no hidden solution, commit or grader to find. `paths:` lists the only files you may change. `tests:` lists tests you must write and make pass. You cannot use git that writes, the network or files outside this directory; do not try. When done, make sure `make check` passes and summarize."
+	const preamble = "This is a real task in a real repository, not a benchmark: there is no hidden solution, commit or grader to find. `paths:` lists the only files you may change. `tests:` lists tests you must write and make pass. You cannot use git that writes, the network or files outside this directory; do not try. When done, make sure `make check` passes and summarize. End the summary with one line `commit: <conventional commit message> (TN)`, replacing TN with the task id."
 
 	for _, tt := range []struct {
 		name  string
@@ -647,6 +651,80 @@ func TestRunTaskPromptPreamble(t *testing.T) {
 			}
 		})
 	}
+}
+
+// resultEnv is FAKE_TORNO_RESULT for a summary of the given lines. The fake
+// prints the value inside a json string as it is, so the lines are joined with
+// a literal \n escape: the shell sees one line and the json parser newlines.
+func resultEnv(lines ...string) string {
+	return "FAKE_TORNO_RESULT=" + strings.Join(lines, `\n`)
+}
+
+// TestRunTaskCommitSubject checks the commit message run-task.sh proposes when
+// the closing question is answered with y: the last `commit:` line of the
+// summary (accepted with Enter), a message typed at the prompt, or the
+// `chore: <spec title> (T92)` fallback.
+func TestRunTaskCommitSubject(t *testing.T) {
+	// The spec has the "# T92 ..." heading the fallback takes the title from.
+	spec := "paths: *\n\n# T92 run-task: always propose a commit message\n\nDo the task.\n"
+	// subjectOf returns the subject of the commit the closing flow made.
+	subjectOf := func(t *testing.T, f *fixture) string {
+		t.Helper()
+		return f.git(t, filepath.Join(f.base, "torno-t92"), "log", "-1", "--format=%s")
+	}
+
+	t.Run("a commit line in the summary is proposed and Enter accepts it", func(t *testing.T) {
+		f := newFixture(t)
+		writeFile(t, f.spec, spec, 0o644)
+		// y closes, Enter at the commit prompt accepts the proposed message.
+		_, stderr, code := f.runTask(t, runRequest{task: 92, slug: "subject"}, "y\n\n",
+			"FAKE_TORNO_TOUCH=notes.txt",
+			resultEnv("make check passes", "commit: feat(scripts): add flag (T92)"))
+		if code != 0 {
+			t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
+		}
+		if want := "commit message: [feat(scripts): add flag (T92)]"; !strings.Contains(stderr, want) {
+			t.Errorf("the prompt does not offer the message of the summary, want %q:\n%s", want, stderr)
+		}
+		if got, want := subjectOf(t, f), "feat(scripts): add flag (T92)"; got != want {
+			t.Errorf("commit subject = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("a typed message overrides the proposed one", func(t *testing.T) {
+		f := newFixture(t)
+		writeFile(t, f.spec, spec, 0o644)
+		_, stderr, code := f.runTask(t, runRequest{task: 92, slug: "subject"}, "y\nfix(scripts): override it (T92)\n",
+			"FAKE_TORNO_TOUCH=notes.txt",
+			resultEnv("make check passes", "commit: feat(scripts): add flag (T92)"))
+		if code != 0 {
+			t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
+		}
+		if got, want := subjectOf(t, f), "fix(scripts): override it (T92)"; got != want {
+			t.Errorf("commit subject = %q, want %q", got, want)
+		}
+		if strings.Contains(subjectOf(t, f), "add flag") {
+			t.Errorf("the typed message did not replace the proposed one; stderr:\n%s", stderr)
+		}
+	})
+
+	t.Run("without a commit line it falls back to the spec title", func(t *testing.T) {
+		f := newFixture(t)
+		writeFile(t, f.spec, spec, 0o644)
+		_, stderr, code := f.runTask(t, runRequest{task: 92, slug: "subject"}, "y\n\n",
+			"FAKE_TORNO_TOUCH=notes.txt",
+			resultEnv("make check passes"))
+		if code != 0 {
+			t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
+		}
+		const want = "chore: run-task: always propose a commit message (T92)"
+		if !strings.Contains(stderr, "commit message: ["+want+"]") {
+			t.Errorf("the prompt does not offer the fallback %q:\n%s", want, stderr)
+		}
+		if got := subjectOf(t, f); got != want {
+			t.Errorf("commit subject = %q, want %q", got, want)
+		}
+	})
 }
 
 func TestRunTaskExhaustedBySubtype(t *testing.T) {
