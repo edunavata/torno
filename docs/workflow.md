@@ -57,7 +57,7 @@ How a task (Tn in TASKS.md) is executed by the agent, and what the human does.
 
 ## Commit messages
 
-- Conventional Commits with the task id: `type(scope): summary (TN)`.
+- Conventional Commits with the task id: `type(scope): summary (Tn)`, e.g. `fix(scripts): quiet CI wait (T84)`.
 
 ## Closing
 
