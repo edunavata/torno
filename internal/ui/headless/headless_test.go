@@ -269,6 +269,41 @@ func TestRunExitCodeLoopDetected(t *testing.T) {
 	}
 }
 
+func TestRunExitCodeDeniedStreak(t *testing.T) {
+	tests := []struct {
+		name     string
+		run      RunFunc
+		wantTool string // named by the error message; "" for a run with no denied result
+	}{
+		{"turn end alone", events(agent.TurnEnd{Reason: agent.ReasonDeniedStreak}), ""},
+		{"names the last denied tool", events(
+			agent.ToolResult{Call: llm.ToolCall{Name: "bash"}, Result: tool.Result{Content: `tool "bash" denied: nope`, IsError: true}, Denied: true},
+			// The calls skipped after the streak are errors too, but not denials:
+			// the message must still name the call the permission engine refused.
+			agent.ToolResult{Call: llm.ToolCall{Name: "read"}, Result: tool.Result{Content: "skipped: too many permission denials", IsError: true}},
+			agent.TurnEnd{Reason: agent.ReasonDeniedStreak}), "bash"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, format := range allFormats {
+				code, res := runOnce(t, format, tt.run)
+				if code != ExitLoopDetected || ExitLoopDetected != 4 {
+					t.Fatalf("%s: exit = %d, want 4", format, code)
+				}
+				if format == FormatText {
+					continue
+				}
+				if res.Subtype != "error_denied_streak" || !res.IsError || res.Error == "" {
+					t.Fatalf("%s: result = %+v", format, res)
+				}
+				if tt.wantTool != "" && !strings.Contains(res.Error, tt.wantTool) {
+					t.Fatalf("%s: error = %q, want it to name %q", format, res.Error, tt.wantTool)
+				}
+			}
+		})
+	}
+}
+
 func TestRunExitCodeCancelled(t *testing.T) {
 	for _, format := range allFormats {
 		code, res := runOnce(t, format, events(agent.TurnEnd{Reason: agent.ReasonCancelled}))

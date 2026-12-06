@@ -311,6 +311,77 @@ func TestLoopResetsOnSuccessOrChange(t *testing.T) {
 	}
 }
 
+func TestDeniedStreakStops(t *testing.T) {
+	denyAll := func(context.Context, llm.ToolCall) (Decision, error) {
+		return Decision{Deny: true, Reason: "not allowed here"}, nil
+	}
+	// Five different calls: the loop detector needs the same arguments, so only
+	// the denial count can stop this run.
+	var scripts [][]step
+	for i := range maxDeniedStreak {
+		scripts = append(scripts, []step{call(fmt.Sprintf("c%d", i+1), "bash", fmt.Sprintf(`{"command":"go test ./pkg%d"}`, i))})
+	}
+	p := &fakeProvider{scripts: scripts}
+	bash := okTool("bash")
+	a := newAgent(t, p, Config{Before: denyAll}, bash)
+	evs := drain(t, a, context.Background(), "go")
+	te := endOf(t, evs)
+	if te.Reason != ReasonDeniedStreak {
+		t.Fatalf("reason = %q, want %q", te.Reason, ReasonDeniedStreak)
+	}
+	if p.n != maxDeniedStreak {
+		t.Errorf("model calls = %d, want %d: no call after the fifth denial", p.n, maxDeniedStreak)
+	}
+	if bash.ran != 0 {
+		t.Errorf("tool ran %d times, want 0: every call is denied", bash.ran)
+	}
+	if n := count[Error](evs); n != 0 {
+		t.Errorf("Error events = %d, want 0: a denied streak is not a failure", n)
+	}
+	denied := 0
+	for _, e := range evs {
+		if r, ok := e.(ToolResult); ok && r.Denied {
+			denied++
+		}
+	}
+	if denied != maxDeniedStreak {
+		t.Errorf("denied results = %d, want %d", denied, maxDeniedStreak)
+	}
+	validHistory(t, a.history)
+}
+
+func TestDeniedStreakResetsOnAllowed(t *testing.T) {
+	calls := 0
+	denyButOne := func(context.Context, llm.ToolCall) (Decision, error) {
+		calls++
+		if calls == 5 {
+			return Decision{}, nil
+		}
+		return Decision{Deny: true, Reason: "not allowed here"}, nil
+	}
+	// Four denials, one allowed call, four denials: the streak never reaches
+	// maxDeniedStreak, so the Run is free to finish normally.
+	var scripts [][]step
+	for i := range 2*maxDeniedStreak - 1 {
+		name := "bash"
+		if i == maxDeniedStreak-1 {
+			name = "echo"
+		}
+		scripts = append(scripts, []step{call(fmt.Sprintf("c%d", i+1), name, fmt.Sprintf(`{"command":"run %d"}`, i))})
+	}
+	scripts = append(scripts, []step{text("done"), fin("stop")})
+	p := &fakeProvider{scripts: scripts}
+	a := newAgent(t, p, Config{Before: denyButOne}, okTool("bash"), okTool("echo"))
+	evs := drain(t, a, context.Background(), "go")
+	if r := endOf(t, evs).Reason; r != "stop" {
+		t.Fatalf("reason = %q, want stop: an allowed call resets the streak", r)
+	}
+	if p.n != len(scripts) {
+		t.Errorf("model calls = %d, want %d", p.n, len(scripts))
+	}
+	validHistory(t, a.history)
+}
+
 func TestMidStreamRetry(t *testing.T) {
 	boom := &llm.StreamError{Retryable: true, Err: errors.New("boom")}
 	fatal := &llm.StreamError{Retryable: false, Err: errors.New("fatal")}

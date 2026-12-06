@@ -29,34 +29,43 @@ func errResult(format string, args ...any) tool.Result {
 	return tool.Result{Content: fmt.Sprintf(format, args...), IsError: true}
 }
 
-// run never fails: every problem becomes an error Result for the model. The
-// bool is true when the arguments are malformed: not JSON, or not matching the
-// tool's schema. Such a call is never run, so no permission is asked for it.
-func (e *executor) run(ctx context.Context, call llm.ToolCall, emit func(Event)) (tool.Result, bool) {
+// outcome is what one tool call produced: the result the model will see, and
+// why the call did not run when it did not.
+type outcome struct {
+	res       tool.Result
+	malformed bool // arguments were not JSON or did not match the schema; never run
+	denied    bool // the permission hook, or the consumer, refused the call
+}
+
+// run never fails: every problem becomes an error Result for the model.
+// malformed is true when the arguments are not JSON, or do not match the tool's
+// schema. Such a call is never run, so no permission is asked for it. denied is
+// true when the permission engine refused the call.
+func (e *executor) run(ctx context.Context, call llm.ToolCall, emit func(Event)) outcome {
 	if call.Malformed {
-		return errResult("tool %q not run: arguments are not valid JSON (got %s). Send a valid JSON object.", call.Name, call.Input), true
+		return outcome{res: errResult("tool %q not run: arguments are not valid JSON (got %s). Send a valid JSON object.", call.Name, call.Input), malformed: true}
 	}
 	t, ok := e.tools.Get(call.Name)
 	if !ok {
-		return errResult("unknown tool %q", call.Name), false
+		return outcome{res: errResult("unknown tool %q", call.Name)}
 	}
 	if err := checkInput(t.Spec().Schema, call.Input); err != nil {
-		return errResult("tool %q not run: %v", call.Name, err), true
+		return outcome{res: errResult("tool %q not run: %v", call.Name, err), malformed: true}
 	}
-	return e.exec(ctx, t, call, emit), false
+	return e.exec(ctx, t, call, emit)
 }
 
-func (e *executor) exec(ctx context.Context, t tool.Tool, call llm.ToolCall, emit func(Event)) tool.Result {
+func (e *executor) exec(ctx context.Context, t tool.Tool, call llm.ToolCall, emit func(Event)) outcome {
 	if e.before != nil {
 		d, err := e.before(ctx, call)
 		if err != nil {
-			return errResult("tool %q not run: %v", call.Name, err)
+			return outcome{res: errResult("tool %q not run: %v", call.Name, err)}
 		}
 		if d.Ask && !d.Deny {
 			d = e.ask(ctx, call, d.Reason, emit)
 		}
 		if d.Deny {
-			return errResult("tool %q denied: %s", call.Name, d.Reason)
+			return outcome{res: errResult("tool %q denied: %s", call.Name, d.Reason), denied: true}
 		}
 	}
 	res, err := t.Run(ctx, call.Input)
@@ -66,7 +75,7 @@ func (e *executor) exec(ctx context.Context, t tool.Tool, call llm.ToolCall, emi
 	if e.after != nil {
 		e.after(ctx, call, res)
 	}
-	return res
+	return outcome{res: res}
 }
 
 // ask emits a PermissionRequest, carrying reason so the consumer can show it or

@@ -110,7 +110,7 @@ Every event (`TextDelta`, `ToolCallStart`, `ToolResult`, `UsageUpdate`, `Compact
 - **Rules:** `allow`, `ask`, `deny` in config, written `Tool(pattern)` such as `Bash(go test *)` or `Edit(src/**)`. Evaluated deny → ask → allow, first match wins, and a `deny` from any config layer beats an `allow` from another.
 - **Compound bash:** parsed with `mvdan.cc/sh/v3`; every subcommand must be allowed, redirect targets are decided as reads or writes, and a built-in read-only list (`ls`, `cat`, `pwd`, `git status`…) avoids prompts.
 - **Protected paths:** `.git/`, `.torno/`, `AGENTS.md`, `CLAUDE.md`, `.envrc`, `.github/workflows`, `.vscode` and anything outside the working directory ask even in `bypass`.
-- **In `-p` mode** nothing can answer a prompt: whatever would ask is denied, with the reason returned to the model as a tool error.
+- **In `-p` mode** nothing can answer a prompt: whatever would ask is denied, with the reason returned to the model as a tool error. Five denials in a row, with no allowed call between them, stop the run (exit code `4`, subtype `error_denied_streak`): the model cannot make progress that way, and the loop detector would miss it because the model tends to vary the command instead of repeating it.
 - **Sandbox:** bash runs under `bwrap --unshare-all`, writes only in the working directory and `/tmp`, protected paths read-only, network off unless `sandbox_network = true`. If bwrap is unusable, torno does not start and says how to install it or how to set `sandbox = "off"` explicitly. macOS Seatbelt is planned (D-018).
 
 ## Headless & automation
@@ -129,11 +129,13 @@ The final `result` object carries `type`, `subtype`, `is_error`, `result`, `erro
 | `1` | Run or setup error. |
 | `2` | Max turns reached. Only that. |
 | `3` | Cost budget reached (`--max-cost` / `max_cost`). |
-| `4` | Loop detected: the same tool call failed with the same output 3 times in a row. |
+| `4` | Loop detected: the same tool call failed with the same output 3 times in a row, or 5 tool calls in a row were denied by permissions. |
 | `64` | Command-line usage error (`EX_USAGE`): unknown flag, bad value, missing `-p` task, bad `--output-format`. |
 | `130` | Cancelled (SIGINT/SIGTERM). |
 
 Exit code `4` is the loop detector: the same tool, with the same arguments, returned the same error three times in a row, so the run stopped instead of spending its remaining turns. Its subtype is `error_loop_detected` and the error message names the tool.
+
+The same code also covers the denied-streak detector: five tool calls in a row denied by the permission engine, with no allowed call between them, stop the run the same way. Its subtype is `error_denied_streak` and the error message names the last denied call. Five denials in a row mean the model cannot make progress, and a model that is stuck tends to vary the command (`go test -v`, `go test ./x`…) rather than repeat it, so the identical-call detector alone would let it burn its remaining turns. An allowed call — a success or an ordinary tool error — resets the count.
 
 `torno -h` prints the usage to stdout and exits 0 (`torno models -h` for the subcommand). A bad command line prints one error line and `run 'torno -h' for usage` to stderr and exits 64, with no flag dump.
 

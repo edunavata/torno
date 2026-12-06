@@ -15,6 +15,9 @@ const (
 	ReasonMaxTurns     = "max_turns"
 	ReasonMaxCost      = "max_cost"
 	ReasonLoopDetected = "loop_detected"
+	// ReasonDeniedStreak is set when the permission engine refused maxDeniedStreak
+	// tool calls in a row, with no allowed call between them.
+	ReasonDeniedStreak = "denied_streak"
 	ReasonCancelled    = "cancelled"
 	ReasonError        = "error"
 )
@@ -40,10 +43,13 @@ type (
 		Reason string
 		Reply  chan<- Decision
 	}
-	// ToolResult is the result the model will see for Call.
+	// ToolResult is the result the model will see for Call. Denied is true when
+	// the permission engine, or the consumer answering a PermissionRequest,
+	// refused the call: the result then only says why.
 	ToolResult struct {
 		Call   llm.ToolCall
 		Result tool.Result
+		Denied bool
 	}
 	// Retry means the current model call failed and will be repeated after Wait.
 	// If Discarded (mid-stream failure), drop every delta received since the

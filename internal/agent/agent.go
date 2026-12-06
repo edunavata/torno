@@ -31,6 +31,13 @@ const maxMalformed = 3
 // the same tool, with the same arguments, returning the same error.
 const maxLoopStreak = 3
 
+// maxDeniedStreak is how many consecutive permission denials end the Run. A
+// denied call cannot make progress, and a model that is stuck tends to vary the
+// command (go test -v, go test ./x) instead of repeating it, so the
+// identical-call detector above never fires and the run would spend its
+// remaining turns.
+const maxDeniedStreak = 5
+
 // loopTracker spots a model stuck on one tool call: it remembers the signature
 // of the last failure and counts how many times it has repeated. It lives for
 // one Run. Malformed calls never reach it; they have their own detector.
@@ -54,6 +61,25 @@ func (l *loopTracker) observe(call llm.ToolCall, res tool.Result) bool {
 	}
 	l.streak++
 	return l.streak >= maxLoopStreak
+}
+
+// deniedTracker counts consecutive tool calls the permission engine refused,
+// whatever the tool and the arguments. Any call that ran, whether it succeeded
+// or failed on its own, resets the streak, and so does a malformed call, which
+// never reaches the permission engine. It lives for one Run.
+type deniedTracker struct {
+	streak int
+}
+
+// observe records whether one tool call was denied and reports whether the
+// streak reached maxDeniedStreak.
+func (d *deniedTracker) observe(denied bool) bool {
+	if !denied {
+		d.streak = 0
+		return false
+	}
+	d.streak++
+	return d.streak >= maxDeniedStreak
 }
 
 // ErrBusy is returned by Run while another Run is in progress.
@@ -246,6 +272,7 @@ func (a *Agent) loop(ctx context.Context, input string, emit func(Event)) {
 	}
 	malformed := 0
 	var loop loopTracker
+	var denied deniedTracker
 	compactFailed := false
 	a.overflowed = false
 	// forcedCompact is what call runs when the provider rejects a request the
@@ -302,7 +329,7 @@ func (a *Agent) loop(ctx context.Context, input string, emit func(Event)) {
 			end(resp.finish)
 			return
 		}
-		if reason := a.runTools(ctx, resp.msg.ToolCalls, &malformed, &loop, emit); reason != "" {
+		if reason := a.runTools(ctx, resp.msg.ToolCalls, &malformed, &loop, &denied, emit); reason != "" {
 			end(reason)
 			return
 		}
@@ -410,24 +437,25 @@ func (a *Agent) recordCompaction(summary, keepsFrom string) error {
 
 // runTools gives every call a result, in order. It returns a TurnEnd reason
 // when the Run must stop, or "" to continue.
-func (a *Agent) runTools(ctx context.Context, calls []llm.ToolCall, malformed *int, loop *loopTracker, emit func(Event)) string {
+func (a *Agent) runTools(ctx context.Context, calls []llm.ToolCall, malformed *int, loop *loopTracker, denied *deniedTracker, emit func(Event)) string {
 	for i, c := range calls {
 		if ctx.Err() != nil {
 			a.fill(calls[i:], "cancelled by user", emit)
 			return ReasonCancelled
 		}
 		emit(ToolCallStart{c})
-		res, bad := a.exec.run(ctx, c, emit)
+		out := a.exec.run(ctx, c, emit)
+		res := out.res
 		// An error result already says why it failed, usually the cancellation itself.
 		if ctx.Err() != nil && !res.IsError {
 			res.Content += "\n(run cancelled afterwards)"
 		}
-		if err := a.addResult(c, res, emit); err != nil {
+		if err := a.addResult(c, res, out.denied, emit); err != nil {
 			a.fill(calls[i+1:], "not run: session write failed", emit)
 			emit(Error{err})
 			return ReasonError
 		}
-		if bad {
+		if out.malformed {
 			// A malformed call is a failure too, but the malformed detector
 			// below owns it: only well-formed calls can be a loop.
 			*malformed++
@@ -444,6 +472,13 @@ func (a *Agent) runTools(ctx context.Context, calls []llm.ToolCall, malformed *i
 			emit(Error{errTooManyMalformed})
 			return ReasonError
 		}
+		// A denial that is the cancellation itself (nobody answered the request in
+		// time) is not a permission decision: the Run ends as cancelled instead.
+		if denied.observe(out.denied && ctx.Err() == nil) {
+			a.fill(calls[i+1:], "skipped: too many permission denials", emit)
+			slog.Warn("permission denied streak detected", "tool", c.Name, "denials", maxDeniedStreak)
+			return ReasonDeniedStreak
+		}
 	}
 	if ctx.Err() != nil {
 		return ReasonCancelled
@@ -455,14 +490,14 @@ func (a *Agent) runTools(ctx context.Context, calls []llm.ToolCall, malformed *i
 // caller is already stopping the Run. A nil emit sends no events.
 func (a *Agent) fill(calls []llm.ToolCall, msg string, emit func(Event)) {
 	for _, c := range calls {
-		_ = a.addResult(c, errResult("%s", msg), emit)
+		_ = a.addResult(c, errResult("%s", msg), false, emit)
 	}
 }
 
-func (a *Agent) addResult(c llm.ToolCall, res tool.Result, emit func(Event)) error {
+func (a *Agent) addResult(c llm.ToolCall, res tool.Result, denied bool, emit func(Event)) error {
 	_, err := a.add(llm.Message{Role: llm.RoleTool, ToolCallID: c.ID, Content: res.Content, IsError: res.IsError})
 	if emit != nil {
-		emit(ToolResult{Call: c, Result: res})
+		emit(ToolResult{Call: c, Result: res, Denied: denied})
 	}
 	return err
 }
