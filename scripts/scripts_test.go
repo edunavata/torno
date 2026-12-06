@@ -25,7 +25,9 @@ import (
 // lists one exit code per invocation; a missing entry means 0. FAKE_TORNO_RAW
 // replaces the whole json line, so a test can feed an unreadable result.
 // FAKE_TORNO_PROMPTS names a directory where each invocation writes its -p
-// prompt to a file named after the invocation number.
+// prompt to a file named after the invocation number. FAKE_TORNO_SESSION is
+// written to the session file the json names, so a test can hand the script a
+// run that left a session log behind.
 const fakeTorno = `#!/usr/bin/env bash
 set -euo pipefail
 
@@ -47,7 +49,11 @@ if [ -n "${FAKE_TORNO_PROMPTS:-}" ]; then
 	printf '%s' "$prompt" >"$FAKE_TORNO_PROMPTS/$count"
 fi
 if [ -n "${FAKE_TORNO_TOUCH:-}" ]; then
+	mkdir -p "$(dirname "$FAKE_TORNO_TOUCH")"
 	printf 'one\ntwo\nthree\n' >"$FAKE_TORNO_TOUCH"
+fi
+if [ -n "${FAKE_TORNO_SESSION:-}" ]; then
+	printf '%s\n' "$FAKE_TORNO_SESSION" >"$PWD/session.jsonl"
 fi
 code=0
 if [ -n "${FAKE_TORNO_EXITS:-}" ]; then
@@ -680,9 +686,15 @@ func TestRunTaskPromptPreamble(t *testing.T) {
 // TestRunTaskSecondSessionPrompt checks the prompt of the fresh session that
 // follows a run out of turns: preamble first, then the instruction to read the
 // uncommitted changes of the previous session instead of searching for a hidden
-// solution, then the spec text.
+// solution, then the full spec text (not only a pointer to it: the fresh
+// session has no context, so it must not go looking for the task in the
+// repository).
 func TestRunTaskSecondSessionPrompt(t *testing.T) {
 	f := newFixture(t)
+	// The spec text ends the prompt: a marker line the test can look for, plus
+	// the "paths:" line and the task itself.
+	specText := "paths: *\n\n# T96 second session prompt\n\nThe first session ran out of turns; finish this exact task."
+	writeFile(t, f.spec, specText+"\n", 0o644)
 	prompts := filepath.Join(f.base, "prompts")
 	// Run 1 hits max turns, run 2 finishes: the second prompt is the one checked.
 	_, stderr, code := f.runTask(t, runRequest{task: 96, slug: "second-session"}, "",
@@ -705,12 +717,21 @@ func TestRunTaskSecondSessionPrompt(t *testing.T) {
 		"no hidden solution",
 		"git diff",
 		"There is no hidden solution, other branch, stash or reflog entry to find",
-		"Do the task.",
-		"paths: *",
 	} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("the prompt of run 2 does not contain %q:\n%s", want, prompt)
 		}
+	}
+	// The whole spec is repeated, and it ends the prompt: no "read the spec in
+	// the repository" pointer is left.
+	if !strings.Contains(prompt, "The full task spec is:\n\n"+specText) {
+		t.Errorf("the prompt of run 2 does not carry the full spec text:\n%s", prompt)
+	}
+	if !strings.HasSuffix(strings.TrimRight(prompt, "\n"), specText) {
+		t.Errorf("the prompt of run 2 does not end with the spec text:\n%s", prompt)
+	}
+	if strings.Contains(prompt, "hunting for") || strings.Contains(prompt, "compare them with the spec, then") {
+		t.Errorf("the prompt of run 2 still points elsewhere for the spec:\n%s", prompt)
 	}
 }
 
@@ -882,6 +903,59 @@ func TestRunTaskGateResetsOnSecondPass(t *testing.T) {
 	}
 }
 
+// TestRunTaskGateCommaPaths checks the spec parser with comma-separated "paths:"
+// and "tests:" lines: "paths: a/**, b/**" reads both globs, so a file under a/
+// passes the gate and a file elsewhere fails it instead of the gate being
+// skipped with "the spec has no paths: line", and "tests: A, B" names both
+// tests.
+func TestRunTaskGateCommaPaths(t *testing.T) {
+	t.Run("paths", func(t *testing.T) {
+		for _, tt := range []struct {
+			name  string
+			touch string
+			want  string
+		}{
+			{"a file under the first glob passes", "a/one.txt", "gate paths: PASS"},
+			{"a file under the second glob passes", "b/two.txt", "gate paths: PASS"},
+			{"a file outside both globs fails", "c/three.txt", "gate paths: FAIL (c/three.txt)"},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				f := newFixture(t)
+				writeFile(t, f.spec, "paths: a/**, b/**\nDo the task.\n", 0o644)
+				_, stderr, code := f.runTask(t, runRequest{task: 97, slug: "comma-paths"}, "",
+					"FAKE_TORNO_TOUCH="+tt.touch)
+				if code != 0 {
+					t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
+				}
+				if want := "run-task: " + tt.want; !strings.Contains(stderr, want) {
+					t.Errorf("stderr does not contain %q:\n%s", want, stderr)
+				}
+				if strings.Contains(stderr, "the spec has no paths: line") {
+					t.Errorf("the comma-separated paths line was not read:\n%s", stderr)
+				}
+			})
+		}
+	})
+
+	t.Run("tests", func(t *testing.T) {
+		// The fixture worktree has no Go test, so both names come back missing:
+		// what matters is that the comma-separated line named both of them,
+		// instead of one name "TestOne, TestTwo" or a skipped gate.
+		f := newFixture(t)
+		writeFile(t, f.spec, "tests: TestOne, TestTwo\nDo the task.\n", 0o644)
+		_, stderr, code := f.runTask(t, runRequest{task: 90, slug: "comma-tests"}, "")
+		if code != 0 {
+			t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
+		}
+		if want := "run-task: gate tests: FAIL (TestOne: missing TestTwo: missing)"; !strings.Contains(stderr, want) {
+			t.Errorf("stderr does not contain %q:\n%s", want, stderr)
+		}
+		if strings.Contains(stderr, "the spec has no tests: line") {
+			t.Errorf("the comma-separated tests line was not read:\n%s", stderr)
+		}
+	})
+}
+
 func TestRunTaskStderrVisibleWithTTY(t *testing.T) {
 	req := runRequest{task: 88, slug: "stderr", args: []string{"--escalate-model", "escalate/model"}}
 	for _, tc := range []struct {
@@ -981,6 +1055,79 @@ func TestRunTaskNullSummaryFails(t *testing.T) {
 			t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
 		}
 		if want := "run-task: gate run: FAIL (run 2 hit max turns (error_max_turns))"; !strings.Contains(stderr, want) {
+			t.Errorf("stderr does not contain %q:\n%s", want, stderr)
+		}
+	})
+}
+
+// TestRunTaskSummaryFallback checks the summary of a run that used up its turns
+// and left no result: the last assistant message of its session is used,
+// marked "(from last message, run hit max turns)". A session with no assistant
+// message and a run that did not hit max turns leave the summary empty.
+func TestRunTaskSummaryFallback(t *testing.T) {
+	// session is the jsonl of a run that stopped in the middle of the task: a
+	// user message, a usage line and two assistant messages, the last one being
+	// the text the summary falls back to.
+	session := strings.Join([]string{
+		`{"v":1,"type":"message","id":"a","data":{"role":"user","content":"do the task"}}`,
+		`{"v":1,"type":"usage","id":"u","data":{"tokens":10}}`,
+		`{"v":1,"type":"message","id":"b","data":{"role":"assistant","content":"still working"}}`,
+		`{"v":1,"type":"message","id":"c","data":{"role":"assistant","content":"commit: fix(scripts) (T98)"}}`,
+	}, "\n") + "\n"
+
+	t.Run("the last assistant message is the summary", func(t *testing.T) {
+		f := newFixture(t)
+		stdout, stderr, code := f.runTask(t, runRequest{task: 98, slug: "fallback"}, "",
+			"FAKE_TORNO_EXITS=2 2", "FAKE_TORNO_RESULT=", "FAKE_TORNO_SESSION="+session)
+		if code != 0 {
+			t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
+		}
+		if want := "run-task: run 2 left no summary: using its last assistant message"; !strings.Contains(stderr, want) {
+			t.Errorf("stderr does not contain %q:\n%s", want, stderr)
+		}
+		want := "(from last message, run hit max turns)\ncommit: fix(scripts) (T98)"
+		if !strings.Contains(stdout, want) {
+			t.Errorf("the report does not show the fallback summary %q:\n%s", want, stdout)
+		}
+		// The gate fails on the max turns, not on an empty summary: the
+		// fallback filled it in.
+		if want := "run-task: gate run: FAIL (run 2 ended on max turns, exit 2)"; !strings.Contains(stderr, want) {
+			t.Errorf("stderr does not contain %q:\n%s", want, stderr)
+		}
+		if strings.Contains(stderr, "empty summary") {
+			t.Errorf("the gate saw an empty summary although the fallback filled it:\n%s", stderr)
+		}
+	})
+
+	t.Run("a session without an assistant message stays empty", func(t *testing.T) {
+		f := newFixture(t)
+		stdout, stderr, code := f.runTask(t, runRequest{task: 99, slug: "fallback"}, "",
+			"FAKE_TORNO_EXITS=2 2", "FAKE_TORNO_RESULT=",
+			"FAKE_TORNO_SESSION="+`{"v":1,"type":"message","id":"a","data":{"role":"user","content":"do it"}}`+"\n")
+		if code != 0 {
+			t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
+		}
+		out := stdout + stderr
+		if strings.Contains(out, "from last message") {
+			t.Errorf("a session with no assistant message produced a fallback summary:\n%s", out)
+		}
+		if want := "summary: (empty)"; !strings.Contains(stdout, want) {
+			t.Errorf("the report does not mark the summary empty (%q):\n%s", want, stdout)
+		}
+	})
+
+	t.Run("a run that did not hit max turns does not fall back", func(t *testing.T) {
+		f := newFixture(t)
+		stdout, stderr, code := f.runTask(t, runRequest{task: 89, slug: "fallback"}, "",
+			"FAKE_TORNO_RESULT=", "FAKE_TORNO_SESSION="+session)
+		if code != 0 {
+			t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
+		}
+		out := stdout + stderr
+		if strings.Contains(out, "from last message") {
+			t.Errorf("a run that ended cleanly fell back to its session log:\n%s", out)
+		}
+		if want := "run-task: gate run: FAIL (empty summary)"; !strings.Contains(stderr, want) {
 			t.Errorf("stderr does not contain %q:\n%s", want, stderr)
 		}
 	})
@@ -1368,9 +1515,10 @@ func TestCloseTaskAbortsOnConflict(t *testing.T) {
 }
 
 // TestCloseRebuildsStable checks the rebuild after a successful close: the
-// stable binary is rebuilt from main when the merged commit touched cmd/ or
-// internal/, a failed build is reported but never fails the close, and an
-// unrelated commit skips the rebuild.
+// stable binary and the eval harness next to it are rebuilt from main when the
+// merged commit touched cmd/ or internal/, a failed build (of either binary) is
+// reported but never fails the close, and an unrelated commit skips the
+// rebuild.
 func TestCloseRebuildsStable(t *testing.T) {
 	// closeBranch adds t1-y on top of main with one commit touching path, pushes
 	// it and returns its worktree and head.
@@ -1388,25 +1536,41 @@ func TestCloseRebuildsStable(t *testing.T) {
 		return wt, sha
 	}
 
+	// The fake go logs its arguments, so the test tells a rebuild from a skipped
+	// one. build is the exit code of every go call; "eval" fails only the build
+	// of ./cmd/torno-eval, so the test tells the two rebuilds apart.
+	goStub := func(exit string, log string) string {
+		body := "#!/usr/bin/env bash\nset -euo pipefail\nprintf '%s\\n' \"$*\" >>\"" + log + "\"\n"
+		if exit == "eval" {
+			return body + "case \"$*\" in *torno-eval*) exit 1 ;; esac\nexit 0\n"
+		}
+		return body + "exit " + exit + "\n"
+	}
+
+	// wantStderr is the rebuild line each case must print: the ones it must
+	// print, with BIN and EVAL replaced by the two binaries.
 	for _, tt := range []struct {
 		name    string
 		path    string
-		build   string // exit code of the fake go
+		build   string // exit code of the fake go, or "eval" for a failing eval build
 		rebuild bool
+		want    []string
 	}{
-		{"internal is rebuilt", "internal/stable.go", "0", true},
-		{"cmd is rebuilt", "cmd/x.go", "0", true},
-		{"a failed build is not fatal", "internal/stable.go", "1", true},
-		{"an unrelated commit is skipped", "docs/notes.md", "0", false},
+		{"internal is rebuilt", "internal/stable.go", "0", true, []string{
+			"rebuilt BIN from main", "rebuilt EVAL from main"}},
+		{"cmd is rebuilt", "cmd/x.go", "0", true, []string{
+			"rebuilt BIN from main", "rebuilt EVAL from main"}},
+		{"a failed build is not fatal", "internal/stable.go", "1", true, []string{
+			"rebuild of BIN failed, not fatal"}},
+		{"a failed eval build is not fatal", "internal/stable.go", "eval", true, []string{
+			"rebuilt BIN from main", "rebuild of EVAL failed, not fatal"}},
+		{"an unrelated commit is skipped", "docs/notes.md", "0", false, nil},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newFixture(t)
 			wt, sha := closeBranch(t, f, tt.path)
-			// The fake go logs its arguments, so the test tells a rebuild from a
-			// skipped one.
 			goLog := filepath.Join(f.base, "go-args.txt")
-			writeFile(t, filepath.Join(filepath.Dir(f.bin), "go"),
-				"#!/usr/bin/env bash\nset -euo pipefail\nprintf '%s\\n' \"$*\" >>\""+goLog+"\"\nexit "+tt.build+"\n", 0o755)
+			writeFile(t, filepath.Join(filepath.Dir(f.bin), "go"), goStub(tt.build, goLog), 0o755)
 
 			_, stderr, code := f.run(t, "close-task.sh", []string{"t1-y", wt}, "")
 			if code != 0 {
@@ -1419,29 +1583,156 @@ func TestCloseRebuildsStable(t *testing.T) {
 			if data, err := os.ReadFile(goLog); err == nil {
 				got = string(data)
 			}
-			if tt.rebuild {
-				if want := "build -o " + f.bin + " ./cmd/torno"; !strings.Contains(got, want) {
-					t.Errorf("go was not asked to rebuild: %q does not contain %q", got, want)
-				}
-			} else if got != "" {
-				t.Errorf("go ran for an unrelated commit: %q", got)
-			}
+			bin := "build -o " + f.bin + " ./cmd/torno"
+			evalBin := filepath.Join(filepath.Dir(f.bin), "torno-eval")
+			evalBuild := "build -o " + evalBin + " ./cmd/torno-eval"
 			switch {
 			case !tt.rebuild:
-				if strings.Contains(stderr, "rebuilt") || strings.Contains(stderr, "rebuild") {
-					t.Errorf("an unrelated commit printed a rebuild line:\n%s", stderr)
-				}
-			case tt.build == "0":
-				if want := "rebuilt " + f.bin + " from main"; !strings.Contains(stderr, want) {
-					t.Errorf("stderr does not contain %q:\n%s", want, stderr)
+				if got != "" {
+					t.Errorf("go ran for an unrelated commit: %q", got)
 				}
 			default:
-				if want := "rebuild of " + f.bin + " failed, not fatal"; !strings.Contains(stderr, want) {
-					t.Errorf("stderr does not contain %q:\n%s", want, stderr)
+				if !strings.Contains(got, bin) {
+					t.Errorf("go was not asked to %q: %q", bin, got)
 				}
+				switch tt.build {
+				case "0", "eval":
+					// The eval harness next to the stable binary is rebuilt with it.
+					if !strings.Contains(got, evalBuild) {
+						t.Errorf("go was not asked to %q: %q", evalBuild, got)
+					}
+				default:
+					// A failed stable build stops the rebuild: only the eval
+					// harness is left alone, and reported as skipped.
+					if strings.Contains(got, "torno-eval") {
+						t.Errorf("the eval harness was rebuilt after a failed stable build: %q", got)
+					}
+				}
+			}
+			if tt.rebuild {
+				for _, w := range tt.want {
+					w = strings.ReplaceAll(w, "BIN", f.bin)
+					w = strings.ReplaceAll(w, "EVAL", evalBin)
+					if !strings.Contains(stderr, w) {
+						t.Errorf("stderr does not contain %q:\n%s", w, stderr)
+					}
+				}
+			} else if strings.Contains(stderr, "rebuilt") || strings.Contains(stderr, "rebuild") {
+				t.Errorf("an unrelated commit printed a rebuild line:\n%s", stderr)
 			}
 		})
 	}
+}
+
+// movingGH is the fake gh of the fast-forward-race test: `run list` answers 42
+// and every `run watch` commits and pushes one more commit in the main checkout,
+// so main moves while CI runs. FAKE_GH_MOVES counts the moves; MOVE_ONCE moves
+// only on the first watch. FAKE_GH_LOG records the calls.
+const movingGH = `#!/usr/bin/env bash
+set -euo pipefail
+
+if [ -n "${FAKE_GH_LOG:-}" ]; then
+	printf '%s\n' "$*" >>"$FAKE_GH_LOG"
+fi
+case "${1:-} ${2:-}" in
+"run list")
+	echo 42
+	;;
+"run watch")
+	moves=$(($(cat "${FAKE_GH_MOVES:-/dev/null}" 2>/dev/null || echo 0) + 1))
+	echo "$moves" >"${FAKE_GH_MOVES}"
+	if [ "${FAKE_GH_MOVE_ONCE:-0}" = 1 ] && [ "$moves" -gt 1 ]; then
+		exit 0
+	fi
+	printf 'moved\n' >"moved-$moves.txt"
+	git add "moved-$moves.txt"
+	git commit -q -m "main moved during CI ($moves)"
+	git push -q origin main
+	;;
+*) exit 1 ;;
+esac
+`
+
+// TestCloseRebasesWhenMainMovesDuringCI checks the fast-forward race: main that
+// moves while CI is running makes the fast-forward fail, so the branch is
+// rebased on the new main, checked and pushed again, CI is waited for on the new
+// head and the merge is retried. Main that keeps moving stops the close after
+// two rebases with one clear line.
+func TestCloseRebasesWhenMainMovesDuringCI(t *testing.T) {
+	// closeBranch adds t1-y on top of main with one commit touching branch.txt,
+	// pushes it and returns its worktree.
+	closeBranch := func(t *testing.T, f *fixture) string {
+		t.Helper()
+		wt := filepath.Join(f.base, "torno-t1")
+		f.git(t, f.root, "checkout", "-q", "-b", "t1-y")
+		writeFile(t, filepath.Join(f.root, "branch.txt"), "branch\n", 0o644)
+		f.git(t, f.root, "add", "-A")
+		f.git(t, f.root, "commit", "-q", "-m", "branch change")
+		f.git(t, f.root, "push", "-q", "-u", "origin", "t1-y")
+		f.git(t, f.root, "checkout", "-q", "main")
+		f.git(t, f.root, "worktree", "add", "-q", wt, "t1-y")
+		return wt
+	}
+
+	t.Run("main moves once: the branch is rebased and merged", func(t *testing.T) {
+		f := newFixture(t)
+		wt := closeBranch(t, f)
+		moves := filepath.Join(f.base, "gh-moves.txt")
+		log := filepath.Join(f.base, "gh-args.txt")
+		writeFile(t, filepath.Join(filepath.Dir(f.bin), "gh"), movingGH, 0o755)
+
+		_, stderr, code := f.run(t, "close-task.sh", []string{"t1-y", wt}, "",
+			"FAKE_GH_MOVES="+moves, "FAKE_GH_MOVE_ONCE=1")
+		if code != 0 {
+			t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
+		}
+		if want := "close-task: main moved during the CI wait: rebasing t1-y onto origin/main (1/2)"; !strings.Contains(stderr, want) {
+			t.Errorf("stderr does not contain %q:\n%s", want, stderr)
+		}
+		if n := strings.Count(stderr, "main moved during the CI wait"); n != 1 {
+			t.Errorf("the branch was rebased %d times, want 1:\n%s", n, stderr)
+		}
+		if !strings.Contains(stderr, "close-task: make check green after the rebase") {
+			t.Errorf("the rebased branch was not checked:\n%s", stderr)
+		}
+		// Both the moved main commit and the rebased branch commit are on main,
+		// and CI was waited for twice: the first head and the rebased one.
+		if want := "main moved during CI (1)"; f.git(t, f.root, "log", "-1", "--format=%s", "main~1") != want {
+			t.Errorf("main~1 = %q, want %q", f.git(t, f.root, "log", "-1", "--format=%s", "main~1"), want)
+		}
+		if want := "branch change"; f.git(t, f.root, "log", "-1", "--format=%s", "main") != want {
+			t.Errorf("main is not the rebased branch commit:\n%s", f.git(t, f.root, "log", "-2", "--format=%s", "main"))
+		}
+		ghLog, err := os.ReadFile(log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := strings.Count(string(ghLog), "run watch"); n != 2 {
+			t.Errorf("CI was watched %d times, want 2 (before and after the rebase):\n%s", n, ghLog)
+		}
+		if _, err := os.Stat(wt); !os.IsNotExist(err) {
+			t.Errorf("the worktree was not removed: %v", err)
+		}
+	})
+
+	t.Run("main keeps moving: the close stops after two rebases", func(t *testing.T) {
+		f := newFixture(t)
+		wt := closeBranch(t, f)
+		moves := filepath.Join(f.base, "gh-moves.txt")
+		writeFile(t, filepath.Join(filepath.Dir(f.bin), "gh"), movingGH, 0o755)
+
+		_, stderr, code := f.run(t, "close-task.sh", []string{"t1-y", wt}, "",
+			"FAKE_GH_MOVES="+moves)
+		if code != 1 {
+			t.Fatalf("exit = %d, want 1; stderr:\n%s", code, stderr)
+		}
+		if want := "close-task: cannot fast-forward main to t1-y after 2 rebases: main moved again, check the main checkout"; !strings.Contains(stderr, want) {
+			t.Errorf("stderr does not contain %q:\n%s", want, stderr)
+		}
+		if n := strings.Count(stderr, "main moved during the CI wait"); n != 2 {
+			t.Errorf("the branch was rebased %d times, want 2:\n%s", n, stderr)
+		}
+	})
 }
 
 // requireTools skips the test when a tool the scripts shell out to is missing.

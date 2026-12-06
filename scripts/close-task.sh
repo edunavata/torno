@@ -5,6 +5,8 @@
 # A failed close is classified. Main moved, a push rejected or a network error,
 # and CI red or never started are retried automatically, up to three attempts
 # 10s/30s/60s apart; after three failures the terminal is asked for three more.
+# Main that moves while CI is running is caught by the fast-forward: the branch
+# is rebased on the new main, pushed and checked again, twice at most.
 # A rebase conflict, a red make check after a rebase and CI still red after one
 # automatic rerun are real failures: the script stops at once, non-zero.
 set -euo pipefail
@@ -184,14 +186,42 @@ close_once() {
 	fi
 	ci_green "$sha" || return 1
 
-	# Push main: a rejection means main moved under us, a network error is
+	# Main moved while CI was running: the branch no longer sits on top of it
+	# and the fast-forward is refused. Rebase the branch on the new main, push
+	# it, get CI green on the new head and try the fast-forward again. Twice at
+	# most: a third failure is not a race any more.
+	merged_base=$(git rev-parse HEAD)
+	local rebases=0
+	while ! git merge --ff-only "$branch" >/dev/null; do
+		if [ "$rebases" -ge 2 ]; then
+			fail_line "cannot fast-forward main to $branch after 2 rebases: main moved again, check the main checkout"
+			exit 1
+		fi
+		rebases=$((rebases + 1))
+		phase "main moved during the CI wait: rebasing $branch onto origin/main ($rebases/2)"
+		if ! git fetch -q origin </dev/null; then
+			reason='git fetch failed'
+			return 1
+		fi
+		# origin/main is already in the branch: main moved in this checkout,
+		# not on the remote. There is nothing to rebase, so the next turn of
+		# the loop is left to the retry limit.
+		if git merge-base --is-ancestor origin/main "$branch"; then
+			continue
+		fi
+		rebase_branch
+		check_after_rebase
+		sha=$(git rev-parse "$branch")
+		if [ "$sha" != "$pushed_sha" ]; then
+			push_branch || return 1
+			pushed_sha=$sha
+		fi
+		ci_green "$sha" || return 1
+	done
+
+	# Push main: a rejection means main moved under us again, a network error is
 	# worth one more try. Both put local main back on origin/main, so the next
 	# attempt starts from a clean fast-forward.
-	merged_base=$(git rev-parse HEAD)
-	if ! git merge --ff-only "$branch" >/dev/null; then
-		fail_line "cannot fast-forward main to $branch: main is not on $branch, check the main checkout"
-		exit 1
-	fi
 	if ! git push origin main </dev/null; then
 		reason='push of main rejected or network error'
 		git fetch -q origin </dev/null || true
@@ -228,12 +258,15 @@ close_once() {
 }
 
 # rebuild_stable rebuilds the installed torno binary when the commit that was just
-# merged touched cmd/ or internal/, so the stable binary keeps up with main.
-# TORNO_BIN names the binary (default torno-stable) and `command -v` resolves it
-# to the file to overwrite. A binary that is not on PATH and a failed build are
-# reported on one line and never fail the close: the task is already merged.
+# merged touched cmd/ or internal/, so the stable binary keeps up with main. The
+# eval harness next to it is rebuilt too, so it does not run an older
+# torno-eval against a newer torno. TORNO_BIN names the binary (default
+# torno-stable) and `command -v` resolves it to the file to overwrite; with the
+# usual ~/.local/bin/torno-stable that is ~/.local/bin/torno-eval. A binary that
+# is not on PATH and a failed build are reported on one line and never fail the
+# close: the task is already merged.
 rebuild_stable() {
-	local name=${TORNO_BIN:-torno-stable} files bin
+	local name=${TORNO_BIN:-torno-stable} files bin eval_bin
 	files=$(git diff --name-only "$merged_base" "$sha" 2>/dev/null || true)
 	case $files in
 	cmd/* | internal/* | *$'\n'cmd/* | *$'\n'internal/*) ;;
@@ -249,6 +282,12 @@ rebuild_stable() {
 		return 0
 	fi
 	ok_line "rebuilt $bin from main"
+	eval_bin=$(dirname "$bin")/torno-eval
+	if ! (cd "$root" && go build -o "$eval_bin" ./cmd/torno-eval); then
+		fail_line "rebuild of $eval_bin failed, not fatal"
+		return 0
+	fi
+	ok_line "rebuilt $eval_bin from main"
 }
 
 # --- retry loop -----------------------------------------------------------

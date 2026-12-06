@@ -122,22 +122,27 @@ spec=$(readlink -f -- "$spec")
 
 # A spec may start with two machine-readable lines: "paths: <glob> <glob>"
 # (the allowed paths) and "tests: <TestName> <TestName>" (the named tests).
-# Both are optional: a missing or empty line skips that gate check. read -a
-# splits the lists on spaces without expanding globs, which matters for paths
-# such as "internal/agent/*.go".
+# Both are optional: a missing or empty line skips that gate check. The list
+# words may be separated by spaces, commas or both, so "paths: a/**, b/**"
+# reads the same as "paths: a/** b/**". read -a splits on the spaces without
+# expanding globs, which matters for paths such as "internal/agent/*.go"; the
+# last line is read too when the spec does not end in a newline.
 spec_paths=()
 spec_tests=()
 spec_words=()
-while IFS= read -r line; do
+spec_rest=
+while IFS= read -r line || [ -n "$line" ]; do
 	case $line in
 	paths:*)
+		spec_rest=${line#paths:}
 		spec_words=()
-		read -r -a spec_words <<<"${line#paths:}" || true
+		read -r -a spec_words <<<"${spec_rest//,/ }" || true
 		spec_paths+=("${spec_words[@]}")
 		;;
 	tests:*)
+		spec_rest=${line#tests:}
 		spec_words=()
-		read -r -a spec_words <<<"${line#tests:}" || true
+		read -r -a spec_words <<<"${spec_rest//,/ }" || true
 		spec_tests+=("${spec_words[@]}")
 		;;
 	'') continue ;;
@@ -195,6 +200,41 @@ print(v)' "$file" "$key"
 	else
 		jq -r --arg k "$key" \
 			'if has($k) then (if .[$k] == null then empty else .[$k] end) else error("no key: " + $k) end' "$file"
+	fi
+}
+
+# last_assistant_message <session file> prints the content of the last
+# non-empty assistant message of a session file, or nothing. The session jsonl
+# is append-only, so that message is the one the run stopped on. A missing or
+# unreadable file prints nothing.
+last_assistant_message() {
+	local file=$1
+	[ -n "$file" ] && [ -f "$file" ] || return 0
+	if command -v python3 >/dev/null 2>&1; then
+		python3 - "$file" <<'PY'
+import json
+import sys
+
+last = ""
+for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
+    try:
+        rec = json.loads(line)
+    except ValueError:
+        continue
+    if rec.get("type") != "message":
+        continue
+    data = rec.get("data") or {}
+    if data.get("role") != "assistant":
+        continue
+    content = data.get("content") or ""
+    if content.strip():
+        last = content
+print(last)
+PY
+	else
+		jq -rs '[.[] | select(.type == "message" and (.data.role? == "assistant"))
+			| .data.content // ""] | map(select(length > 0)) | last // ""' \
+			"$file" 2>/dev/null || true
 	fi
 }
 
@@ -692,6 +732,18 @@ steps() {
 	# question use it too. A json the script cannot read must not abort the
 	# run before the report and the question.
 	summary=$(json_field "$last_json" result 2>/dev/null || true)
+	# A run that used up its turns leaves no summary. The last assistant
+	# message of its session is the closest thing to one; the marker says
+	# that the text comes from the log and not from the model's answer.
+	if [ -z "$(printf '%s' "$summary" | tr -d '[:space:]')" ] &&
+		hit_max_turns "$last_code" "$last_json"; then
+		summary=$(last_assistant_message "$(json_field "$last_json" session_path 2>/dev/null || true)")
+		if [ -n "$(printf '%s' "$summary" | tr -d '[:space:]')" ]; then
+			summary="(from last message, run hit max turns)
+$summary"
+			phase "$last_label left no summary: using its last assistant message"
+		fi
+	fi
 	phase "gate in $wt"
 	run_gate
 
@@ -745,8 +797,13 @@ if hit_max_turns "$code1" "$run1"; then
 	# fresh leads a session that continues an unfinished task: it reads the
 	# uncommitted changes of the previous session instead of hunting for a hidden
 	# solution (the preamble says the same in one line, this one is not subtle).
+	# The full spec text is repeated in the prompt: a fresh session has no
+	# context, and a pointer to the spec only sends it looking for the task in
+	# the repository.
 	# shellcheck disable=SC2016 # the backticks in the prompt are literal
-	fresh='A previous session already worked on this task in this directory and ran out of turns. Its changes are uncommitted here: run `git diff --stat` and `git diff`, compare them with the spec, then run `make check`. If every spec item is covered and the checks pass, write the summary and stop. Otherwise finish only what is missing. There is no hidden solution, other branch, stash or reflog entry to find.
+	fresh='A previous session already worked on this task in this directory and ran out of turns. Its changes are uncommitted here: run `git diff --stat` and `git diff`, compare them with the full spec below, then run `make check`. If every spec item is covered and the checks pass, write the summary and stop. Otherwise finish only what is missing. There is no hidden solution, other branch, stash or reflog entry to find.
+
+The full task spec is:
 
 '"$spec_text"
 	run_torno "$fresh" "$run2" 'run 2' "$model" 'fresh session'

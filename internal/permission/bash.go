@@ -488,6 +488,8 @@ func readOnlyCmd(args []string) bool {
 			return len(rest) == 1 || onlyBranchListFlags(rest[1:]) || onlyBranchContainsArgs(rest[1:])
 		case "merge-base":
 			return onlyIsAncestorArgs(rest[1:])
+		case "ls-files":
+			return onlyLsFilesFlags(rest[1:])
 		}
 		return false
 	case "go":
@@ -522,6 +524,22 @@ func onlyBranchListFlags(args []string) bool {
 	}
 	return !slices.ContainsFunc(args, func(a string) bool {
 		return !slices.Contains(branchListFlags, a)
+	})
+}
+
+// lsFilesFlags are the only flags `git ls-files` may take and still be
+// read-only: -c/--cached lists the index, -o/--others the untracked files and
+// --exclude-standard applies the ignore files. Anything else (-d, -m, -s,
+// --stage, --error-unmatch) and a path or a pathspec change nothing either, but
+// they are not on the list, so the caller asks.
+var lsFilesFlags = []string{"-c", "--cached", "-o", "--others", "--exclude-standard"}
+
+// onlyLsFilesFlags reports whether args (the words after `git ls-files`) are
+// allowed flags alone. No word at all is the plain index listing, which is
+// read-only too.
+func onlyLsFilesFlags(args []string) bool {
+	return !slices.ContainsFunc(args, func(a string) bool {
+		return !slices.Contains(lsFilesFlags, a)
 	})
 }
 

@@ -273,7 +273,7 @@ From `docs/design.md` §4 and `TASKS.md`:
 | After H6: MCP client, hooks, skills, sandbox networking with a domain allowlist — each only if it passes the pillar rule; no subagents | planned |
 | TUI | moved to the separate multi-agent harness |
 
-Open backlog items in `TASKS.md`: choosing a mid-tier model (now competing with cached Sonnet); more providers with free tiers (e.g. Groq); `close-task.sh` rebuilding `torno-stable` after each close. T67 added five harder scenarios taken from real torno failures — stdin-prompt, exit-codes, provider-json, heartbeat-race and multi-file-rename — documented in [docs/eval.md](docs/eval.md).
+Open backlog items in `TASKS.md`: choosing a mid-tier model (now competing with cached Sonnet); more providers with free tiers (e.g. Groq). T67 added five harder scenarios taken from real torno failures — stdin-prompt, exit-codes, provider-json, heartbeat-race and multi-file-rename — documented in [docs/eval.md](docs/eval.md).
 
 <details>
 <summary><b>Development</b></summary>
@@ -282,7 +282,7 @@ Open backlog items in `TASKS.md`: choosing a mid-tier model (now competing with 
 - `make fmt` — `gofmt -w .`
 - `docs/workflow.md` — how a task in `TASKS.md` is run with torno itself.
 - `scripts/run-task.sh N SLUG SPEC_FILE [--model M] [--max-turns T] [--escalate-model M] [--max-cost D] [--quiet]` — worktree, torno sessions, `make check`, report. torno streams `-v` by default; `--quiet` prints the session log path and a heartbeat instead, and `--max-cost` caps each torno run in dollars (exit 3). Every prompt starts with a fixed preamble saying this is a real task in a real repository, not a benchmark, and asks the model to end its summary with a `commit: <conventional commit message> (TN)` line, which the script reads to propose the commit.
-- `scripts/close-task.sh` — close a task branch (merge, push main, clean up).
+- `scripts/close-task.sh` — close a task branch (merge fast-forward only, push main, clean up) and rebuild the installed `torno-stable` and the `torno-eval` next to it when the merge touched `cmd/` or `internal/`.
 - Conventions and package dependencies: `AGENTS.md`. Decisions and their rationale: `docs/decisions.md`.
 
 </details>

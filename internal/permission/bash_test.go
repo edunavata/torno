@@ -323,6 +323,45 @@ func TestGitBranchReadOnly(t *testing.T) {
 	}
 }
 
+// TestGitLsFilesReadOnly checks that `git ls-files` is read-only with exactly
+// the flags that only read the index or the working tree: -c/--cached,
+// -o/--others and --exclude-standard. Any other flag, a path or a pathspec
+// asks.
+func TestGitLsFilesReadOnly(t *testing.T) {
+	cwd := t.TempDir()
+	tests := []struct {
+		name string
+		cmd  string
+		want Kind
+	}{
+		{"no word lists the index", "git ls-files", Allow},
+		{"-c lists the index", "git ls-files -c", Allow},
+		{"--cached lists the index", "git ls-files --cached", Allow},
+		{"-o lists the untracked files", "git ls-files -o", Allow},
+		{"--others lists the untracked files", "git ls-files --others", Allow},
+		{"--others --exclude-standard skips the ignored files", "git ls-files --others --exclude-standard", Allow},
+		{"the flags combine", "git ls-files -c -o --exclude-standard", Allow},
+		{"-d asks", "git ls-files -d", Ask},
+		{"-m asks", "git ls-files -m", Ask},
+		{"-s asks", "git ls-files -s", Ask},
+		{"--stage asks", "git ls-files --stage", Ask},
+		{"--error-unmatch asks", "git ls-files --error-unmatch a.go", Ask},
+		{"a path asks", "git ls-files a.go", Ask},
+		{"a pathspec asks", "git ls-files *.go", Ask},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := New(ModeDefault, registry(t), cwd)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := c.Check(call("bash", bashCall(tc.cmd))); got.Kind != tc.want {
+				t.Errorf("Check(%q) = %v (%s), want %v", tc.cmd, got.Kind, got.Reason, tc.want)
+			}
+		})
+	}
+}
+
 // TestGitHistoryReadOnly checks the two extra read-only shapes: `git merge-base
 // --is-ancestor A B` and `git branch --contains REV`. Only those exact shapes
 // pass; every other word, a flag-like rev included, asks.
