@@ -3,6 +3,7 @@ package openai
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/edunavata/torno/internal/llm"
 )
@@ -33,12 +34,31 @@ type usageOptions struct {
 
 type wireMessage struct {
 	Role             string          `json:"role"`
-	Content          *string         `json:"content"` // null on assistant messages with only tool calls
+	Content          any             `json:"content"` // string, or []contentPart for an Anthropic cache breakpoint; null on assistant messages with only tool calls
 	Reasoning        string          `json:"reasoning,omitempty"`
 	ReasoningDetails json.RawMessage `json:"reasoning_details,omitempty"`
 	ToolCalls        []wireToolCall  `json:"tool_calls,omitempty"`
 	ToolCallID       string          `json:"tool_call_id,omitempty"`
 }
+
+// contentPart is one entry of the content array Anthropic needs to carry a
+// cache_control breakpoint. Everything else keeps a plain string content.
+type contentPart struct {
+	Type         string        `json:"type"`
+	Text         string        `json:"text"`
+	CacheControl *cacheControl `json:"cache_control,omitempty"`
+}
+
+type cacheControl struct {
+	Type string `json:"type"`
+}
+
+const (
+	// maxCacheBreakpoints is OpenRouter's cap on cache_control breakpoints per request.
+	maxCacheBreakpoints = 4
+	// conversationCacheBreakpoints is how many of them mark the last messages.
+	conversationCacheBreakpoints = 2
+)
 
 type wireToolCall struct {
 	ID       string       `json:"id"`
@@ -62,7 +82,12 @@ type wireTool struct {
 
 // buildRequest encodes req as a streaming Chat Completions body. Reasoning and
 // ProviderData (reasoning_details) are sent back unchanged.
+//
+// Anthropic models only cache when the request marks breakpoints with
+// cache_control: the system message and the last conversationCacheBreakpoints
+// messages with content carry it, still under maxCacheBreakpoints in total.
 func buildRequest(req llm.Request) ([]byte, error) {
+	anthropic := strings.HasPrefix(req.Model, "anthropic/")
 	cr := chatRequest{
 		Model:         req.Model,
 		Stream:        true,
@@ -75,9 +100,16 @@ func buildRequest(req llm.Request) ([]byte, error) {
 		cr.Reasoning = &reasoningOptions{Effort: req.Reasoning}
 	}
 	if req.System != "" {
-		cr.Messages = append(cr.Messages, wireMessage{Role: string(llm.RoleSystem), Content: &req.System})
+		wm := wireMessage{Role: string(llm.RoleSystem)}
+		if anthropic {
+			wm.Content = cacheParts(req.System)
+		} else {
+			wm.Content = &req.System
+		}
+		cr.Messages = append(cr.Messages, wm)
 	}
-	for _, m := range req.Messages {
+	breaks := lastCacheBreakpoints(req.Messages, anthropic)
+	for i, m := range req.Messages {
 		wm := wireMessage{
 			Role:             string(m.Role),
 			Reasoning:        m.Reasoning,
@@ -85,8 +117,12 @@ func buildRequest(req llm.Request) ([]byte, error) {
 			ToolCallID:       m.ToolCallID,
 		}
 		if m.Content != "" || len(m.ToolCalls) == 0 {
-			content := m.Content
-			wm.Content = &content
+			if breaks[i] {
+				wm.Content = cacheParts(m.Content)
+			} else {
+				content := m.Content
+				wm.Content = &content
+			}
 		}
 		for _, tc := range m.ToolCalls {
 			args := string(tc.Input)
@@ -117,6 +153,30 @@ func buildRequest(req llm.Request) ([]byte, error) {
 		return nil, fmt.Errorf("encode request: %w", err)
 	}
 	return b, nil
+}
+
+// cacheParts wraps text as a single text part carrying an ephemeral
+// cache_control breakpoint.
+func cacheParts(text string) []contentPart {
+	return []contentPart{{Type: "text", Text: text, CacheControl: &cacheControl{Type: "ephemeral"}}}
+}
+
+// lastCacheBreakpoints returns the indices of the last
+// conversationCacheBreakpoints messages that carry content, or nil for
+// non-Anthropic models. Messages with tool calls and no text have no content to
+// mark and are skipped.
+func lastCacheBreakpoints(msgs []llm.Message, anthropic bool) map[int]bool {
+	if !anthropic {
+		return nil
+	}
+	breaks := make(map[int]bool, conversationCacheBreakpoints)
+	for i := len(msgs) - 1; i >= 0 && len(breaks) < conversationCacheBreakpoints; i-- {
+		if m := msgs[i]; len(m.ToolCalls) > 0 && m.Content == "" {
+			continue
+		}
+		breaks[i] = true
+	}
+	return breaks
 }
 
 // streamChunk is one SSE data payload.

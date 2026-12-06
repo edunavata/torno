@@ -208,6 +208,166 @@ func TestBuildRequestSessionID(t *testing.T) {
 	}
 }
 
+// decodedMessage is a wire message with its content left encoded, so a test can
+// tell a plain string from an Anthropic parts array.
+type decodedMessage struct {
+	Role    string          `json:"role"`
+	Content json.RawMessage `json:"content"`
+}
+
+func decodeMessages(t *testing.T, b []byte) []decodedMessage {
+	t.Helper()
+	var body struct {
+		Messages []decodedMessage `json:"messages"`
+	}
+	if err := json.Unmarshal(b, &body); err != nil {
+		t.Fatal(err)
+	}
+	return body.Messages
+}
+
+// parts returns the content parts of a message, or nil when its content is a
+// plain string (or null).
+func parts(t *testing.T, m decodedMessage) []contentPart {
+	t.Helper()
+	if len(m.Content) == 0 || m.Content[0] != '[' {
+		return nil
+	}
+	var p []contentPart
+	if err := json.Unmarshal(m.Content, &p); err != nil {
+		t.Fatalf("%s content is not a parts array: %s", m.Role, m.Content)
+	}
+	return p
+}
+
+func marked(t *testing.T, m decodedMessage) int {
+	t.Helper()
+	n := 0
+	for _, p := range parts(t, m) {
+		if p.CacheControl != nil {
+			n++
+		}
+	}
+	return n
+}
+
+func TestAnthropicCacheBreakpoints(t *testing.T) {
+	b, err := buildRequest(llm.Request{
+		Model:  "anthropic/claude-sonnet-4.5",
+		System: "sys",
+		Messages: []llm.Message{
+			{Role: llm.RoleUser, Content: "q1"},
+			{Role: llm.RoleAssistant, Content: "a1"},
+			{Role: llm.RoleTool, Content: "r1", ToolCallID: "c1"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := decodeMessages(t, b)
+	if len(got) != 4 {
+		t.Fatalf("messages = %d, want 4", len(got))
+	}
+	// System plus the last two messages carry the breakpoint; the first user
+	// message keeps a plain string content.
+	want := []struct {
+		role, text string
+		marked     bool
+	}{
+		{"system", "sys", true},
+		{"user", "q1", false},
+		{"assistant", "a1", true},
+		{"tool", "r1", true},
+	}
+	total := 0
+	for i, w := range want {
+		m := got[i]
+		if m.Role != w.role {
+			t.Fatalf("message %d role = %q, want %q", i, m.Role, w.role)
+		}
+		if n := marked(t, m); (n > 0) != w.marked {
+			t.Errorf("%s: %d cache_control parts, want marked=%v", w.role, n, w.marked)
+		}
+		total += marked(t, m)
+		if !w.marked {
+			if parts(t, m) != nil {
+				t.Errorf("%s content = %s, want a plain string", w.role, m.Content)
+			}
+			continue
+		}
+		p := parts(t, m)
+		if len(p) != 1 || p[0].Type != "text" || p[0].Text != w.text ||
+			p[0].CacheControl == nil || p[0].CacheControl.Type != "ephemeral" {
+			t.Errorf("%s content = %s, want one ephemeral text part %q", w.role, m.Content, w.text)
+		}
+	}
+	if total != 3 {
+		t.Errorf("cache_control parts = %d, want 3 (system + last two)", total)
+	}
+	if total > maxCacheBreakpoints {
+		t.Errorf("cache_control parts = %d, want at most %d", total, maxCacheBreakpoints)
+	}
+}
+
+func TestToolCallOnlyMessageSkipped(t *testing.T) {
+	b, err := buildRequest(llm.Request{
+		Model:  "anthropic/claude-sonnet-4.5",
+		System: "sys",
+		Messages: []llm.Message{
+			{Role: llm.RoleUser, Content: "q1"},
+			{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{ID: "c1", Name: "read", Input: json.RawMessage(`{}`)}}},
+			{Role: llm.RoleTool, Content: "r1", ToolCallID: "c1"},
+			{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{ID: "c2", Name: "read", Input: json.RawMessage(`{}`)}}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := decodeMessages(t, b)
+	if len(got) != 5 {
+		t.Fatalf("messages = %d, want 5", len(got))
+	}
+	// 0 system, 1 user, 2 assistant tool-call only, 3 tool, 4 assistant tool-call only.
+	for _, i := range []int{2, 4} { // no content: current shape and no breakpoint
+		if string(got[i].Content) != "null" {
+			t.Errorf("message %d content = %s, want null", i, got[i].Content)
+		}
+		if marked(t, got[i]) != 0 {
+			t.Errorf("message %d is tool-call only and must be skipped", i)
+		}
+	}
+	if marked(t, got[0]) != 1 || marked(t, got[1]) != 1 || marked(t, got[3]) != 1 {
+		t.Errorf("breakpoints = system:%d user:%d tool:%d, want 1 each",
+			marked(t, got[0]), marked(t, got[1]), marked(t, got[3]))
+	}
+}
+
+// A non-Anthropic model must serialize exactly as before: plain string content,
+// null for tool-call-only messages, and no cache_control anywhere.
+func TestNonAnthropicUnchanged(t *testing.T) {
+	b, err := buildRequest(llm.Request{
+		Model:  "deepseek/deepseek-chat",
+		System: "sys",
+		Messages: []llm.Message{
+			{Role: llm.RoleUser, Content: "hi"},
+			{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{ID: "c1", Name: "read", Input: json.RawMessage(`{"path":"a"}`)}}},
+			{Role: llm.RoleTool, Content: "ok", ToolCallID: "c1"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"model":"deepseek/deepseek-chat","messages":[{"role":"system","content":"sys"},` +
+		`{"role":"user","content":"hi"},` +
+		`{"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function",` +
+		`"function":{"name":"read","arguments":"{\"path\":\"a\"}"}}]},` +
+		`{"role":"tool","content":"ok","tool_call_id":"c1"}],` +
+		`"stream":true,"stream_options":{"include_usage":true},"usage":{"include":true}}`
+	if string(b) != want {
+		t.Errorf("body =\n%s\nwant\n%s", b, want)
+	}
+}
+
 func TestBuildRequestMalformedToolCallResendsOriginal(t *testing.T) {
 	b, err := buildRequest(llm.Request{Messages: []llm.Message{{Role: llm.RoleAssistant,
 		ToolCalls: []llm.ToolCall{{ID: "c", Name: "read", Input: json.RawMessage(`"{\"pa"`), Malformed: true}}}}})

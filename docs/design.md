@@ -246,6 +246,8 @@ Why this shape:
 
 I recommend a custom Chat Completions client (~400 lines) instead of the official `openai-go` SDK. The reason is that what makes the agent robust lives right there: tolerating quirky chunks from different providers, ignoring keep-alive lines, reading `usage.cost`, and sending `session_id`, `provider`, or `cache_control`. With the SDK all of that would have to be stuffed into extra fields. Since it sits behind `Provider`, we can change our minds without touching the core.
 
+- **Anthropic cache breakpoints:** for `anthropic/*` models the client marks the system message and the last two messages that have content (tool-call-only messages are skipped) with `cache_control: {"type":"ephemeral"}`, so OpenRouter caches the prompt prefix instead of reporting `cached=0`.
+
 ### Context and caching
 
 - **Measurement:** use actual `prompt_tokens` from the last response plus an estimate (characters divided by 4) for anything added afterward. No per-model tokenizer is needed.
