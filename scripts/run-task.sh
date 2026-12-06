@@ -31,21 +31,22 @@ usage: scripts/run-task.sh N SLUG SPEC_FILE [flags]
                        (default TORNO_TASK_MAX_COST, none)
   --quiet              do not pass -v to torno: print the session log path,
                        the torno-tail hint and a heartbeat instead
-  -v, --verbose        accepted and ignored: torno already runs with -v
 
 By default torno streams its verbose event log (-v) to stderr.
 Environment: TORNO_BIN (torno binary, default torno-stable),
 TORNO_TASK_MODEL, TORNO_TASK_ESCALATE_MODEL and TORNO_TASK_MAX_COST.
-A bad command line prints one "run-task: <problem>" line and this usage to
-stderr, and exits 2.
+A bad command line prints one "run-task: <problem>" line and
+"run 'scripts/run-task.sh -h' for usage" to stderr, and exits 64.
 EOF
 }
 
-# die <problem> prints the problem and the usage to stderr and exits 2.
+# die <problem> prints the problem and the usage hint to stderr and exits 64
+# (EX_USAGE, the code torno itself returns for a bad command line). The full
+# usage is one -h away and never buried in the error.
 die() {
 	echo "run-task: $1" >&2
-	usage >&2
-	exit 2
+	echo "run 'scripts/run-task.sh -h' for usage" >&2
+	exit 64
 }
 
 # -h or --help anywhere on the command line prints the usage and exits 0, the
@@ -96,7 +97,6 @@ while [ $# -gt 0 ]; do
 		verbose=0
 		shift
 		;;
-	-v | --verbose) shift ;;
 	*) die "unknown option: $1" ;;
 	esac
 done
@@ -203,6 +203,8 @@ run_reason() {
 	0) echo 'done' ;;
 	2) echo 'max turns' ;;
 	3) echo 'max cost' ;;
+	4) echo 'loop detected' ;;
+	5) echo 'denied streak' ;;
 	64) echo 'usage error' ;;
 	130) echo cancelled ;;
 	*) echo error ;;
@@ -237,25 +239,40 @@ heartbeat() {
 	fi
 }
 
-# run_line <label> <json> <exit code> <elapsed> prints the one-line end of a run.
+# fmt_cost <decimal> prints a dollar amount with two decimals, or four when it
+# is below one cent: a run that cost a fraction of a cent stays visible instead
+# of being rounded away as $0.00. The full precision stays in the run json.
+fmt_cost() {
+	awk -v c="${1:-0}" 'BEGIN { if (c + 0 < 0.01) printf "%.4f", c + 0; else printf "%.2f", c + 0 }'
+}
+
+# run_line <label> <json> <exit code> <elapsed> prints the one-line end of a run:
+# "run1: turns=15/40 time=42s cost=$0.21/$1.00 exit=0 (done)". The budget is
+# "/unlimited" when the run had no --max-cost. The label is compact there
+# ("run 1" reads "run1"), which keeps the numbers aligned.
 run_line() {
-	local label=$1 turns cost reason
+	local label=$1 turns cost budget reason
+	label=${label// /}
 	turns=$(json_field "$2" num_turns 2>/dev/null || true)
 	turns=${turns:-?}
-	cost=$(awk -v c="$(json_field "$2" total_cost_usd 2>/dev/null || true)" \
-		'BEGIN { printf "%.4f", c + 0 }')
+	cost=$(fmt_cost "$(json_field "$2" total_cost_usd 2>/dev/null || true)")
+	if [ -n "$max_cost" ]; then
+		budget="/\$$(fmt_cost "$max_cost")"
+	else
+		budget=/unlimited
+	fi
 	reason=$(run_reason "$3")
 	if [ "$3" -eq 0 ]; then
-		ok_line "$label: $reason in ${4}s, $turns turns, cost \$$cost"
+		ok_line "$label: turns=$turns/$max time=${4}s cost=\$$cost$budget exit=$3 ($reason)"
 	else
-		fail_line "$label: $reason (exit $3) in ${4}s, $turns turns, cost \$$cost"
+		fail_line "$label: turns=$turns/$max time=${4}s cost=\$$cost$budget exit=$3 ($reason)"
 	fi
 }
 
 # preamble leads every prompt: a cheap model otherwise reads the paths:/tests:
 # header as a benchmark and spends its turns hunting for a hidden solution.
 # shellcheck disable=SC2016 # the backticks in the prompt are literal
-preamble='This is a real task in a real repository, not a benchmark: there is no hidden solution, commit or grader to find. `paths:` lists the only files you may change. `tests:` lists tests you must write and make pass. You cannot use git that writes, the network or files outside this directory; do not try. When done, make sure `make check` passes and summarize. End the summary with one line `commit: <conventional commit message> (TN)`, replacing TN with the task id.'
+preamble='This is a real task in a real repository, not a benchmark: there is no hidden solution, commit or grader to find. `paths:` lists the only files you may change. `tests:` lists tests you must write and make pass. You cannot use git that writes, the network or files outside this directory; do not try. When done, make sure `make check` passes and summarize in short dry bullets: what changed, what was verified, what is left. No first person, no markdown emphasis. End the summary with one line `commit: <conventional commit message> (TN)`, replacing TN with the task id.'
 
 # run_torno <prompt> <json out> <label> <model> [note] runs one session in the
 # worktree with stdin closed, streams the verbose log, tracks the session log
@@ -632,7 +649,16 @@ write_report() {
 		else
 			echo "summary: (empty)"
 		fi
-		echo "logs: $cache/t$n-*.json $check_log"
+		echo "logs:"
+		local -a log_files=("$run1")
+		if [ -n "${code2:-}" ]; then log_files+=("$run2"); fi
+		if [ -n "${code3:-}" ]; then log_files+=("$run3"); fi
+		log_files+=("$check_log")
+		local f
+		for f in "${log_files[@]}"; do
+			[ -f "$f" ] || continue
+			printf ' %s\n' "$f"
+		done
 	} >"$report.tmp"
 	lines=$(wc -l <"$report.tmp")
 	if [ "$lines" -gt 60 ]; then

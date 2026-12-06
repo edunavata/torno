@@ -109,6 +109,13 @@ stops. The question is read from `/dev/tty`, falling back to stdin when there is
 no terminal, and the colors are off when stderr is not a terminal or `NO_COLOR`
 is set.
 
+After a successful close, the commit that was just merged is diffed against the
+main it landed on. When it touched `cmd/` or `internal/`, the script rebuilds the
+installed torno binary from main, `go build -o "$(command -v "$TORNO_BIN")"
+./cmd/torno`, and prints one green `rebuilt <path> from main` line. `TORNO_BIN`
+defaults to `torno-stable`. A binary that is not on `PATH` and a failed build are
+reported on one red line and are never fatal: the task is already merged.
+
 ## run-task.sh
 
 One command per task: worktree, one or two sessions, `make check`, report.
@@ -132,8 +139,10 @@ scripts/run-task.sh 55 run-task-script spec.md [--model M] [--max-turns T]
   find, that `paths:` lists the only files it may change and `tests:` the tests
   it must write and make pass, that it cannot use writing git, the network or
   files outside the worktree, that `make check` must pass at the end, and that
-  the summary must end with one line `commit: <conventional commit message>
-  (TN)`, with the task id in place of `TN`.
+  the summary must be short dry bullets (what changed, what was verified, what
+  is left, no first person, no markdown emphasis) ending with one line
+  `commit: <conventional commit message> (TN)`, with the task id in place of
+  `TN`.
 - Every run starts with one line: `run-task: run 1: <model>, max <T> turns, in
   <wt>`. Run 2 reads `run 2 (fresh session)` and run 3 `run 3 (escalated)`.
 - `-v` is the default: every run passes `-v` to `torno`, so its verbose event log
@@ -142,20 +151,24 @@ scripts/run-task.sh 55 run-task-script spec.md [--model M] [--max-turns T]
   no `-v` to `torno`, and the script prints the session log path with a
   ready-to-copy `torno-tail <path>` hint as soon as the session file exists, and
   then a heartbeat every 30 s with the elapsed time and the turns so far.
-  `-v` and `--verbose` are still accepted and do nothing.
 - `--max-cost D` (default `TORNO_TASK_MAX_COST`, empty means not passed) is
   forwarded to every `torno` run as `--max-cost D`. D must be a positive decimal,
-  otherwise `--max-cost must be a positive decimal: <v>` and exit 2.
-- Each run ends with one line: elapsed time, turns, cost and the exit reason
-  (`done`, `max turns`, `max cost`, `usage error`, `cancelled` or `error`).
+  otherwise `--max-cost must be a positive decimal: <v>` and exit 64.
+- Each run ends with one line: `run1: turns=15/40 time=42s cost=$0.21/$1.00
+  exit=0 (done)`. The cost keeps two decimals, or four when it is below
+  `$0.01`; the budget reads `/unlimited` when the run had no `--max-cost`. The
+  exit reason is `done`, `max turns`, `max cost`, `loop detected`, `denied
+  streak`, `usage error`, `cancelled` or `error`.
 - A run that ends on max turns gets ONE fresh session, told to inspect the diff,
   re-read the spec and finish. `--continue` is never used.
 - `make check` then runs outside torno. A report of at most 60 lines (task, model,
   turns, cost and exit reason per run — `(no json)` when the run json cannot be
   read — the changed files, the check result and the last summary) goes to
-  `~/.cache/run-task/tN.txt` and to the clipboard. Before the closing question a
-  summary block repeats the changed files, the `make check` result, the gate
-  result and the total cost of all runs.
+  `~/.cache/run-task/tN.txt` and to the clipboard. It ends with a `logs:` block
+  listing the real log files, one per line (the run jsons then the check log),
+  never a glob. Before the closing question a summary block repeats the changed
+  files, the `make check` result, the gate result and the total cost of all
+  runs.
 - The changed-files block is `git diff --stat HEAD` followed by one line per
   untracked file, ` <path> (new, <N> lines)`; `no files changed` is printed only
   when both parts are empty. The block is capped at 12 lines, the last one then
@@ -214,12 +227,16 @@ scripts/run-task.sh 55 run-task-script spec.md [--model M] [--max-turns T]
   command for the same spec and does nothing else; any other answer leaves the
   worktree in place.
 - `-h` or `--help` anywhere prints the usage to stdout and exits 0. Any other bad
-  command line prints one `run-task: <problem>` line and then the usage to stderr
-  and exits 2. The problems are `missing arguments: need N SLUG SPEC_FILE`,
+  command line prints one `run-task: <problem>` line and
+  `run 'scripts/run-task.sh -h' for usage` to stderr and exits 64 (EX_USAGE, the
+  code torno itself returns for a bad command line), never the whole usage. The
+  problems are `missing arguments: need N SLUG SPEC_FILE`,
   `N must be a number: <n>`, `invalid SLUG: <slug> (lowercase letters, digits and
   -)`, `<opt> needs a value` (also for a value that starts with `-`),
   `--max-turns must be a positive integer: <v>`,
-  `--max-cost must be a positive decimal: <v>` and `unknown option: <x>`. A missing spec file is still an error, exit 1.
+  `--max-cost must be a positive decimal: <v>` and `unknown option: <x>`;
+  `-v` and `--verbose` are no longer accepted and hit `unknown option`. A missing
+  spec file is still an error, exit 1.
 - Needs `python3` or `jq` to read the run json.
 - On stderr: phase lines (`run-task: ...`) in bold cyan, run end lines and
   `make check` OK in green or FAILED in red, and every question in bold yellow

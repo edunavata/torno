@@ -49,6 +49,7 @@ worktree=$2
 
 [ "$(git rev-parse --abbrev-ref HEAD)" = main ] || die 1 "run from the main checkout (on main)"
 [ -z "$(git status --porcelain)" ] || die 1 "main has local changes: commit or stash them first"
+root=$(git rev-parse --show-toplevel)
 
 # A worktree in the middle of a rebase or a merge is never touched: the human
 # has to finish or abort it first.
@@ -67,10 +68,12 @@ LIB_PREFIX=close-task:
 # sha is the commit being merged; pushed_sha the branch commit CI can see on
 # the remote, so a rebase or a failed push is pushed again on the next attempt;
 # reason names the last retryable failure; pre_rebase_sha is where the branch
-# stood before a rebase.
+# stood before a rebase; merged_base is main right before the fast-forward, so
+# the merged commit can be diffed against the main it lands on.
 sha=
 reason=
 pre_rebase_sha=
+merged_base=
 git fetch -q origin </dev/null || true
 pushed_sha=$(git rev-parse "origin/$branch" 2>/dev/null || true)
 
@@ -184,6 +187,7 @@ close_once() {
 	# Push main: a rejection means main moved under us, a network error is
 	# worth one more try. Both put local main back on origin/main, so the next
 	# attempt starts from a clean fast-forward.
+	merged_base=$(git rev-parse HEAD)
 	if ! git merge --ff-only "$branch" >/dev/null; then
 		fail_line "cannot fast-forward main to $branch: main is not on $branch, check the main checkout"
 		exit 1
@@ -223,6 +227,30 @@ close_once() {
 	git branch -d "$branch"
 }
 
+# rebuild_stable rebuilds the installed torno binary when the commit that was just
+# merged touched cmd/ or internal/, so the stable binary keeps up with main.
+# TORNO_BIN names the binary (default torno-stable) and `command -v` resolves it
+# to the file to overwrite. A binary that is not on PATH and a failed build are
+# reported on one line and never fail the close: the task is already merged.
+rebuild_stable() {
+	local name=${TORNO_BIN:-torno-stable} files bin
+	files=$(git diff --name-only "$merged_base" "$sha" 2>/dev/null || true)
+	case $files in
+	cmd/* | internal/* | *$'\n'cmd/* | *$'\n'internal/*) ;;
+	*) return 0 ;;
+	esac
+	bin=$(command -v "$name" 2>/dev/null || true)
+	if [ -z "$bin" ]; then
+		fail_line "rebuild: $name is not on PATH, skipped"
+		return 0
+	fi
+	if ! (cd "$root" && go build -o "$bin" ./cmd/torno); then
+		fail_line "rebuild of $bin failed, not fatal"
+		return 0
+	fi
+	ok_line "rebuilt $bin from main"
+}
+
 # --- retry loop -----------------------------------------------------------
 # Three automatic attempts, 10s after the first failure, 30s after the second,
 # then a question; 60s from the next attempt on.
@@ -234,6 +262,7 @@ while :; do
 	spent=$((spent + 1))
 	if close_once; then
 		ok_line "attempt $n: closed $branch at ${sha:0:7}"
+		rebuild_stable
 		exit 0
 	fi
 	idx=$((n - 1))

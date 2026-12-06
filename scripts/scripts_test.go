@@ -500,7 +500,10 @@ func TestRunTaskUntracked(t *testing.T) {
 	}
 }
 
-func TestRunTaskUsage(t *testing.T) {
+// TestRunTaskUsageExit64 checks a bad command line: one "run-task: <problem>"
+// line and the -h hint to stderr, exit 64 (EX_USAGE, as in torno), never the
+// whole usage. -v/--verbose are no longer accepted.
+func TestRunTaskUsageExit64(t *testing.T) {
 	f := newFixture(t)
 	bad := []struct {
 		name string
@@ -517,18 +520,23 @@ func TestRunTaskUsage(t *testing.T) {
 		{"max turns zero", []string{"12", "slug", "spec.md", "--max-turns", "0"}, "--max-turns must be a positive integer: 0"},
 		{"escalate value", []string{"12", "slug", "spec.md", "--escalate-model"}, "--escalate-model needs a value"},
 		{"unknown option", []string{"12", "slug", "spec.md", "--nope"}, "unknown option: --nope"},
+		{"-v is no longer accepted", []string{"12", "slug", "spec.md", "-v"}, "unknown option: -v"},
+		{"--verbose is no longer accepted", []string{"12", "slug", "spec.md", "--verbose"}, "unknown option: --verbose"},
 	}
 	for _, tt := range bad {
 		t.Run(tt.name, func(t *testing.T) {
 			stdout, stderr, code := f.run(t, "run-task.sh", tt.args, "")
-			if code != 2 {
-				t.Fatalf("exit = %d, want 2; stderr:\n%s", code, stderr)
+			if code != 64 {
+				t.Fatalf("exit = %d, want 64; stderr:\n%s", code, stderr)
 			}
 			if want := "run-task: " + tt.want; !strings.Contains(stderr, want) {
 				t.Errorf("stderr does not contain %q:\n%s", want, stderr)
 			}
-			if !strings.Contains(stderr, "usage: scripts/run-task.sh") {
-				t.Errorf("stderr does not print the usage:\n%s", stderr)
+			if want := "run 'scripts/run-task.sh -h' for usage"; !strings.Contains(stderr, want) {
+				t.Errorf("stderr does not contain %q:\n%s", want, stderr)
+			}
+			if strings.Contains(stderr, "usage: scripts/run-task.sh N") {
+				t.Errorf("a bad command line printed the whole usage:\n%s", stderr)
 			}
 			if stdout != "" {
 				t.Errorf("stdout = %q, want it empty on a bad command line", stdout)
@@ -545,7 +553,7 @@ func TestRunTaskUsage(t *testing.T) {
 			if !strings.Contains(stdout, "usage: scripts/run-task.sh") {
 				t.Errorf("%q: help did not go to stdout:\n%s", args, stdout)
 			}
-			for _, want := range []string{"--escalate-model M", "--verbose", "TORNO_BIN",
+			for _, want := range []string{"--escalate-model M", "TORNO_BIN",
 				"TORNO_TASK_MODEL", "TORNO_TASK_ESCALATE_MODEL"} {
 				if !strings.Contains(stdout, want) {
 					t.Errorf("%q: help does not mention %q:\n%s", args, want, stdout)
@@ -559,37 +567,26 @@ func TestRunTaskUsage(t *testing.T) {
 }
 
 func TestRunTaskVerboseDefault(t *testing.T) {
-	for _, tt := range []struct {
-		name string
-		args []string
-	}{
-		{"no flags", nil},
-		{"-v", []string{"-v"}},
-		{"--verbose", []string{"--verbose"}},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			f := newFixture(t)
-			stdout, stderr, code := f.runTask(t, runRequest{task: 78, slug: "verbose", args: tt.args}, "")
-			if code != 0 {
-				t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
-			}
-			if n := f.invocations(t); n != 1 {
-				t.Fatalf("torno ran %d times, want 1", n)
-			}
-			if !strings.Contains(f.argLog(t), " -v") {
-				t.Errorf("torno did not receive -v:\n%s", f.argLog(t))
-			}
-			out := stdout + stderr
-			if strings.Contains(out, "heartbeat") {
-				t.Errorf("verbose mode printed a heartbeat:\n%s", out)
-			}
-			if strings.Contains(out, "torno-tail") {
-				t.Errorf("verbose mode printed a torno-tail hint:\n%s", out)
-			}
-			if want := "run-task: run 1: deepseek/deepseek-v4.1-flash, max 100 turns, in "; !strings.Contains(out, want) {
-				t.Errorf("output does not contain %q:\n%s", want, out)
-			}
-		})
+	f := newFixture(t)
+	stdout, stderr, code := f.runTask(t, runRequest{task: 78, slug: "verbose"}, "")
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
+	}
+	if n := f.invocations(t); n != 1 {
+		t.Fatalf("torno ran %d times, want 1", n)
+	}
+	if !strings.Contains(f.argLog(t), " -v") {
+		t.Errorf("torno did not receive -v:\n%s", f.argLog(t))
+	}
+	out := stdout + stderr
+	if strings.Contains(out, "heartbeat") {
+		t.Errorf("verbose mode printed a heartbeat:\n%s", out)
+	}
+	if strings.Contains(out, "torno-tail") {
+		t.Errorf("verbose mode printed a torno-tail hint:\n%s", out)
+	}
+	if want := "run-task: run 1: deepseek/deepseek-v4.1-flash, max 100 turns, in "; !strings.Contains(out, want) {
+		t.Errorf("output does not contain %q:\n%s", want, out)
 	}
 }
 
@@ -614,7 +611,7 @@ func TestRunTaskQuiet(t *testing.T) {
 // TestRunTaskPromptPreamble checks that every run gets the preamble before the
 // spec text: run 1 with the spec alone, run 2 with the fresh-session text.
 func TestRunTaskPromptPreamble(t *testing.T) {
-	const preamble = "This is a real task in a real repository, not a benchmark: there is no hidden solution, commit or grader to find. `paths:` lists the only files you may change. `tests:` lists tests you must write and make pass. You cannot use git that writes, the network or files outside this directory; do not try. When done, make sure `make check` passes and summarize. End the summary with one line `commit: <conventional commit message> (TN)`, replacing TN with the task id."
+	const preamble = "This is a real task in a real repository, not a benchmark: there is no hidden solution, commit or grader to find. `paths:` lists the only files you may change. `tests:` lists tests you must write and make pass. You cannot use git that writes, the network or files outside this directory; do not try. When done, make sure `make check` passes and summarize in short dry bullets: what changed, what was verified, what is left. No first person, no markdown emphasis. End the summary with one line `commit: <conventional commit message> (TN)`, replacing TN with the task id."
 
 	for _, tt := range []struct {
 		name  string
@@ -783,8 +780,8 @@ func TestRunTaskMaxCost(t *testing.T) {
 		t.Run("invalid "+v, func(t *testing.T) {
 			f := newFixture(t)
 			_, stderr, code := f.run(t, "run-task.sh", []string{"12", "slug", f.spec, "--max-cost", v}, "")
-			if code != 2 {
-				t.Fatalf("exit = %d, want 2; stderr:\n%s", code, stderr)
+			if code != 64 {
+				t.Fatalf("exit = %d, want 64; stderr:\n%s", code, stderr)
 			}
 			if want := "run-task: --max-cost must be a positive decimal: " + v; v != "-1" && !strings.Contains(stderr, want) {
 				t.Errorf("stderr does not contain %q:\n%s", want, stderr)
@@ -937,14 +934,164 @@ func TestRunTaskOptionValueDash(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			_, stderr, code := f.run(t, "run-task.sh", tt.args, "")
-			if code != 2 {
-				t.Fatalf("exit = %d, want 2; stderr:\n%s", code, stderr)
+			if code != 64 {
+				t.Fatalf("exit = %d, want 64; stderr:\n%s", code, stderr)
 			}
 			if want := "run-task: " + tt.args[3] + " needs a value"; !strings.Contains(stderr, want) {
 				t.Errorf("stderr does not contain %q:\n%s", want, stderr)
 			}
 		})
 	}
+}
+
+// TestRunTaskRunLine checks the one-line end of every run: turns against the
+// turn limit, elapsed time, cost against the budget (or /unlimited) and the
+// exit code with its reason. The cost keeps two decimals, or four below one
+// cent.
+func TestRunTaskRunLine(t *testing.T) {
+	// runLine returns the "run1: turns=..." line of a stderr, prefix included.
+	runLine := func(t *testing.T, stderr string) string {
+		t.Helper()
+		for _, line := range strings.Split(stderr, "\n") {
+			if i := strings.Index(line, "run1: turns="); i >= 0 {
+				return line[i:]
+			}
+		}
+		t.Fatalf("no run 1 line in stderr:\n%s", stderr)
+		return ""
+	}
+
+	t.Run("no --max-cost prints /unlimited", func(t *testing.T) {
+		f := newFixture(t)
+		_, stderr, code := f.runTask(t, runRequest{task: 67, slug: "runline"}, "",
+			"FAKE_TORNO_TURNS=15", "FAKE_TORNO_COST=0.21")
+		if code != 0 {
+			t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
+		}
+		line := runLine(t, stderr)
+		if want := "run1: turns=15/100 time="; !strings.HasPrefix(line, want) {
+			t.Errorf("run line = %q, want the prefix %q:\n%s", line, want, stderr)
+		}
+		if want := "s cost=$0.21/unlimited exit=0 (done)"; !strings.HasSuffix(line, want) {
+			t.Errorf("run line = %q, want the suffix %q:\n%s", line, want, stderr)
+		}
+	})
+
+	t.Run("--max-cost is shown next to the cost", func(t *testing.T) {
+		f := newFixture(t)
+		_, stderr, code := f.runTask(t,
+			runRequest{task: 68, slug: "runline", args: []string{"--max-cost", "1"}}, "",
+			"FAKE_TORNO_COST=0.21")
+		if code != 0 {
+			t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
+		}
+		if line := runLine(t, stderr); !strings.HasSuffix(line, "s cost=$0.21/$1.00 exit=0 (done)") {
+			t.Errorf("run line = %q, want $0.21/$1.00:\n%s", line, stderr)
+		}
+	})
+
+	t.Run("a cost below one cent keeps four decimals", func(t *testing.T) {
+		f := newFixture(t)
+		_, stderr, code := f.runTask(t,
+			runRequest{task: 69, slug: "runline", args: []string{"--max-cost", "0.005"}}, "",
+			"FAKE_TORNO_COST=0.0042")
+		if code != 0 {
+			t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
+		}
+		if line := runLine(t, stderr); !strings.HasSuffix(line, "s cost=$0.0042/$0.0050 exit=0 (done)") {
+			t.Errorf("run line = %q, want four decimals on both sides:\n%s", line, stderr)
+		}
+	})
+
+	for _, tt := range []struct{ code, want string }{
+		{"2", "exit=2 (max turns)"},
+		{"3", "exit=3 (max cost)"},
+		{"4", "exit=4 (loop detected)"},
+		{"5", "exit=5 (denied streak)"},
+		{"130", "exit=130 (cancelled)"},
+	} {
+		t.Run("exit "+tt.code, func(t *testing.T) {
+			f := newFixture(t)
+			_, stderr, _ := f.runTask(t, runRequest{task: 70, slug: "runline"}, "",
+				"FAKE_TORNO_EXITS="+tt.code)
+			if line := runLine(t, stderr); !strings.HasSuffix(line, tt.want) {
+				t.Errorf("run line = %q, want it to end with %q:\n%s", line, tt.want, stderr)
+			}
+		})
+	}
+}
+
+// TestRunTaskRealLogPaths checks the logs: block of the report: the real files,
+// one per line, never a glob, and every path exists.
+func TestRunTaskRealLogPaths(t *testing.T) {
+	// logPaths returns the paths listed under "logs:" in the report of a task.
+	logPaths := func(t *testing.T, f *fixture, n int) []string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(f.cache, "run-task", fmt.Sprintf("t%d.txt", n)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var paths []string
+		seen := false
+		for _, line := range strings.Split(string(data), "\n") {
+			if line == "logs:" {
+				seen = true
+				continue
+			}
+			if !seen || strings.TrimSpace(line) == "" {
+				continue
+			}
+			paths = append(paths, strings.TrimSpace(line))
+		}
+		if !seen {
+			t.Fatalf("the report has no logs: block:\n%s", data)
+		}
+		for _, p := range paths {
+			if strings.Contains(p, "*") {
+				t.Errorf("the report lists a glob, not a file: %q", p)
+			}
+			if _, err := os.Stat(p); err != nil {
+				t.Errorf("the report lists a missing file: %v", err)
+			}
+		}
+		return paths
+	}
+
+	t.Run("one run", func(t *testing.T) {
+		f := newFixture(t)
+		_, stderr, code := f.runTask(t, runRequest{task: 65, slug: "logs"}, "")
+		if code != 0 {
+			t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
+		}
+		paths := logPaths(t, f, 65)
+		want := []string{
+			filepath.Join(f.cache, "run-task", "t65-run1.json"),
+			filepath.Join(f.cache, "run-task", "t65-check.txt"),
+		}
+		if got, want := strings.Join(paths, "\n"), strings.Join(want, "\n"); got != want {
+			t.Errorf("logs:\n%s\nwant:\n%s", got, want)
+		}
+	})
+
+	t.Run("an escalated run lists every json", func(t *testing.T) {
+		f := newFixture(t)
+		_, stderr, code := f.runTask(t,
+			runRequest{task: 66, slug: "logs", args: []string{"--escalate-model", "escalate/model"}},
+			"y\n", "FAKE_TORNO_EXITS=2 2 0")
+		if code != 0 {
+			t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
+		}
+		paths := logPaths(t, f, 66)
+		want := []string{
+			filepath.Join(f.cache, "run-task", "t66-run1.json"),
+			filepath.Join(f.cache, "run-task", "t66-run2.json"),
+			filepath.Join(f.cache, "run-task", "t66-run3.json"),
+			filepath.Join(f.cache, "run-task", "t66-check.txt"),
+		}
+		if got, want := strings.Join(paths, "\n"), strings.Join(want, "\n"); got != want {
+			t.Errorf("logs:\n%s\nwant:\n%s", got, want)
+		}
+	})
 }
 
 func TestCloseTaskErrors(t *testing.T) {
@@ -1153,6 +1300,83 @@ func TestCloseTaskAbortsOnConflict(t *testing.T) {
 	}
 	if got := f.git(t, wt, "rev-parse", "HEAD"); got != branchSHA {
 		t.Errorf("the branch moved from %s to %s: a commit was made", branchSHA, got)
+	}
+}
+
+// TestCloseRebuildsStable checks the rebuild after a successful close: the
+// stable binary is rebuilt from main when the merged commit touched cmd/ or
+// internal/, a failed build is reported but never fails the close, and an
+// unrelated commit skips the rebuild.
+func TestCloseRebuildsStable(t *testing.T) {
+	// closeBranch adds t1-y on top of main with one commit touching path, pushes
+	// it and returns its worktree and head.
+	closeBranch := func(t *testing.T, f *fixture, path string) (string, string) {
+		t.Helper()
+		wt := filepath.Join(f.base, "torno-t1")
+		f.git(t, f.root, "checkout", "-q", "-b", "t1-y")
+		writeFile(t, filepath.Join(f.root, path), "// fixture\n", 0o644)
+		f.git(t, f.root, "add", "-A")
+		f.git(t, f.root, "commit", "-q", "-m", "touch "+path)
+		sha := f.git(t, f.root, "rev-parse", "HEAD")
+		f.git(t, f.root, "push", "-q", "-u", "origin", "t1-y")
+		f.git(t, f.root, "checkout", "-q", "main")
+		f.git(t, f.root, "worktree", "add", "-q", wt, "t1-y")
+		return wt, sha
+	}
+
+	for _, tt := range []struct {
+		name    string
+		path    string
+		build   string // exit code of the fake go
+		rebuild bool
+	}{
+		{"internal is rebuilt", "internal/stable.go", "0", true},
+		{"cmd is rebuilt", "cmd/x.go", "0", true},
+		{"a failed build is not fatal", "internal/stable.go", "1", true},
+		{"an unrelated commit is skipped", "docs/notes.md", "0", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t)
+			wt, sha := closeBranch(t, f, tt.path)
+			// The fake go logs its arguments, so the test tells a rebuild from a
+			// skipped one.
+			goLog := filepath.Join(f.base, "go-args.txt")
+			writeFile(t, filepath.Join(filepath.Dir(f.bin), "go"),
+				"#!/usr/bin/env bash\nset -euo pipefail\nprintf '%s\\n' \"$*\" >>\""+goLog+"\"\nexit "+tt.build+"\n", 0o755)
+
+			_, stderr, code := f.run(t, "close-task.sh", []string{"t1-y", wt}, "")
+			if code != 0 {
+				t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
+			}
+			if want := "closed t1-y at " + sha[:7]; !strings.Contains(stderr, want) {
+				t.Errorf("the close was not reported, want %q:\n%s", want, stderr)
+			}
+			got := ""
+			if data, err := os.ReadFile(goLog); err == nil {
+				got = string(data)
+			}
+			if tt.rebuild {
+				if want := "build -o " + f.bin + " ./cmd/torno"; !strings.Contains(got, want) {
+					t.Errorf("go was not asked to rebuild: %q does not contain %q", got, want)
+				}
+			} else if got != "" {
+				t.Errorf("go ran for an unrelated commit: %q", got)
+			}
+			switch {
+			case !tt.rebuild:
+				if strings.Contains(stderr, "rebuilt") || strings.Contains(stderr, "rebuild") {
+					t.Errorf("an unrelated commit printed a rebuild line:\n%s", stderr)
+				}
+			case tt.build == "0":
+				if want := "rebuilt " + f.bin + " from main"; !strings.Contains(stderr, want) {
+					t.Errorf("stderr does not contain %q:\n%s", want, stderr)
+				}
+			default:
+				if want := "rebuild of " + f.bin + " failed, not fatal"; !strings.Contains(stderr, want) {
+					t.Errorf("stderr does not contain %q:\n%s", want, stderr)
+				}
+			}
+		})
 	}
 }
 
