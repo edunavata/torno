@@ -98,7 +98,7 @@ flowchart TD
     M --> N["Session JSONL, usage and cost"]
 ```
 
-Every event (`TextDelta`, `ToolCallStart`, `ToolResult`, `UsageUpdate`, `Compacted`, `Retry`, `ModelFallback`, `PermissionRequest`, `Error`, `TurnEnd`) is consumed by headless mode today and by the TUI later; `internal/ui/*` depends on `internal/agent`, never the reverse. Sessions live under `$XDG_STATE_HOME/torno/sessions/<slugified-cwd>/<id>.jsonl` (a meta line, then one JSON line per message or compaction), with file backups in `<id>.backups`.
+Every event (`TextDelta`, `ToolCallStart`, `ToolResult`, `UsageUpdate`, `Compacted`, `Retry`, `ModelFallback`, `PermissionRequest`, `Error`, `TurnEnd`) is consumed by headless mode and torno-eval; `internal/ui/*` depends on `internal/agent`, never the reverse. Sessions live under `$XDG_STATE_HOME/torno/sessions/<slugified-cwd>/<id>.jsonl` (a meta line, then one JSON line per message or compaction), with file backups in `<id>.backups`.
 
 ## Permissions & sandbox
 
@@ -243,7 +243,7 @@ From `docs/design.md` §4 and `TASKS.md`:
 | --- | --- |
 | H1 Provider and read-only loop | done |
 | H2 Writing, bash, and permissions | done; the final review was covered by T21–T28 and T54 |
-| H2b Hardening before the TUI | done |
+| H2b Hardening | done |
 | H3a Reasoning effort and cost guards | done |
 | H3 Compaction and robustness (v0 ends here) | done |
 | H4 OS sandbox | done on Linux (bubblewrap); macOS Seatbelt planned |
@@ -253,7 +253,7 @@ From `docs/design.md` §4 and `TASKS.md`:
 | After H6: MCP client, hooks, skills, sandbox networking with a domain allowlist — each only if it passes the pillar rule; no subagents | planned |
 | TUI | moved to the separate multi-agent harness |
 
-Open backlog items in `TASKS.md`: choosing a mid-tier model (now competing with cached Sonnet); more providers with free tiers (e.g. Groq); model selection and fallback-chain editing from the CLI; `close-task.sh` rebuilding `torno-stable` after each close; `/rewind`. T67 added five harder scenarios taken from real torno failures — stdin-prompt, exit-codes, provider-json, heartbeat-race and multi-file-rename — documented in [docs/eval.md](docs/eval.md).
+Open backlog items in `TASKS.md`: choosing a mid-tier model (now competing with cached Sonnet); more providers with free tiers (e.g. Groq); `close-task.sh` rebuilding `torno-stable` after each close. T67 added five harder scenarios taken from real torno failures — stdin-prompt, exit-codes, provider-json, heartbeat-race and multi-file-rename — documented in [docs/eval.md](docs/eval.md).
 
 <details>
 <summary><b>Development</b></summary>

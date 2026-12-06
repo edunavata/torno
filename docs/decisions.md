@@ -109,7 +109,7 @@ One entry per decision: date, task, context, decision, alternatives, why, revers
 
 ## D-016 2026-12-05 T28: no usable sandbox means nothing runs (Edu)
 - Context: bubblewrap may be missing or blocked (for example by AppArmor on Ubuntu).
-- Decision: torno checks bwrap at startup. If it is unusable, it does not start and prints a visible message with the risk and the two ways out: install bubblewrap, or set `sandbox = "off"` in the user config. It never installs anything. A one-time confirmation will come with the TUI; in -p mode there is none.
+- Decision: torno checks bwrap at startup. If it is unusable, it does not start and prints a visible message with the risk and the two ways out: install bubblewrap, or set `sandbox = "off"` in the user config. It never installs anything. There is no interactive confirmation; in -p mode the run stops.
 - Alternatives: warn and run unsandboxed.
 - Why: a silent fallback lets the user believe they are protected when they are not.
 - Reversible: yes.

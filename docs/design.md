@@ -29,7 +29,7 @@ Rule: a feature that does not strengthen one of these pillars does not go in. Go
 | Context | Compaction at 80% with structured summary | OpenCode, Goose, Claude Code |
 | Instructions | AGENTS.md from repo root down to current directory | AAIF standard, Codex |
 | Sessions | Append-only JSONL, resumable | Claude Code, Codex |
-| Undo | Copy each file before editing; `/rewind` with a minimal interactive mode | Claude Code |
+| Undo | Copy each file before editing; restore API exists, no command yet | Claude Code |
 | Permissions | Modes and allow/ask/deny rules; protected paths | Claude Code, Codex |
 | Sandbox | Bubblewrap and Seatbelt, in the milestone after v0 | Claude Code, Codex |
 | Configuration | Layered TOML; API keys only via environment variable | Codex |
@@ -261,7 +261,7 @@ I recommend a custom Chat Completions client (~400 lines) instead of the officia
 ### Context and caching
 
 - **Measurement:** use actual `prompt_tokens` from the last response plus an estimate (characters divided by 4) for anything added afterward. No per-model tokenizer is needed.
-- **Compaction:** at 80% of the model window (configurable). Summarizes with a structured prompt, keeps about 15,000 recent tokens, and re-injects AGENTS.md. Before summarizing, old tool outputs are trimmed, which is cheapest. Manual `/compact` from the start.
+- **Compaction:** at 80% of the model window (configurable). Summarizes with a structured prompt, keeps about 15,000 recent tokens, and re-injects AGENTS.md. Before summarizing, old tool outputs are trimmed, which is cheapest.
 - **Caching:** `session_id` equal to the session id, stable prefix (no date or time in the system prompt), and automatic `cache_control` when the model is Anthropic.
 
 ### Configuration
@@ -322,12 +322,11 @@ torno/
 │   ├── config/
 │   └── ui/
 │       └── headless/    text, json, stream-json
+├── cmd/torno-eval/      evaluation harness command
 ├── eval/
-│   ├── tasks/           one folder per task
-│   └── cmd/torno-eval/
-├── testdata/            recorded provider responses
-├── AGENTS.md
-└── CLAUDE.md            imports AGENTS.md
+│   └── tasks/           one folder per task
+├── scripts/             task workflow scripts
+└── AGENTS.md
 ```
 
 Compound commands are parsed with `mvdan.cc/sh/v3/syntax`, the pure-Go shell parser that Crush also uses. It splits `a && b | c` into subcommands to check each one against the rules, like Claude Code does.
@@ -387,7 +386,7 @@ Your initial list is confirmed in full, with four additions that reference agent
 | Instructions from AGENTS.md | AAIF standard, minimal cost |
 | Resumable JSONL sessions | Explicit requirement, and also the trace for debugging and evaluation |
 | File backups before editing | Cheap if done when designing `session`; adding it later forces format migration |
-| Automatic compaction and `/compact` | With 262K models and long sessions you hit the limit |
+| Automatic compaction | With 262K models and long sessions you hit the limit |
 | Tokens and cost per turn and session, with `session_id` caching | $13 budget |
 | Layered TOML configuration | Explicit requirement |
 | `slog` logs and optional HTTP dump | Without them you cannot debug a misbehaving model |
@@ -428,7 +427,8 @@ Each milestone has a verifiable "done" criterion. The first three form the headl
 2. **H2. Writing, bash, and permissions.** `edit`, `write`, and `bash` tools with timeout and truncation. Full permission engine with compound command parsing. JSONL sessions with `--resume` and `--continue`. File backups before editing. AGENTS.md. Done.
    - Done when: the agent fixes a broken test in a sample repo in `-p` mode with `--allow "Bash(go test *)"`; a deny blocks `git push` even after `&&`; an interrupted session resumes cleanly.
    - The T20 final review of this milestone is covered by T21–T28 and T54.
-3. **H3. Robustness.** Model fallback, malformed tool calls, context too long, automatic compaction and `/compact`, caching with `session_id` and `cache_control`, `stream-json` output, HTTP dump. Done. **v0 ends here.**
+3. **H3. Robustness.** Model fallback, malformed tool calls, context too long, automatic compaction, caching with `session_id` and `cache_control`, `stream-json` output. Done. **v0 ends here.**
+   - Not done, moved to the backlog: HTTP dump, manual `/compact`.
    - Done when: recorded-response tests exist for 429, mid-stream error, invalid JSON arguments, and exceeded context; a long session compacts automatically and keeps working.
 4. **H4. OS sandbox, step A.** `Shell` implementation with bubblewrap on Linux and Seatbelt on macOS: writes allowed only in the working directory and `/tmp`, networking enabled or disabled. Done on Linux; Seatbelt planned (D-018).
    - Done when: a command writing to `~` fails inside the sandbox, and one using the network fails when networking is disabled.

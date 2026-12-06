@@ -37,7 +37,7 @@ Compaction is H3, not here.
 
 Order: T10, T11, T12 | T13, T14, T15, T16 in parallel after their deps | T17, T18 | T19 | T20.
 
-## H2b. Hardening before the TUI
+## H2b. Hardening
 Decisions: docs/decisions.md. In this batch the orchestrator marks tasks [x] in one chore commit per wave.
 - [x] T21 permission: shell word unescaping and input redirects. `literal()` unescapes like bash (unquoted and inside double quotes); `$'...'` and `$"..."` are dynamic; `<` and `<>` targets (with or without fd) are decided as `read` for every subcommand; a short option with an attached path (`-f/x`) is not read-only. Done when: table tests for `cat \/etc\/passwd`, `cat \.env` with deny `Read(.env)`, `go test > \.git/hooks/x` in acceptEdits, `cat < /etc/passwd` in plan mode, `go test < /etc/passwd` with `Bash(go test *)`, `file -f/etc/passwd`, `g\it push` with deny in bypass.
 - [x] T22 config: restricted project layer. `.torno/config.toml` may only add deny/ask rules, mode default or plan, default_model, and new model aliases on providers already defined; `providers.*`, `permissions.allow`, mode bypass or acceptEdits, and redefining an existing alias are load errors. docs/design.md: configuration layers, and a future `trusted_projects` list in the user config. Done when: one test per forbidden key and a valid project file loads.
@@ -112,7 +112,20 @@ Order: T46 | T47 | T48, T50 in parallel | T49 | T51.
 - [x] T59 permission: friendlier denial reasons, and exit 64 for command-line usage errors.
 - [x] T60 llm: explicit Anthropic prompt caching breakpoints through OpenRouter.
 - [x] T61 eval: UX polish for `torno-eval` and `run-task.sh`.
-- [ ] T62 run-task progress UX (in progress).
+- [x] T62 run-task progress UX.
+- [x] T63 docs: torno identity, roadmap after H5 and backlog.
+- [x] T67 eval: five harder scenarios taken from real torno failures.
+- [x] T68 run-task: automatic gate before the close question.
+- [ ] T69 CLI UX audit (strong model) then implementation.
+- [x] T70 docs(design): drop TUI and subagent plans from sections 1-3.
+- [x] T71 close-task: classify and retry failed closes.
+- [x] T72 cli: `torno models` to list the catalog and config models.
+- [x] T75 scripts: run gate, escalate model, help and untracked report.
+- [x] T76 cli: help to stdout, clear usage errors and per-turn verbose lines.
+- [ ] T79 extend the read-only bash list: sort, read-only git (branch -a, stash list, ls-files), for loops whose body is allowed.
+- [ ] T83 --max-cost per run (exit 3).
+- [ ] T84 scripts/lib.sh and one loud CI wait.
+- [ ] T85 prune scripts, -v by default in run-task.
 
 ## H6. Efficient reading for cheap models (docs/design.md §4 H6)
 Enters only if an A/B eval shows fewer tokens at an equal pass rate.
@@ -121,10 +134,7 @@ Enters only if an A/B eval shows fewer tokens at an equal pass rate.
 ## Backlog (sin hito)
 - T64 docs-free task for Groq and other providers with free tiers (study).
 - T65 choose a mid-tier model (now competing with cached Sonnet).
-- T67 eval scenarios taken from real torno tasks (multi-file, by difficulty).
 - Wrapper hiding an earlier link mutation (`nice ln -s`, `env ln -s`, `command ln -s`) triggers the `afterLink` guard and asks on subsequent path/redirect checks (`TestWrappedLnThenReadAsks`).
 - doc-edit.sh: comprobar git limpio antes de empezar.
-- `torno models`: listar/filtrar modelos OpenRouter (gratis+tools), selección de modelo y cadena de fallback (y `/model` en el modo interactivo mínimo).
 - `close-task.sh`: rebuild `torno-stable` after each close.
-- /rewind (RestoreTo existe sin uso; recortar también la conversación) con el modo interactivo mínimo.
 - Harness SDD: ver docs/ideas/harness.md.
