@@ -14,9 +14,9 @@ func Before(c *Checker) func(context.Context, llm.ToolCall) (agent.Decision, err
 		d := c.Check(call)
 		switch d.Kind {
 		case Deny:
-			return agent.Decision{Deny: true, Reason: d.Reason}, nil
+			return agent.Decision{Deny: true, Reason: d.Message()}, nil
 		case Ask:
-			return agent.Decision{Ask: true, Reason: d.Reason}, nil
+			return agent.Decision{Ask: true, Reason: d.Message()}, nil
 		}
 		return agent.Decision{}, nil
 	}

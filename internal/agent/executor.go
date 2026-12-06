@@ -53,7 +53,7 @@ func (e *executor) exec(ctx context.Context, t tool.Tool, call llm.ToolCall, emi
 			return errResult("tool %q not run: %v", call.Name, err)
 		}
 		if d.Ask && !d.Deny {
-			d = e.ask(ctx, call, emit)
+			d = e.ask(ctx, call, d.Reason, emit)
 		}
 		if d.Deny {
 			return errResult("tool %q denied: %s", call.Name, d.Reason)
@@ -69,11 +69,12 @@ func (e *executor) exec(ctx context.Context, t tool.Tool, call llm.ToolCall, emi
 	return res
 }
 
-// ask emits a PermissionRequest and waits for the consumer's reply. If ctx ends
-// first the call is denied; the loop then reports it as cancelled by user.
-func (e *executor) ask(ctx context.Context, call llm.ToolCall, emit func(Event)) Decision {
+// ask emits a PermissionRequest, carrying reason so the consumer can show it or
+// report it back to the model, and waits for the reply. If ctx ends first the
+// call is denied; the loop then reports it as cancelled by user.
+func (e *executor) ask(ctx context.Context, call llm.ToolCall, reason string, emit func(Event)) Decision {
 	reply := make(chan Decision, 1)
-	emit(PermissionRequest{Call: call, Reply: reply})
+	emit(PermissionRequest{Call: call, Reason: reason, Reply: reply})
 	select {
 	case d := <-reply:
 		if d.Ask { // a reply must be a final answer

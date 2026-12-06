@@ -401,6 +401,20 @@ func TestRunDeniesPermissionRequests(t *testing.T) {
 	}
 }
 
+func TestRunDenialForwardsReason(t *testing.T) {
+	const why = `subcommand "cat ~/x": path is outside the working directory`
+	reply := make(chan agent.Decision, 1)
+	run := events(agent.PermissionRequest{Call: llm.ToolCall{Name: "bash"}, Reason: why, Reply: reply},
+		agent.TurnEnd{Reason: "stop"})
+	var out bytes.Buffer
+	if code := Run(context.Background(), &out, nil, FormatText, nil, run, "p", "m", "s", "sp"); code != ExitOK {
+		t.Fatalf("exit = %d", code)
+	}
+	if d := <-reply; !d.Deny || d.Reason != why {
+		t.Errorf("reply = %+v, want a denial with reason %q", d, why)
+	}
+}
+
 // streamLines splits the output into JSON lines, failing on anything invalid.
 func streamLines(t *testing.T, b []byte) []json.RawMessage {
 	t.Helper()

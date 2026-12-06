@@ -348,7 +348,7 @@ These rules are not a security boundary: `Bash` and `Read` `deny` rules are best
 
 ### Headless mode and evaluation
 
-`torno -p "task"` prints the final answer and exits with code 0, or non-zero on error. With `--output-format json`, it prints a final object with result, tokens, cost, model, and session id; with `stream-json`, one event per line. These are the same formats as `claude -p`. Other flags: `--model`, `--max-turns`, `--permission-mode`, `--allow`, `--resume <id>`, `--continue`.
+`torno -p "task"` prints the final answer and exits with code 0, or non-zero on error: `1` run or setup error, `2` max turns reached (only that), `3` permission denied (reserved, never returned today), `64` command-line usage error (`EX_USAGE`), `130` cancelled. With `--output-format json`, it prints a final object with result, tokens, cost, model, and session id; with `stream-json`, one event per line. These are the same formats as `claude -p`. Other flags: `--model`, `--max-turns`, `--permission-mode`, `--allow`, `--resume <id>`, `--continue`.
 
 The evaluation harness is a separate program that only uses that mode:
 

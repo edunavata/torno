@@ -28,12 +28,15 @@ type (
 	ReasoningDelta struct{ Text string }
 	// ToolCallStart is emitted before a tool runs.
 	ToolCallStart struct{ Call llm.ToolCall }
-	// PermissionRequest asks the consumer to allow or deny Call. Answer exactly
-	// once on Reply (buffered, never blocks). If the run is cancelled first the
-	// call is denied. Without an answer the Run does not progress.
+	// PermissionRequest asks the consumer to allow or deny Call. Reason is why
+	// the call needs an answer (the ask reason of the Before hook), for the
+	// consumer to show or forward. Answer exactly once on Reply (buffered,
+	// never blocks). If the run is cancelled first the call is denied. Without
+	// an answer the Run does not progress.
 	PermissionRequest struct {
-		Call  llm.ToolCall
-		Reply chan<- Decision
+		Call   llm.ToolCall
+		Reason string
+		Reply  chan<- Decision
 	}
 	// ToolResult is the result the model will see for Call.
 	ToolResult struct {

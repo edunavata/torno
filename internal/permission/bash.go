@@ -297,10 +297,16 @@ func stripGitFlags(words []string) []string {
 	return out
 }
 
-func literals(words []*syntax.Word) []string {
+// literals returns the literal value of every word, or dynamic. printArguments
+// relaxes the rules for the arguments of echo and printf (see literalEcho).
+func literals(words []*syntax.Word, printArguments bool) []string {
 	out := make([]string, len(words))
 	for i, w := range words {
-		if s, ok := literal(w); ok {
+		s, ok := literal(w)
+		if printArguments {
+			s, ok = literalEcho(w)
+		}
+		if ok {
 			out[i] = s
 		} else {
 			out[i] = dynamic
@@ -311,7 +317,17 @@ func literals(words []*syntax.Word) []string {
 
 // literal returns what bash passes to the program for a word made only of plain
 // and quoted text: backslash escapes are resolved. $'...' and $"..." are not literal.
-func literal(w *syntax.Word) (string, bool) {
+func literal(w *syntax.Word) (string, bool) { return literalParts(w, false) }
+
+// literalEcho is literal for the arguments of echo and printf. There, the
+// special parameters bash sets itself ($? $# $$ $! $- $0), inside double
+// quotes, are not treated as dynamic expansion: they expand to a status, a
+// count, a process id or a flag list the shell chose, and the command only
+// prints them. Any other expansion, and these outside double quotes, is dynamic
+// as before.
+func literalEcho(w *syntax.Word) (string, bool) { return literalParts(w, true) }
+
+func literalParts(w *syntax.Word, specialParams bool) (string, bool) {
 	var b strings.Builder
 	for _, p := range w.Parts {
 		switch p := p.(type) {
@@ -327,17 +343,42 @@ func literal(w *syntax.Word) (string, bool) {
 				return "", false
 			}
 			for _, q := range p.Parts {
-				l, ok := q.(*syntax.Lit)
-				if !ok {
+				switch q := q.(type) {
+				case *syntax.Lit:
+					b.WriteString(unescape(q.Value, "$`\"\\"))
+				case *syntax.ParamExp:
+					name, ok := specialParam(q)
+					if !specialParams || !ok {
+						return "", false
+					}
+					b.WriteString("$" + name)
+				default:
 					return "", false
 				}
-				b.WriteString(unescape(l.Value, "$`\"\\"))
 			}
 		default:
 			return "", false
 		}
 	}
 	return b.String(), true
+}
+
+// specialParameters are the parameters bash sets itself, which no data of the
+// command line can reach: $? $# $$ $! $- $0.
+var specialParameters = []string{"?", "#", "$", "!", "-", "0"}
+
+// specialParam names the special parameter of a plain expansion of p and
+// nothing else: no ${#x}, no ${x:-y}, no ${!x}, no index or slice. ok is false
+// for every other expansion.
+func specialParam(p *syntax.ParamExp) (string, bool) {
+	if p.Param == nil || !slices.Contains(specialParameters, p.Param.Value) ||
+		p.Excl || p.Length || p.Width || p.IsSet || p.Index != nil ||
+		len(p.Subscripts) > 0 || len(p.Modifiers) > 0 || p.Slice != nil || p.Repl != nil ||
+		p.Names != 0 || p.Exp != nil ||
+		p.Split != syntax.OptUnset || p.GlobSubst != syntax.OptUnset || p.RcExpand != syntax.OptUnset {
+		return "", false
+	}
+	return p.Param.Value, true
 }
 
 // unescape resolves backslashes in s: backslash-newline disappears and \c becomes c,
@@ -806,7 +847,7 @@ func isOtherTilde(a string) bool {
 func buildCallSubcommand(pr *syntax.Printer, args []*syntax.Word, hasAssigns bool, writes, reads []redirectTarget) subcommand {
 	words := wordTexts(pr, args)
 	text, rawText := normalizeCommand(words)
-	lits := literals(args)
+	lits := literals(args, printsItsArgs(args))
 	complexArgs := make([]bool, len(args)-1)
 	for i := 1; i < len(args); i++ {
 		complexArgs[i-1] = wordHasComplexGlob(args[i])
@@ -835,6 +876,24 @@ func buildCallSubcommand(pr *syntax.Printer, args []*syntax.Word, hasAssigns boo
 		inner:       inner,
 		mutatesLink: mutatesLink,
 	}
+}
+
+// printsItsArgs reports whether the call runs echo or printf, the commands that
+// only print their arguments: only there may a special parameter count as
+// literal (see literalEcho).
+func printsItsArgs(args []*syntax.Word) bool {
+	if len(args) == 0 {
+		return false
+	}
+	name, ok := literal(args[0])
+	if !ok {
+		return false
+	}
+	switch baseCmd(name) {
+	case "echo", "printf":
+		return true
+	}
+	return false
 }
 
 func isLinkMutator(cmd string) bool {

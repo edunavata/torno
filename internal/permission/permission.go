@@ -48,7 +48,45 @@ func (k Kind) String() string { return [...]string{"allow", "ask", "deny"}[k] }
 // Decision is the answer of Checker.Check.
 type Decision struct {
 	Kind   Kind
-	Reason string
+	Reason string // cause of the decision, e.g. "path is outside the working directory"
+
+	// Subcommand is the bash subcommand the Reason is about, as the rules see
+	// it. Empty when the call as a whole is at fault.
+	Subcommand string
+
+	// Glob is the glob argument the Reason is about, when the pattern itself is
+	// the problem. Empty unless the reason is about a glob.
+	Glob string
+}
+
+// Message is the reason as it is shown to the user and sent to the model: the
+// offending subcommand or glob, then the cause.
+func (d Decision) Message() string {
+	switch {
+	case d.Glob != "":
+		return fmt.Sprintf("glob %q: %s", d.Glob, d.Reason)
+	case d.Subcommand != "":
+		return fmt.Sprintf("subcommand %q: %s", d.Subcommand, d.Reason)
+	}
+	return d.Reason
+}
+
+// withSubcommand names the subcommand a reason is about, unless the reason
+// already names something more precise (a glob argument).
+func (d Decision) withSubcommand(text string) Decision {
+	if d.Subcommand == "" && d.Glob == "" && text != "" {
+		d.Subcommand = text
+	}
+	return d
+}
+
+// withGlob names the glob argument a reason is about, so the message points at
+// the pattern instead of the whole command.
+func (d Decision) withGlob(pattern string) Decision {
+	if d.Subcommand == "" && d.Glob == "" {
+		d.Glob = pattern
+	}
+	return d
 }
 
 // Rules is one config layer. Entries look like "Bash(go test *)" or "Read".
@@ -205,18 +243,17 @@ func (c *Checker) Check(call llm.ToolCall) Decision {
 	// later file operation asks. Direct literal cd targets also add bases below.
 	afterCd := false
 	for _, s := range subcommands(key) {
-		d := c.checkSubcommand(s, bases, afterLink, afterCd)
+		d := c.checkSubcommand(s, bases, afterLink, afterCd).withSubcommand(s.text)
 		if d.Kind > out.Kind || out.Reason == "" {
 			out = d
 		}
 		for _, r := range s.reads {
-			if rd := c.decideRedirect("read", r, bases, afterLink); rd.Kind > out.Kind || out.Reason == "" {
+			if rd := c.decideRedirect("read", r, bases, afterLink).withSubcommand(s.text); rd.Kind > out.Kind || out.Reason == "" {
 				out = rd
 			}
 		}
 		for _, w := range s.writes {
-			wd := c.decideRedirect("write", w, bases, afterLink)
-			if wd.Kind > out.Kind || out.Reason == "" {
+			if wd := c.decideRedirect("write", w, bases, afterLink).withSubcommand(s.text); wd.Kind > out.Kind || out.Reason == "" {
 				out = wd
 			}
 		}
@@ -242,10 +279,10 @@ func (c *Checker) checkSubcommand(s subcommand, bases []string, afterLink, after
 		d = c.checkFileOp(d, s, op, bases, afterLink, afterCd)
 	}
 	if d.Kind == Deny {
-		return d
+		return d.withSubcommand(s.text)
 	}
 	if s.opaque && d.Kind == Allow && c.mode != ModeBypass {
-		d = Decision{Ask, "command cannot be checked statically"}
+		d = Decision{Kind: Ask, Reason: "command cannot be checked statically"}
 	}
 	if s.inner != nil && c.mode != ModeBypass {
 		innerD := c.checkSubcommand(*s.inner, bases, afterLink, afterCd)
@@ -253,7 +290,7 @@ func (c *Checker) checkSubcommand(s subcommand, bases []string, afterLink, after
 			d = innerD
 		}
 	}
-	return d
+	return d.withSubcommand(s.text)
 }
 
 // cdDirs returns where `cd target` may go when run from any of bases (a glob
@@ -312,7 +349,7 @@ func (c *Checker) decideFileArgWithBashAllow(r string, bases []string, explicitB
 	for _, base := range bases {
 		d := c.decideTargetIn("write", redirectTarget{path: r}, base, true, false)
 		if d.Kind == Ask && d.Reason == reasonNoRule {
-			d = Decision{Allow, "explicit Bash allow"}
+			d = Decision{Kind: Allow, Reason: "explicit Bash allow"}
 		}
 		out = stronger(out, d)
 	}
@@ -340,14 +377,14 @@ func (c *Checker) checkFileOp(d Decision, s subcommand, op string, bases []strin
 	}
 	fd := c.decideFileOp(op, s.args, bases, explicitBashAllow)
 	if afterLink {
-		fd = stronger(fd, Decision{Ask, reasonLink})
+		fd = stronger(fd, Decision{Kind: Ask, Reason: reasonLink})
 	}
 	if afterCd {
-		fd = stronger(fd, Decision{Ask, reasonCd})
+		fd = stronger(fd, Decision{Kind: Ask, Reason: reasonCd})
 	}
 	if c.mode != ModeBypass && implicitBashDecision {
 		if ok, why := plainFileOp(op, s); !ok {
-			fd = stronger(fd, Decision{Ask, why})
+			fd = stronger(fd, Decision{Kind: Ask, Reason: why})
 		}
 	}
 	return stronger(d, fd)
@@ -364,12 +401,12 @@ func (c *Checker) checkFileOp(d Decision, s subcommand, op string, bases []strin
 func (c *Checker) decideFileOp(op string, args, bases []string, explicitBashAllow bool) Decision {
 	paths := fileOpPaths(op, args)
 	if len(paths) == 0 {
-		return Decision{Ask, op + " without a path argument"}
+		return Decision{Kind: Ask, Reason: op + " without a path argument"}
 	}
 	out := Decision{Kind: Allow}
 	for _, a := range paths {
 		if op == "rm" && c.namesRoot(a, bases) {
-			return Decision{Ask, "rm of the working directory"}
+			return Decision{Kind: Ask, Reason: "rm of the working directory"}
 		}
 		out = stronger(out, c.decideFileArgWithBashAllow(a, bases, explicitBashAllow))
 	}
@@ -466,13 +503,13 @@ func (c *Checker) decideTargetIn(name string, r redirectTarget, base string, glo
 	}
 	switch {
 	case !resolved && out.Kind < Ask:
-		return Decision{Ask, "glob target cannot be resolved inside the working directory"}
+		return Decision{Kind: Ask, Reason: "glob target cannot be resolved inside the working directory"}.withGlob(r.path)
 	case afterLink && out.Kind < Ask && (c.mode != ModeBypass || name == "write"):
-		return Decision{Ask, reasonLink}
+		return Decision{Kind: Ask, Reason: reasonLink}
 	case hasDotDot(r.path) && out.Kind < Ask:
-		return Decision{Ask, "target contains '..'"}
+		return Decision{Kind: Ask, Reason: "target contains '..'"}
 	case r.complexGlob && out.Kind < Ask:
-		return Decision{Ask, "complex glob in target"}
+		return Decision{Kind: Ask, Reason: "complex glob in target"}.withGlob(r.path)
 	}
 	return out
 }
@@ -490,7 +527,7 @@ func stronger(a, b Decision) Decision {
 func (c *Checker) unresolved(name, reason string) Decision {
 	d := c.decide(name, "", false)
 	if d.Kind < Ask && (c.mode != ModeBypass || name == "write") {
-		return Decision{Ask, reason}
+		return Decision{Kind: Ask, Reason: reason}
 	}
 	return d
 }
@@ -535,36 +572,36 @@ func (c *Checker) decide(name, key string, readOnly bool) Decision {
 // (the first is the path for path tools) and whose allow rules on allowKey only.
 func (c *Checker) decideKeys(name string, readOnly bool, allowKey string, keys ...string) Decision {
 	if r, ok := first(c.den, name, keys...); ok {
-		return Decision{Deny, "denied by rule " + r.src}
+		return Decision{Kind: Deny, Reason: "denied by rule " + r.src}
 	}
 	if c.mode == ModePlan && !readOnly {
-		return Decision{Deny, "plan mode is read-only"}
+		return Decision{Kind: Deny, Reason: "plan mode is read-only"}
 	}
 	inside, protected := c.where(name, keys[0])
 	if protected {
-		return Decision{Ask, "writes to a protected path"}
+		return Decision{Kind: Ask, Reason: fmt.Sprintf("protected path (%s): only a human can change it; allow rules do not apply", keys[0])}
 	}
 	if c.mode == ModeBypass {
-		return Decision{Allow, "bypass mode"}
+		return Decision{Kind: Allow, Reason: "bypass mode"}
 	}
 	if r, ok := first(c.ask, name, keys...); ok {
-		return Decision{Ask, "ask rule " + r.src}
+		return Decision{Kind: Ask, Reason: "ask rule " + r.src}
 	}
 	// allow matches only allowKey (the path-qualified form for bash when there is
 	// one, so ./git does not inherit Bash(git *); the resolved path for path tools).
 	if r, ok := first(c.allow, name, allowKey); ok {
-		return Decision{Allow, "allowed by rule " + r.src}
+		return Decision{Kind: Allow, Reason: "allowed by rule " + r.src}
 	}
 	if !inside {
-		return Decision{Ask, "path is outside the working directory"}
+		return Decision{Kind: Ask, Reason: "path is outside the working directory"}
 	}
 	switch {
 	case readOnly:
-		return Decision{Allow, "read-only"}
+		return Decision{Kind: Allow, Reason: "read-only"}
 	case c.mode == ModeAcceptEdits && (name == "edit" || name == "write"):
-		return Decision{Allow, "acceptEdits mode"}
+		return Decision{Kind: Allow, Reason: "acceptEdits mode"}
 	}
-	return Decision{Ask, reasonNoRule}
+	return Decision{Kind: Ask, Reason: reasonNoRule}
 }
 
 // reasonNoRule is the mode default of a call no rule matches.
@@ -626,7 +663,7 @@ func (c *Checker) checkPaths(d Decision, args []string, complexArgs []bool, base
 				continue
 			}
 			if hasGlob(p) {
-				d = c.checkGlobPath(d, p)
+				d = c.checkGlobPath(d, p, a)
 			} else {
 				d = c.checkResolvedPath(d, p)
 			}
@@ -640,9 +677,9 @@ func (c *Checker) checkPaths(d Decision, args []string, complexArgs []bool, base
 		case hasDotDot(a):
 			d = askIfReadOnly(d, "path contains '..'")
 		case globEscapes(a):
-			d = askIfReadOnly(d, "glob path cannot be resolved inside the working directory")
+			d = askIfReadOnly(d, "glob path cannot be resolved inside the working directory").withGlob(a)
 		case complex:
-			d = askIfReadOnly(d, "complex glob in path argument")
+			d = askIfReadOnly(d, "complex glob in path argument").withGlob(a)
 		}
 	}
 	return d
@@ -717,17 +754,19 @@ func globEscapes(p string) bool {
 	return false
 }
 
-func (c *Checker) checkGlobPath(d Decision, p string) Decision {
+// checkGlobPath decides the glob pattern p, which the command was given as arg,
+// so a reason about the pattern names it.
+func (c *Checker) checkGlobPath(d Decision, p, arg string) Decision {
 	matches, err := filepath.Glob(p)
 	if err != nil {
 		d = c.checkResolvedPath(d, p)
 		if d.Kind == Deny {
 			return d
 		}
-		return askIfReadOnly(d, "glob pattern cannot be resolved")
+		return askIfReadOnly(d, "glob pattern cannot be resolved").withGlob(arg)
 	}
 	if len(matches) == 0 {
-		if d = c.checkGlobPrefixes(d, p); d.Kind == Deny {
+		if d = c.checkGlobPrefixes(d, p, arg); d.Kind == Deny {
 			return d
 		}
 		return c.checkResolvedPath(d, p)
@@ -740,11 +779,11 @@ func (c *Checker) checkGlobPath(d Decision, p string) Decision {
 	return d
 }
 
-func (c *Checker) checkGlobPrefixes(d Decision, p string) Decision {
+func (c *Checker) checkGlobPrefixes(d Decision, p, arg string) Decision {
 	for cur := parentRaw(p); hasGlob(cur); {
 		matches, err := filepath.Glob(cur)
 		if err != nil {
-			return askIfReadOnly(d, "glob pattern cannot be resolved")
+			return askIfReadOnly(d, "glob pattern cannot be resolved").withGlob(arg)
 		}
 		for _, m := range matches {
 			if d = c.checkResolvedPath(d, m); d.Kind == Deny {
@@ -764,7 +803,7 @@ func (c *Checker) checkResolvedPath(d Decision, p string) Decision {
 	real := realPath(p, 0)
 	for _, candidate := range []string{p, real} {
 		if r, ok := first(c.den, "read", candidate); ok {
-			return Decision{Deny, "denied by rule " + r.src}
+			return Decision{Kind: Deny, Reason: "denied by rule " + r.src}
 		}
 	}
 	if inside, _ := relTo(c.realRoot, real); !inside {

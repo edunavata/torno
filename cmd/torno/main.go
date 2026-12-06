@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -26,28 +27,37 @@ import (
 	"github.com/edunavata/torno/internal/ui/headless"
 )
 
-func main() { os.Exit(run()) }
+func main() { os.Exit(run(os.Args[1:], os.Stderr)) }
 
-func run() int {
+// run parses args and runs the agent. A bad command line prints to stderr and
+// returns headless.ExitUsage, before anything else is touched.
+func run(args []string, stderr io.Writer) int {
+	fs := flag.NewFlagSet("torno", flag.ContinueOnError)
+	fs.SetOutput(stderr)
 	var (
-		prompt   = flag.String("p", "", "run `task` non-interactively and print the answer")
-		model    = flag.String("model", "", "model alias from config, or a raw id like vendor/name (default: default_model)")
-		maxTurns = flag.Int("max-turns", 0, "model calls per run (0: config max_turns)")
-		format   = flag.String("output-format", headless.FormatText, "output format: text, json or stream-json")
-		debug    = flag.Bool("debug", false, "debug logging")
-		verbose  = flag.Bool("v", false, "print one line per agent event to stderr")
-		quiet    = flag.Bool("quiet", false, "do not print the usage line (text format)")
-		permFlag = flag.String("permission-mode", "", "permission mode: default, acceptEdits, plan or bypass (default: config)")
-		resume   = flag.String("resume", "", "resume session `id`")
-		cont     = flag.Bool("continue", false, "resume the newest session of this directory")
+		prompt   = fs.String("p", "", "run `task` non-interactively and print the answer")
+		model    = fs.String("model", "", "model alias from config, or a raw id like vendor/name (default: default_model)")
+		maxTurns = fs.Int("max-turns", 0, "model calls per run (0: config max_turns)")
+		format   = fs.String("output-format", headless.FormatText, "output format: text, json or stream-json")
+		debug    = fs.Bool("debug", false, "debug logging")
+		verbose  = fs.Bool("v", false, "print one line per agent event to stderr")
+		quiet    = fs.Bool("quiet", false, "do not print the usage line (text format)")
+		permFlag = fs.String("permission-mode", "", "permission mode: default, acceptEdits, plan or bypass (default: config)")
+		resume   = fs.String("resume", "", "resume session `id`")
+		cont     = fs.Bool("continue", false, "resume the newest session of this directory")
 		allow    stringList
 	)
-	flag.Var(&allow, "allow", "allow `rule` without asking, e.g. \"Bash(go test *)\" (repeatable)")
-	flag.BoolVar(verbose, "verbose", false, "print one line per agent event to stderr")
-	flag.Parse()
+	fs.Var(&allow, "allow", "allow `rule` without asking, e.g. \"Bash(go test *)\" (repeatable)")
+	fs.BoolVar(verbose, "verbose", false, "print one line per agent event to stderr")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return headless.ExitOK
+		}
+		return headless.ExitUsage // the flag package already printed the problem
+	}
 	if *prompt == "" || !validFormat(*format) {
-		fmt.Fprintln(os.Stderr, "usage: torno -p task [--model alias] [--max-turns n] [--output-format text|json|stream-json] [--allow rule] [--permission-mode m] [--resume id | --continue] [--debug] [--quiet] [-v]")
-		return 2
+		fmt.Fprintln(stderr, "usage: torno -p task [--model alias] [--max-turns n] [--output-format text|json|stream-json] [--allow rule] [--permission-mode m] [--resume id | --continue] [--debug] [--quiet] [-v]")
+		return headless.ExitUsage
 	}
 
 	cwd, err := os.Getwd()

@@ -23,12 +23,14 @@ const (
 
 // Exit codes. They follow the run's end reason only: a denied permission is
 // counted, never signalled, so no run reaches ExitPermissionDenied today.
-// ExitCancelled follows the SIGINT convention.
+// ExitCancelled follows the SIGINT convention; ExitUsage is EX_USAGE, returned
+// by cmd/torno for a bad command line (never by Run, which starts after one).
 const (
 	ExitOK               = 0
 	ExitError            = 1
 	ExitMaxTurns         = 2
 	ExitPermissionDenied = 3
+	ExitUsage            = 64
 	ExitCancelled        = 130
 )
 
@@ -101,8 +103,12 @@ func Run(ctx context.Context, w, summary io.Writer, format string, verbose *Verb
 			slog.Info("compacted history", "before_tokens", e.Before, "after_tokens", e.After)
 		case agent.PermissionRequest:
 			// Nobody can approve in -p mode: refuse, and tell the model why.
-			slog.Info("permission denied in -p mode", "tool", e.Call.Name)
-			e.Reply <- agent.Decision{Deny: true, Reason: "requires approval, which is not available in -p mode; it needs an allow rule"}
+			reason := e.Reason
+			if reason == "" {
+				reason = "requires approval, which is not available in -p mode"
+			}
+			slog.Info("permission denied in -p mode", "tool", e.Call.Name, "reason", reason)
+			e.Reply <- agent.Decision{Deny: true, Reason: reason}
 			denials++
 		case agent.Retry:
 			if e.Discarded {

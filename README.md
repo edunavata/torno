@@ -125,9 +125,12 @@ The final `result` object carries `type`, `subtype`, `is_error`, `result`, `erro
 | --- | --- |
 | `0` | Success. |
 | `1` | Run or setup error. |
-| `2` | Max turns reached. Also returned for a command-line usage error. |
+| `2` | Max turns reached. Only that. |
 | `3` | Permission denied — reserved; no run reaches it today (denials are counted in `num_denials` instead). |
+| `64` | Command-line usage error (`EX_USAGE`): unknown flag, bad value, missing `-p` task, bad `--output-format`. |
 | `130` | Cancelled (SIGINT/SIGTERM). |
+
+In `-p` mode a call that needs approval is refused, and the tool error the model sees names the cause, e.g. `subcommand "cat ~/x": path outside project root`.
 
 ## Evaluation
 
