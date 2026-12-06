@@ -179,6 +179,26 @@ func TestSystemPromptSaysEditTools(t *testing.T) {
 	}
 }
 
+// TestSystemPromptSaysReadBeforeEdit checks that the fixed prompt tells the
+// model to read a file with the read tool before editing it, and that reading
+// it through bash does not count: otherwise the edit tool refuses the call (the
+// session has no read to compare the file against) and the turn is wasted.
+func TestSystemPromptSaysReadBeforeEdit(t *testing.T) {
+	reg := tool.NewRegistry()
+	if err := reg.Register(okTool("read")); err != nil {
+		t.Fatal(err)
+	}
+	want := "- Read a file with the read tool before editing it; reading it through bash does not count."
+	got := SystemPrompt(reg, "")
+	if !strings.Contains(got, want) {
+		t.Errorf("system prompt lacks %q:\n%s", want, got)
+	}
+	// The instruction is fixed text: a project instruction does not change it.
+	if withInstr := SystemPrompt(reg, "RULE-X"); !strings.Contains(withInstr, want) {
+		t.Errorf("system prompt with instructions lacks %q:\n%s", want, withInstr)
+	}
+}
+
 // toolsJSON is the tool definitions of a request as the provider serializes them.
 func toolsJSON(t *testing.T, r llm.Request) string {
 	t.Helper()

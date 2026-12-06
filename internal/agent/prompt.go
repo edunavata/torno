@@ -20,6 +20,7 @@ Rules:
 - Read the relevant code before answering questions about it. Never guess file contents.
 - Use the tools to explore: glob to find files, grep to search, read to open them.
 - Change files only with the edit and write tools; bash cannot write files (no redirects, sed -i, python, cat > f).
+- Read a file with the read tool before editing it; reading it through bash does not count.
 - Be concise: answer directly, no preamble or recap.
 - If a tool fails, read the error and try a different approach.
 - Stop once the task is answered.`

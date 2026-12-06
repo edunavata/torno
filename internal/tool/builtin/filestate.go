@@ -57,7 +57,7 @@ func (s *FileState) verify(path string, data []byte) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("%s has not been read in this session; read it before changing it", path)
+	return fmt.Errorf("%s has not been read in this session; read it before changing it; use the read tool on it first", path)
 }
 
 // realFile follows symlinks so state and writes use the file that really exists.

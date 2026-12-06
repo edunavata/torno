@@ -41,7 +41,7 @@ From a clone, `make check` runs exactly what CI runs (gofmt, vet, build for Linu
 
 | Flag | Meaning |
 | --- | --- |
-| `-p <task>` | Required. Run non-interactively and print the answer. |
+| `-p <task>` | Required. Run non-interactively and print the answer. The task is the value of `-p` and nothing may follow it: a stray argument, or a value that looks like a flag (`torno -p -v "task"`), is a usage error (exit 64) naming the argument. |
 | `--model <alias\|vendor/name>` | Model alias from config, or a raw id (default: `default_model`). |
 | `--max-turns <n>` | Model calls per run (0: config `max_turns`). |
 | `--max-cost <usd>` | Dollar budget per run (0: config `max_cost`; unlimited if unset). Stops before the next model call; exit code 3. |

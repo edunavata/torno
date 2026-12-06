@@ -331,6 +331,40 @@ func TestWrite(t *testing.T) {
 	})
 }
 
+// TestUnreadErrorNamesTheReadTool checks the error a model gets when it changes
+// a file the session never read with the read tool: it must say so and name the
+// read tool, because a model that only saw the file through bash tends to retry
+// the same edit, or to read it through bash again, instead of calling read.
+func TestUnreadErrorNamesTheReadTool(t *testing.T) {
+	const want = "; use the read tool on it first"
+	tests := []struct {
+		name string
+		tool func(root string) tool.Tool
+		in   string
+	}{
+		{"edit", func(root string) tool.Tool { return NewEdit(root, NewFileState(), nil) },
+			`{"path":"f.txt","old_string":"old","new_string":"new"}`},
+		{"write", func(root string) tool.Tool { return NewWrite(root, NewFileState(), nil) },
+			`{"path":"f.txt","content":"new"}`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			p := put(t, root, "f.txt", "old")
+			res := run(t, tc.tool(root), tc.in)
+			if !res.IsError {
+				t.Fatalf("result = %+v, want an error", res)
+			}
+			if !strings.Contains(res.Content, "has not been read in this session") || !strings.HasSuffix(res.Content, want) {
+				t.Errorf("result = %q, want it to end with %q", res.Content, want)
+			}
+			if got := get(t, p); got != "old" {
+				t.Errorf("file = %q, want it untouched", got)
+			}
+		})
+	}
+}
+
 func TestEditWritePermissionKey(t *testing.T) {
 	for _, tl := range []tool.Tool{NewEdit("/work", nil, nil), NewWrite("/work", nil, nil)} {
 		if got := tl.PermissionKey(json.RawMessage(`{"path":"a/../b.go"}`)); got != "/work/b.go" {

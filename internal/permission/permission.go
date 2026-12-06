@@ -243,9 +243,13 @@ func (c *Checker) Check(call llm.ToolCall) Decision {
 	// later file operation asks. Direct literal cd targets also add bases below.
 	afterCd := false
 	for _, s := range subcommands(key) {
-		d := c.checkSubcommand(s, bases, afterLink, afterCd).withSubcommand(s.text)
-		if d.Kind > out.Kind || out.Reason == "" {
-			out = d
+		d := c.checkSubcommand(s, bases, afterLink, afterCd)
+		// A write redirect names the edit where the command's own plain mode
+		// default ("no rule allows this call") does not, so it replaces that
+		// default when the two ask alike: `echo x > f` asks for the write.
+		plain, own := modeDefault(d), false
+		if d = d.withSubcommand(s.text); d.Kind > out.Kind || out.Reason == "" {
+			out, own = d, true
 		}
 		for _, r := range s.reads {
 			if rd := c.decideRedirect("read", r, bases, afterLink).withSubcommand(s.text); rd.Kind > out.Kind || out.Reason == "" {
@@ -253,7 +257,8 @@ func (c *Checker) Check(call llm.ToolCall) Decision {
 			}
 		}
 		for _, w := range s.writes {
-			if wd := c.decideRedirect("write", w, bases, afterLink).withSubcommand(s.text); wd.Kind > out.Kind || out.Reason == "" {
+			wd := c.decideRedirect("write", w, bases, afterLink).withSubcommand(s.text)
+			if wd.Kind > out.Kind || out.Reason == "" || (own && plain && wd.Kind == out.Kind) {
 				out = wd
 			}
 		}
@@ -348,7 +353,7 @@ func (c *Checker) decideFileArgWithBashAllow(r string, bases []string, explicitB
 	out := Decision{Kind: Allow}
 	for _, base := range bases {
 		d := c.decideTargetIn("write", redirectTarget{path: r}, base, true, false)
-		if d.Kind == Ask && d.Reason == reasonNoRule {
+		if modeDefault(d) {
 			d = Decision{Kind: Allow, Reason: "explicit Bash allow"}
 		}
 		out = stronger(out, d)
@@ -600,12 +605,27 @@ func (c *Checker) decideKeys(name string, readOnly bool, allowKey string, keys .
 		return Decision{Kind: Allow, Reason: "read-only"}
 	case c.mode == ModeAcceptEdits && (name == "edit" || name == "write"):
 		return Decision{Kind: Allow, Reason: "acceptEdits mode"}
+	case slices.Contains(writeTools, name):
+		return Decision{Kind: Ask, Reason: reasonNoEdits}
 	}
 	return Decision{Kind: Ask, Reason: reasonNoRule}
 }
 
+// modeDefault reports whether d is the plain mode default of a call no rule
+// matches: the ask a mode or an explicit allow rule may still replace. A write
+// target asks with reasonNoEdits instead of reasonNoRule, so both count.
+func modeDefault(d Decision) bool {
+	return d.Kind == Ask && (d.Reason == reasonNoRule || d.Reason == reasonNoEdits)
+}
+
 // reasonNoRule is the mode default of a call no rule matches.
 const reasonNoRule = "no rule allows this call"
+
+// reasonNoEdits is the mode default of a write (the edit and write tools, or
+// the target of a bash write redirect): the mode forbids the edit, so the same
+// write retried through bash fails the same way and only the user can lift it
+// (a rule, or another mode).
+const reasonNoEdits = "edits are not allowed in this permission mode; do not retry through bash, ask the user"
 
 // reasonLink is why a file operation, or the path arguments of a read-only
 // command, ask after an earlier subcommand that can leave a link behind (ln,

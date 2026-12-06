@@ -485,7 +485,9 @@ func readOnlyCmd(args []string) bool {
 		case "rev-parse":
 			return true
 		case "branch":
-			return len(rest) == 1 || onlyBranchListFlags(rest[1:])
+			return len(rest) == 1 || onlyBranchListFlags(rest[1:]) || onlyBranchContainsArgs(rest[1:])
+		case "merge-base":
+			return onlyIsAncestorArgs(rest[1:])
 		}
 		return false
 	case "go":
@@ -521,6 +523,25 @@ func onlyBranchListFlags(args []string) bool {
 	return !slices.ContainsFunc(args, func(a string) bool {
 		return !slices.Contains(branchListFlags, a)
 	})
+}
+
+// onlyBranchContainsArgs reports whether args (the words after `git branch`) are
+// exactly --contains REV: it lists the branches that carry REV and changes
+// nothing. Only that exact shape is read-only, like the listing flags above: any
+// other word (--contains=A, -a --contains A, --contains A B) or a rev that looks
+// like a flag is not on the list, so the caller asks.
+func onlyBranchContainsArgs(args []string) bool {
+	return len(args) == 2 && args[0] == "--contains" && args[1] != "" && !strings.HasPrefix(args[1], "-")
+}
+
+// onlyIsAncestorArgs reports whether args (the words after `git merge-base`) are
+// exactly --is-ancestor A B: it answers with the exit status alone. Only that
+// exact shape is read-only; any other word (a bare `git merge-base A B`, --all,
+// --octopus, an extra rev) is not on the list, so the caller asks.
+func onlyIsAncestorArgs(args []string) bool {
+	return len(args) == 3 && args[0] == "--is-ancestor" &&
+		args[1] != "" && !strings.HasPrefix(args[1], "-") &&
+		args[2] != "" && !strings.HasPrefix(args[2], "-")
 }
 
 // fileOps are the bash commands whose arguments name the files they write: each

@@ -75,6 +75,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if *prompt == "" {
 		return usageError(stderr, errors.New("-p TASK is required"))
 	}
+	// -p takes the next argument as its value, so `torno -p -v "task"` would run
+	// "-v" as the prompt and drop "task": refuse a value that looks like a flag,
+	// and refuse any argument left over after the prompt.
+	if strings.HasPrefix(*prompt, "-") {
+		return usageError(stderr, fmt.Errorf("-p value %q looks like a flag; put the prompt right after -p", *prompt))
+	}
+	if rest := fs.Args(); len(rest) > 0 {
+		return usageError(stderr, fmt.Errorf("unexpected argument %q; the task is the value of -p, with nothing after it", rest[0]))
+	}
 	if *maxCost < 0 {
 		return usageError(stderr, fmt.Errorf("invalid --max-cost %v: must be >= 0", *maxCost))
 	}

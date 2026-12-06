@@ -323,6 +323,47 @@ func TestGitBranchReadOnly(t *testing.T) {
 	}
 }
 
+// TestGitHistoryReadOnly checks the two extra read-only shapes: `git merge-base
+// --is-ancestor A B` and `git branch --contains REV`. Only those exact shapes
+// pass; every other word, a flag-like rev included, asks.
+func TestGitHistoryReadOnly(t *testing.T) {
+	cwd := t.TempDir()
+	tests := []struct {
+		name string
+		cmd  string
+		want Kind
+	}{
+		{"is-ancestor answers with the exit status", "git merge-base --is-ancestor main HEAD", Allow},
+		{"is-ancestor takes two revs", "git merge-base --is-ancestor v1.0 v2.0", Allow},
+		{"is-ancestor with one rev asks", "git merge-base --is-ancestor main", Ask},
+		{"is-ancestor with three revs asks", "git merge-base --is-ancestor a b c", Ask},
+		{"is-ancestor with a flag-like rev asks", "git merge-base --is-ancestor --all b", Ask},
+		{"is-ancestor with an extra option asks", "git merge-base --is-ancestor --octopus a b", Ask},
+		{"is-ancestor= form asks", "git merge-base --is-ancestor=a b", Ask},
+		{"a bare merge-base asks", "git merge-base main HEAD", Ask},
+		{"merge-base --all asks", "git merge-base --all", Ask},
+		{"merge-base --fork-point asks", "git merge-base --fork-point main", Ask},
+		{"merge-base with a dynamic rev asks", "git merge-base --is-ancestor $(id) HEAD", Ask},
+		{"contains lists the branches with the rev", "git branch --contains HEAD", Allow},
+		{"contains takes a named rev", "git branch --contains v1.0", Allow},
+		{"contains= form asks", "git branch --contains=HEAD", Ask},
+		{"contains with a flag-like rev asks", "git branch --contains --all", Ask},
+		{"contains with two revs asks", "git branch --contains a b", Ask},
+		{"contains combined with a listing flag asks", "git branch -a --contains HEAD", Ask},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := New(ModeDefault, registry(t), cwd)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := c.Check(call("bash", bashCall(tc.cmd))); got.Kind != tc.want {
+				t.Errorf("Check(%q) = %v (%s), want %v", tc.cmd, got.Kind, got.Reason, tc.want)
+			}
+		})
+	}
+}
+
 func TestDotDotAfterSymlinkAsks(t *testing.T) {
 	cwd, outside := t.TempDir(), t.TempDir()
 	mustWrite(t, filepath.Join(cwd, "sub", "b"))

@@ -76,6 +76,46 @@ func TestHelpListsAllExitCodes(t *testing.T) {
 	}
 }
 
+// TestStrayArgumentAfterPromptIsUsageError checks the two ways a command line
+// can carry more than the task: a -p value that looks like a flag (Go's flag
+// package would take "-v" as the task of `torno -p -v "task"` and drop "task"),
+// and any argument left over after the prompt (parsing stops at the first
+// non-flag word, so `torno -p "task" extra` would silently ignore "extra").
+// Both are usage errors naming the argument, and neither touches the model.
+func TestStrayArgumentAfterPromptIsUsageError(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("OPENROUTER_API_KEY", "")
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"prompt that looks like a flag", []string{"-p", "-v", "task"},
+			`torno: -p value "-v" looks like a flag; put the prompt right after -p`},
+		{"long prompt that looks like a flag", []string{"-p", "--model=x", "task"},
+			`torno: -p value "--model=x" looks like a flag; put the prompt right after -p`},
+		{"argument after the prompt", []string{"-p", "task", "extra"},
+			`torno: unexpected argument "extra"; the task is the value of -p, with nothing after it`},
+		{"first of two arguments after the prompt", []string{"-p", "task", "one", "two"},
+			`torno: unexpected argument "one"; the task is the value of -p, with nothing after it`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var stdout, stderr strings.Builder
+			if got := run(tt.args, &stdout, &stderr); got != headless.ExitUsage {
+				t.Fatalf("run(%q) = %d, want 64; stderr: %s", tt.args, got, stderr.String())
+			}
+			want := tt.want + "\nrun 'torno -h' for usage\n"
+			if stderr.String() != want {
+				t.Errorf("stderr = %q, want %q", stderr.String(), want)
+			}
+			if stdout.Len() != 0 {
+				t.Errorf("stdout = %q, want empty", stdout.String())
+			}
+		})
+	}
+}
+
 func TestUnknownFlagEchoesToken(t *testing.T) {
 	tests := []struct {
 		name string

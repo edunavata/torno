@@ -120,6 +120,74 @@ func TestDenialReasonNamesSubcommand(t *testing.T) {
 	})
 }
 
+// TestWriteModeDefaultReason checks the message the model gets for an edit or a
+// write that no rule matches in the default mode: it must name the mode as the
+// cause and warn against retrying through bash, which the engine would deny the
+// same way. The plain "no rule allows this call" stays for every other tool.
+func TestWriteModeDefaultReason(t *testing.T) {
+	cwd := t.TempDir()
+	const want = reasonNoEdits
+	if want != "edits are not allowed in this permission mode; do not retry through bash, ask the user" {
+		t.Fatalf("reasonNoEdits = %q, want the wording the model is told", want)
+	}
+	for _, name := range []string{"edit", "write"} {
+		t.Run(name, func(t *testing.T) {
+			c, err := New(ModeDefault, registry(t), cwd)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := c.Check(call(name, mustJSONPath(t, filepath.Join(cwd, "a.go"))))
+			if got.Kind != Ask {
+				t.Fatalf("Check(%s) = %v (%s), want ask", name, got.Kind, got.Message())
+			}
+			if got.Reason != want {
+				t.Errorf("Check(%s) reason = %q, want %q", name, got.Reason, want)
+			}
+			if got.Message() != want {
+				t.Errorf("Check(%s) message = %q, want %q", name, got.Message(), want)
+			}
+			if strings.Contains(got.Message(), reasonNoRule) {
+				t.Errorf("Check(%s) = %q, want the edit hint instead of the plain mode default", name, got.Message())
+			}
+		})
+	}
+
+	t.Run("bash write redirect", func(t *testing.T) {
+		c, err := New(ModeDefault, registry(t), cwd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := c.Check(call("bash", bashCall("echo x > out.txt")))
+		if got.Kind != Ask || !strings.Contains(got.Message(), want) {
+			t.Errorf("Check(echo x > out.txt) = %v (%s), want ask with %q", got.Kind, got.Message(), want)
+		}
+	})
+
+	t.Run("an allow rule still wins", func(t *testing.T) {
+		c, err := New(ModeDefault, registry(t), cwd, Rules{Allow: []string{"Edit", "Write"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"edit", "write"} {
+			got := c.Check(call(name, mustJSONPath(t, filepath.Join(cwd, "a.go"))))
+			if got.Kind != Allow {
+				t.Errorf("Check(%s) = %v (%s), want the allow rule to decide it", name, got.Kind, got.Message())
+			}
+		}
+	})
+
+	t.Run("other tools keep the plain reason", func(t *testing.T) {
+		c, err := New(ModeDefault, registry(t), cwd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := c.Check(call("bash", bashCall("go build")))
+		if got.Kind != Ask || got.Reason != reasonNoRule {
+			t.Errorf("Check(go build) = %v (%q), want ask with %q", got.Kind, got.Reason, reasonNoRule)
+		}
+	})
+}
+
 func TestProtectedPathReasonText(t *testing.T) {
 	cwd := t.TempDir()
 	protected := filepath.Join(cwd, ".git", "config")
