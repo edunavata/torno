@@ -41,7 +41,7 @@ func TestVerboseWritesStderrOnly(t *testing.T) {
 	if want := 5; len(lines) != want { // text, tool call, tool result, usage, result
 		t.Fatalf("stdout lines = %d, want %d:\n%s", len(lines), want, stdout.String())
 	}
-	for _, s := range []string{"assistant:", "▸", "✓", "usage in="} {
+	for _, s := range []string{"assistant:", "▸", "✓", "turn 1 in="} {
 		if strings.Contains(stdout.String(), s) {
 			t.Errorf("stdout contains the verbose text %q:\n%s", s, stdout.String())
 		}
@@ -49,7 +49,8 @@ func TestVerboseWritesStderrOnly(t *testing.T) {
 
 	// The lines went to stderr instead.
 	got := stderr.String()
-	for _, want := range []string{"assistant: hello", "▸ tool bash echo hi", "✓ tool", "usage in=1 out=2"} {
+	for _, want := range []string{"assistant: hello", "▸ tool bash echo hi", "✓ tool",
+		"turn 1 in=0 out=0 cached=0 cost=$0.0000", "end stop, 1 turns, $0.0001"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("stderr = %q, want %q", got, want)
 		}
@@ -151,7 +152,7 @@ func TestVerboseTruncates(t *testing.T) {
 		"fallback a -> b ($2.00 -> $0.20 per 1M): " + cut,
 		"compacted 1000 -> 200 tokens",
 		"error: " + cut,
-		"usage in=1 out=0 cached=0 cost=$0.0012",
+		"end stop, 0 turns, $0.0012",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("stderr = %q, want %q", got, want)
@@ -181,6 +182,73 @@ func TestVerboseResultLineHasToolName(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("stderr = %q, want %q", got, want)
 		}
+	}
+}
+
+// TestVerboseTurnLines checks the start line, one line per model call and the
+// end line: the usage of each call is printed as it happens, not only its total.
+func TestVerboseTurnLines(t *testing.T) {
+	var stderr bytes.Buffer
+	v := NewVerbose(&stderr, false)
+	v.Start("acme/model", "/tmp/s.jsonl")
+	run := events(
+		agent.UsageUpdate{Usage: llm.Usage{InputTokens: 10, OutputTokens: 5, CachedTokens: 2, CostUSD: 0.001}},
+		agent.UsageUpdate{Usage: llm.Usage{InputTokens: 20, OutputTokens: 7, CachedTokens: 3, CostUSD: 0.002}},
+		agent.TurnEnd{Usage: llm.Usage{CostUSD: 0.003}, Reason: "stop"},
+	)
+	if code := Run(context.Background(), &bytes.Buffer{}, nil, FormatText, v,
+		run, "p", "m", "sid", "sp"); code != ExitOK {
+		t.Fatalf("exit = %d, want %d", code, ExitOK)
+	}
+
+	got := stderr.String()
+	for _, want := range []string{
+		"model=acme/model session=/tmp/s.jsonl",
+		"turn 1 in=10 out=5 cached=2 cost=$0.0010",
+		"turn 2 in=20 out=7 cached=3 cost=$0.0020",
+		"end stop, 2 turns, $0.0030",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("stderr = %q, want %q", got, want)
+		}
+	}
+	if strings.Contains(got, "usage in=") {
+		t.Errorf("stderr still has the old usage line:\n%s", got)
+	}
+}
+
+// TestVerboseDeniedReason checks that a denied call shows the tool, the call
+// text and why it was denied, and falls back to a default reason when the
+// request carries none.
+func TestVerboseDeniedReason(t *testing.T) {
+	tests := []struct {
+		name   string
+		reason string
+		want   string
+	}{
+		{
+			"with reason",
+			`subcommand "rm -rf x": not allowed in acceptEdits`,
+			`✗ denied bash rm -rf x: subcommand "rm -rf x": not allowed in acceptEdits`,
+		},
+		{
+			"without reason",
+			"",
+			"✗ denied bash rm -rf x: requires approval (-p mode)",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var stderr bytes.Buffer
+			v := NewVerbose(&stderr, false)
+			v.event(agent.PermissionRequest{
+				Call:   llm.ToolCall{Name: "bash", Input: json.RawMessage(`{"command":"rm -rf x"}`)},
+				Reason: tt.reason,
+			})
+			if !strings.Contains(stderr.String(), tt.want) {
+				t.Errorf("stderr = %q, want %q", stderr.String(), tt.want)
+			}
+		})
 	}
 }
 

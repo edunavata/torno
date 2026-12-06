@@ -35,6 +35,7 @@ const (
 type Verbose struct {
 	w     io.Writer
 	color bool // wrap the lines in ANSI colors; only for a TTY
+	turns int  // model calls finished so far, counted by UsageUpdate
 	kind  string
 	buf   strings.Builder
 	names map[string]string // tool call id to name, filled by ToolCallStart
@@ -46,8 +47,17 @@ func NewVerbose(w io.Writer, color bool) *Verbose {
 	return &Verbose{w: w, color: color}
 }
 
-// event prints ev. Events internal to the loop and UsageUpdate, whose total is
-// reported at the turn end, have no line of their own.
+// Start writes the run's first line, naming the model and the session file so
+// the reader knows where the run went. It is a no-op on a nil Verbose.
+func (v *Verbose) Start(model, sessionPath string) {
+	if v == nil {
+		return
+	}
+	v.line("", "model=%s session=%s", model, sessionPath)
+}
+
+// event prints ev. Events internal to the loop have no line of their own; a
+// UsageUpdate prints the usage of that one model call.
 func (v *Verbose) event(ev agent.Event) {
 	if v == nil {
 		return
@@ -57,6 +67,12 @@ func (v *Verbose) event(ev agent.Event) {
 		v.delta("assistant", e.Text)
 	case agent.ReasoningDelta:
 		v.delta("reasoning", e.Text)
+	case agent.UsageUpdate:
+		v.flush()
+		v.turns++
+		u := e.Usage
+		v.line("", "turn %d in=%d out=%d cached=%d cost=$%.4f",
+			v.turns, u.InputTokens, u.OutputTokens, u.CachedTokens, u.CostUSD)
 	case agent.ToolCallStart:
 		v.flush()
 		if e.Call.ID != "" && e.Call.Name != "" {
@@ -86,7 +102,11 @@ func (v *Verbose) event(ev agent.Event) {
 		// Nobody can approve in -p mode, so the request is always answered with a
 		// denial; this line is that denial as it happens.
 		v.flush()
-		v.line(colorRed, "✗ denied %s", e.Call.Name)
+		reason := e.Reason
+		if reason == "" {
+			reason = "requires approval (-p mode)"
+		}
+		v.line(colorRed, "✗ denied %s %s: %s", e.Call.Name, callText(e.Call), clip(reason))
 	case agent.Retry:
 		if e.Discarded {
 			v.discard()
@@ -107,9 +127,11 @@ func (v *Verbose) event(ev agent.Event) {
 		v.line(colorMagenta, "compacted %d -> %d tokens", e.Before, e.After)
 	case agent.TurnEnd:
 		v.flush()
-		u := e.Usage
-		v.line("", "usage in=%d out=%d cached=%d cost=$%.4f",
-			u.InputTokens, u.OutputTokens, u.CachedTokens, u.CostUSD)
+		color := colorRed
+		if e.Reason == "stop" {
+			color = colorGreen
+		}
+		v.line(color, "end %s, %d turns, $%.4f", e.Reason, v.turns, e.Usage.CostUSD)
 	case agent.Error:
 		v.flush()
 		v.line(colorRed, "error: %s", clip(errText(e.Err)))

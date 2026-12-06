@@ -77,11 +77,11 @@ type modelsOptions struct {
 
 // parseModels reads the `torno models` command line. A bad command line is an
 // error and the caller exits with headless.ExitUsage; flag.ErrHelp is returned
-// unchanged.
-func parseModels(args []string, stderr io.Writer) (modelsOptions, error) {
+// unchanged. The flag package writes nothing: modelsCmd prints the diagnostics.
+func parseModels(args []string) (modelsOptions, error) {
 	var o modelsOptions
 	fs := flag.NewFlagSet("torno models", flag.ContinueOnError)
-	fs.SetOutput(stderr)
+	fs.SetOutput(io.Discard)
 	fs.BoolVar(&o.free, "free", false, "only models priced at $0 or with a :free id")
 	fs.Float64Var(&o.maxPrice, "max-price", 0, "only models at most `X` dollars per 1M input tokens")
 	fs.StringVar(&o.search, "search", "", "only models whose id contains `S` (case-insensitive)")
@@ -90,7 +90,7 @@ func parseModels(args []string, stderr io.Writer) (modelsOptions, error) {
 	fs.BoolVar(&o.json, "json", false, "print the rows as JSON")
 	fs.BoolVar(&o.configView, "config", false, "list the models of the merged config instead of the catalog")
 	fs.BoolVar(&o.refresh, "refresh", false, "download the model list instead of using the cache")
-	fs.Usage = func() { fmt.Fprint(stderr, modelsUsage) }
+	fs.Usage = func() {}
 	if err := fs.Parse(args); err != nil {
 		return o, err
 	}
@@ -114,13 +114,14 @@ func parseModels(args []string, stderr io.Writer) (modelsOptions, error) {
 // modelsCmd runs the `torno models` subcommand. Everything the listing needs
 // comes from the merged config and the catalog cache.
 func modelsCmd(args []string, stdout, stderr io.Writer) int {
-	opt, err := parseModels(args, stderr)
+	opt, err := parseModels(args)
 	switch {
 	case errors.Is(err, flag.ErrHelp):
+		fmt.Fprint(stdout, modelsUsage)
 		return headless.ExitOK
 	case err != nil:
 		fmt.Fprintf(stderr, "torno models: %v\n", err)
-		fmt.Fprint(stderr, modelsUsage)
+		fmt.Fprintln(stderr, "run 'torno models -h' for usage")
 		return headless.ExitUsage
 	}
 	cwd, err := os.Getwd()

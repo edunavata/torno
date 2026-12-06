@@ -313,12 +313,47 @@ func TestModelsUsageExit64(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var stderr strings.Builder
-			if got := run(tt.args, &stderr); got != tt.want {
+			var stdout, stderr strings.Builder
+			if got := run(tt.args, &stdout, &stderr); got != tt.want {
 				t.Fatalf("run(%q) = %d, want %d; stderr: %s", tt.args, got, tt.want, stderr.String())
 			}
-			if tt.want == headless.ExitUsage && !strings.Contains(stderr.String(), "usage:") {
-				t.Errorf("usage error printed no usage: %q", stderr.String())
+			if tt.want == headless.ExitUsage && !strings.Contains(stderr.String(), "run 'torno models -h' for usage") {
+				t.Errorf("usage error printed no hint: %q", stderr.String())
+			}
+			if tt.want == headless.ExitOK && !strings.Contains(stdout.String(), "usage:") {
+				t.Errorf("models -h printed no usage to stdout: %q", stdout.String())
+			}
+		})
+	}
+}
+
+// TestModelsBadFlagPrintsOnce checks that a bad `torno models` command line
+// prints exactly one error line and the hint, with no flag dump.
+func TestModelsBadFlagPrintsOnce(t *testing.T) {
+	tests := []struct {
+		name    string
+		args    []string
+		wantErr string
+	}{
+		{"unknown flag", []string{"models", "--nope"}, "flag provided but not defined: -nope"},
+		{"bad price", []string{"models", "--max-price", "cheap"}, `invalid value "cheap" for flag -max-price`},
+		{"unexpected argument", []string{"models", "extra"}, `unexpected argument "extra"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var stdout, stderr strings.Builder
+			if got := run(tt.args, &stdout, &stderr); got != headless.ExitUsage {
+				t.Fatalf("run(%q) = %d, want %d", tt.args, got, headless.ExitUsage)
+			}
+			lines := strings.Split(strings.TrimSuffix(stderr.String(), "\n"), "\n")
+			if len(lines) != 2 {
+				t.Fatalf("stderr lines = %d, want 2:\n%s", len(lines), stderr.String())
+			}
+			if !strings.Contains(lines[0], tt.wantErr) {
+				t.Errorf("stderr line 1 = %q, want it to contain %q", lines[0], tt.wantErr)
+			}
+			if strings.Contains(stderr.String(), "--refresh") {
+				t.Errorf("stderr repeats the flag dump:\n%s", stderr.String())
 			}
 		})
 	}

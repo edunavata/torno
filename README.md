@@ -131,6 +131,8 @@ The final `result` object carries `type`, `subtype`, `is_error`, `result`, `erro
 | `64` | Command-line usage error (`EX_USAGE`): unknown flag, bad value, missing `-p` task, bad `--output-format`. |
 | `130` | Cancelled (SIGINT/SIGTERM). |
 
+`torno -h` prints the usage to stdout and exits 0 (`torno models -h` for the subcommand). A bad command line prints one error line and `run 'torno -h' for usage` to stderr and exits 64, with no flag dump.
+
 In `-p` mode a call that needs approval is refused, and the tool error the model sees names the cause, e.g. `subcommand "cat ~/x": path outside project root`.
 
 ## Evaluation

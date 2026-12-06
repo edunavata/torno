@@ -27,17 +27,18 @@ import (
 	"github.com/edunavata/torno/internal/ui/headless"
 )
 
-func main() { os.Exit(run(os.Args[1:], os.Stderr)) }
+func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
-// run parses args and runs the agent. A bad command line prints to stderr and
-// returns headless.ExitUsage, before anything else is touched. The only
-// subcommand is "models", which lists the catalog or the configured models.
-func run(args []string, stderr io.Writer) int {
+// run parses args and runs the agent. A bad command line prints one error line
+// and a hint to stderr and returns headless.ExitUsage, before anything else is
+// touched. The only subcommand is "models", which lists the catalog or the
+// configured models.
+func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "models" {
-		return modelsCmd(args[1:], os.Stdout, stderr)
+		return modelsCmd(args[1:], stdout, stderr)
 	}
 	fs := flag.NewFlagSet("torno", flag.ContinueOnError)
-	fs.SetOutput(stderr)
+	fs.SetOutput(io.Discard)
 	var (
 		prompt   = fs.String("p", "", "run `task` non-interactively and print the answer")
 		model    = fs.String("model", "", "model alias from config, or a raw id like vendor/name (default: default_model)")
@@ -52,17 +53,20 @@ func run(args []string, stderr io.Writer) int {
 		allow    stringList
 	)
 	fs.Var(&allow, "allow", "allow `rule` without asking, e.g. \"Bash(go test *)\" (repeatable)")
-	fs.BoolVar(verbose, "verbose", false, "print one line per agent event to stderr")
+	fs.BoolVar(verbose, "verbose", false, "alias of -v")
+	fs.Usage = func() {}
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
+			printHelp(stdout, fs)
 			return headless.ExitOK
 		}
-		return headless.ExitUsage // the flag package already printed the problem
+		return usageError(stderr, err)
 	}
-	if *prompt == "" || !validFormat(*format) {
-		fmt.Fprintln(stderr, "usage: torno -p task [--model alias] [--max-turns n] [--output-format text|json|stream-json] [--allow rule] [--permission-mode m] [--resume id | --continue] [--debug] [--quiet] [-v]")
-		fmt.Fprintln(stderr, "       torno models [--free] [--max-price X] [--search S] [--cache] [--batch] [--json] [--refresh] | --config")
-		return headless.ExitUsage
+	if *prompt == "" {
+		return usageError(stderr, errors.New("-p TASK is required"))
+	}
+	if !validFormat(*format) {
+		return usageError(stderr, fmt.Errorf("invalid --output-format %q: want text, json or stream-json", *format))
 	}
 
 	cwd, err := os.Getwd()
@@ -101,21 +105,43 @@ func run(args []string, stderr io.Writer) int {
 		permMode: *permFlag, allow: allow,
 	})
 	if err != nil {
-		return headless.Fail(os.Stdout, *format, err, *model, sessionID, sessionPath)
+		return headless.Fail(stdout, *format, err, *model, sessionID, sessionPath)
 	}
-	var summary io.Writer = os.Stderr
+	var summary io.Writer = stderr
 	if *quiet {
 		summary = nil
 	}
 	var verboseLog *headless.Verbose
 	if *verbose {
-		verboseLog = headless.NewVerbose(os.Stderr, isTTY(os.Stderr))
+		verboseLog = headless.NewVerbose(stderr, useColor(stderr))
+		verboseLog.Start(modelID, sessionPath)
 	}
 	defer closeSession()
-	return headless.Run(ctx, os.Stdout, summary, *format, verboseLog, a.Run, *prompt, modelID, sessionID, sessionPath)
+	return headless.Run(ctx, stdout, summary, *format, verboseLog, a.Run, *prompt, modelID, sessionID, sessionPath)
 }
 
-// isTTY reports whether f is a terminal, so the verbose lines may use colors.
+// printHelp writes the usage of torno to w: the two forms, the flag defaults
+// and the exit codes.
+func printHelp(w io.Writer, fs *flag.FlagSet) {
+	fmt.Fprint(w, "torno: a coding agent.\n\n"+
+		"usage:\n"+
+		"  torno -p TASK [flags]\n"+
+		"  torno models [flags]      (torno models -h for its flags)\n\n"+
+		"flags:\n")
+	fs.SetOutput(w)
+	fs.PrintDefaults()
+	fmt.Fprint(w, "\nexit codes: 0 ok, 1 error, 2 max turns, 64 usage, 130 cancelled\n")
+}
+
+// usageError reports a bad command line: one error line and the hint to -h, to
+// stderr, and returns headless.ExitUsage.
+func usageError(stderr io.Writer, err error) int {
+	fmt.Fprintf(stderr, "torno: %v\n", err)
+	fmt.Fprintln(stderr, "run 'torno -h' for usage")
+	return headless.ExitUsage
+}
+
+// isTTY reports whether f is a terminal, so colored output is allowed there.
 // Colors are never sent to a pipe or a file.
 func isTTY(f *os.File) bool {
 	info, err := f.Stat()
