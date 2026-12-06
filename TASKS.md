@@ -77,7 +77,7 @@ docs/design.md §3 (automatic compaction) and §4 H3. `/compact` is manual only 
 
 Order: T35, T41 in parallel | T36 | T37 | T38 | T39 | T40 | T42, T43 | T44.
 
-- [x] T45 configurable max turns (pending)
+- [x] T45 configurable max turns
 
 ## H5. Evaluation (docs/design.md §"Headless mode and evaluation", §4 H5)
 The harness only uses `-p` mode. One task = one folder: `repo/`, `prompt.md`, `verify.sh`.
@@ -116,14 +116,18 @@ Order: T46 | T47 | T48, T50 in parallel | T49 | T51.
 - [x] T63 docs: torno identity, roadmap after H5 and backlog.
 - [x] T67 eval: five harder scenarios taken from real torno failures.
 - [x] T68 run-task: automatic gate before the close question.
-- [ ] T69 CLI UX audit (strong model) then implementation.
+- [x] T69 CLI UX audit — covered by T97+T98.
 - [x] T70 docs(design): drop TUI and subagent plans from sections 1-3.
 - [x] T71 close-task: classify and retry failed closes.
 - [x] T72 cli: `torno models` to list the catalog and config models.
+- [x] T73 feat(eval): parallel runs in `torno-eval`.
 - [x] T75 scripts: run gate, escalate model, help and untracked report.
 - [x] T76 cli: help to stdout, clear usage errors and per-turn verbose lines.
 - [x] T79 permission: allow safe read-only `sed`, `jq`, `sort`, `cut`, `uniq`, `diff`, `head` and `tail` (no for loops).
+- [x] T80 fix(scripts): reset gate per pass, close child stdin and guard `close-task`.
+- [x] T81 docs(workflow): single commit convention.
 - [x] T81b docs(agents): torno-specific section in AGENTS.md, drop deleted scripts.
+- [x] T82 docs: align design, README and TASKS with the code.
 - [x] T83 agent: `--max-cost` dollar budget per run (exit 3).
 - [x] T84 scripts: share `lib.sh` and wait for CI once with progress output.
 - [x] T85 scripts: prune unused scripts, `run-task.sh` quiet and max-cost flags.
@@ -132,12 +136,17 @@ Order: T46 | T47 | T48, T50 in parallel | T49 | T51.
 - [x] T88 scripts: `run-task.sh` tells the model this is a real task.
 - [x] T89 ui: skip empty verbose assistant lines and duplicate denial lines.
 - [x] T90 agent: stop `-p` after repeated permission denials.
+- [x] T91a fix(agent): cut wasted turns: edit-tools hint, read-only git branch, verify tools in run-task.
+- [x] T91b fix(scripts): tell the second session to finish, not search.
 - [x] T92 scripts: `run-task.sh` always proposes a commit message.
 - [x] T93 eval: prefix hidden scenario test names with `TestHidden`.
 - [x] T95 agent: pass the workspace note as a `Config` field.
+- [x] T97 feat(cli): CLI contract polish: `--version`, exit code 5 for denied streak, hand-written help, clearer usage errors.
+- [x] T98 feat(scripts): clearer run-task output and stable rebuild.
 - [ ] T77 torno-eval UX.
 - [ ] T78 session cost.
-- [ ] T91 audit session logs for wasted turns, including `diff -r` and `grep -r` following symlinks.
+- [ ] T91 audit session logs for wasted turns, including `diff -r` and `grep -r` following symlinks — T91a and T91b done, the log audit is still pending.
+- [ ] T99 `torno eval` subcommand (optional, with T77).
 
 ## H6. Efficient reading for cheap models (docs/design.md §4 H6)
 Enters only if an A/B eval shows fewer tokens at an equal pass rate.
@@ -145,9 +154,7 @@ Enters only if an A/B eval shows fewer tokens at an equal pass rate.
 
 ## Backlog (sin hito)
 - T64 docs-free task for Groq and other providers with free tiers (study).
-- T65 choose a mid-tier model (now competing with cached Sonnet).
+- [x] T65 choose a mid-tier model — resolved by eval 2026-12-06: no mid tier; coder default, sonnet escalation.
 - Wrapper hiding an earlier link mutation (`nice ln -s`, `env ln -s`, `command ln -s`) triggers the `afterLink` guard and asks on subsequent path/redirect checks (`TestWrappedLnThenReadAsks`).
-- doc-edit.sh: comprobar git limpio antes de empezar.
-- `close-task.sh`: rebuild `torno-stable` after each close.
 - Harder eval scenarios: the current ones no longer separate the top three models (see docs/eval.md).
 - Harness SDD: ver docs/ideas/harness.md.
