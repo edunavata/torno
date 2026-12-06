@@ -172,7 +172,8 @@ session_dir="$state/torno/sessions/${wt//\//-}"
 # The flags every run gets. --model is passed per run, because the escalated
 # session runs another model.
 common=(--permission-mode acceptEdits --max-turns "$max"
-	--allow 'Bash(make check)' --allow 'Bash(go *)' --output-format json)
+	--allow 'Bash(make check)' --allow 'Bash(go *)' --output-format json
+	--allow 'Bash(gofmt *)' --allow 'Bash(shellcheck *)' --allow 'Bash(make *)')
 if [ "$verbose" -eq 1 ]; then
 	common+=(-v)
 fi

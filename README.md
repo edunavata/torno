@@ -73,8 +73,8 @@ From a clone, `make check` runs exactly what CI runs (gofmt, vet, build for Linu
 | `AGENTS.md` project instructions | done | `internal/instructions` |
 | Headless `text` / `json` / `stream-json`, semantic exit codes | done | `internal/ui/headless` |
 | `-v` verbose event log | done | `internal/ui/headless` |
-| Evaluation harness `torno-eval` + 5 starter scenarios | done | `internal/eval`, `eval/tasks` |
-| Efficient reading for cheap models (`outline`, read by symbol, repo map) | next milestone (H6) | `docs/design.md` §4 |
+| Evaluation harness `torno-eval` + 10 scenarios | done | `internal/eval`, `eval/tasks` |
+| Efficient reading for cheap models (`outline`, read by symbol, repo map) | next milestone (H6), only if the eval shows a gain | `docs/design.md` §4 |
 | MCP client, hooks, skills, domain-allowlisted sandbox networking | planned | `docs/design.md` §4 |
 | TUI (Bubble Tea v2) | moved to the separate multi-agent harness | `docs/design.md` §0 |
 
@@ -257,7 +257,7 @@ From `docs/design.md` §4 and `TASKS.md`:
 | H4 OS sandbox | done on Linux (bubblewrap); macOS Seatbelt planned |
 | H5 Evaluation harness | done (T46–T52; first run as D-026, re-eval 2026-12-06: nemotron-free and gemma-free 5/5 each) |
 | H5b Verbose output | done |
-| H6 Efficient reading for cheap models (`outline`, read by symbol, repo map) | next |
+| H6 Efficient reading for cheap models (`outline`, read by symbol, repo map) | next, only if the eval shows a gain |
 | After H6: MCP client, hooks, skills, sandbox networking with a domain allowlist — each only if it passes the pillar rule; no subagents | planned |
 | TUI | moved to the separate multi-agent harness |
 

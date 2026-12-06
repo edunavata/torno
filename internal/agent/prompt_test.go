@@ -160,6 +160,25 @@ func TestWorkspaceNoteInFirstUserMessage(t *testing.T) {
 	}
 }
 
+// TestSystemPromptSaysEditTools checks that the fixed system prompt tells the
+// model to change files with the edit and write tools only, so a cheap model
+// does not lose turns on `python3`, `sed -i` or a `cat >` redirect.
+func TestSystemPromptSaysEditTools(t *testing.T) {
+	reg := tool.NewRegistry()
+	if err := reg.Register(okTool("read")); err != nil {
+		t.Fatal(err)
+	}
+	got := SystemPrompt(reg, "")
+	want := "- Change files only with the edit and write tools; bash cannot write files (no redirects, sed -i, python, cat > f)."
+	if !strings.Contains(got, want) {
+		t.Errorf("system prompt lacks %q:\n%s", want, got)
+	}
+	// The instruction is fixed text: a project instruction does not change it.
+	if withInstr := SystemPrompt(reg, "RULE-X"); !strings.Contains(withInstr, want) {
+		t.Errorf("system prompt with instructions lacks %q:\n%s", want, withInstr)
+	}
+}
+
 // toolsJSON is the tool definitions of a request as the provider serializes them.
 func toolsJSON(t *testing.T, r llm.Request) string {
 	t.Helper()

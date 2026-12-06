@@ -129,8 +129,9 @@ scripts/run-task.sh 55 run-task-script spec.md [--model M] [--max-turns T]
   branch `tN-<slug>` from `origin/main`, and stops if the directory or the branch
   already exists.
 - In the worktree it runs `torno -p <spec>` with `--permission-mode acceptEdits`,
-  `--max-turns T`, `--allow 'Bash(make check)'`, `--allow 'Bash(go *)'` and
-  `--output-format json`. Defaults: `deepseek/deepseek-v4.1-flash`
+  `--max-turns T`, `--allow 'Bash(make check)'`, `--allow 'Bash(go *)'`,
+  `--allow 'Bash(gofmt *)'`, `--allow 'Bash(shellcheck *)'`,
+  `--allow 'Bash(make *)'` and `--output-format json`. Defaults: `deepseek/deepseek-v4.1-flash`
   (`TORNO_TASK_MODEL`) and 100 turns; the binary is `TORNO_BIN` or `torno-stable`;
   `--escalate-model M` defaults to `TORNO_TASK_ESCALATE_MODEL` and has no built-in
   default. The json result of each run goes to `~/.cache/run-task/tN-runN.json`.

@@ -485,7 +485,7 @@ func readOnlyCmd(args []string) bool {
 		case "rev-parse":
 			return true
 		case "branch":
-			return len(rest) == 1
+			return len(rest) == 1 || onlyBranchListFlags(rest[1:])
 		}
 		return false
 	case "go":
@@ -503,6 +503,24 @@ func readOnlyCmd(args []string) bool {
 		return false
 	}
 	return readOnlyCmds[name]
+}
+
+// branchListFlags are the only flags `git branch` may take and still be
+// read-only: -a and -r list the other branches, -v and -vv add commit info,
+// --list and --show-current print. Anything else (-d, -m, -f, a branch name)
+// creates, moves or deletes a ref, or changes config.
+var branchListFlags = []string{"-a", "-r", "-v", "-vv", "--list", "--show-current"}
+
+// onlyBranchListFlags reports whether args (the words after `git branch`) are
+// listing flags alone, at least one of them. An empty list is not read-only:
+// `git branch` with no word at all is handled by the caller.
+func onlyBranchListFlags(args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	return !slices.ContainsFunc(args, func(a string) bool {
+		return !slices.Contains(branchListFlags, a)
+	})
 }
 
 // fileOps are the bash commands whose arguments name the files they write: each

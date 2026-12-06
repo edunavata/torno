@@ -289,6 +289,40 @@ func TestCheckBash(t *testing.T) {
 	}
 }
 
+func TestGitBranchReadOnly(t *testing.T) {
+	cwd := t.TempDir()
+	tests := []struct {
+		name string
+		cmd  string
+		want Kind
+	}{
+		{"no word lists the branches", "git branch", Allow},
+		{"-a lists all", "git branch -a", Allow},
+		{"-r lists remotes", "git branch -r", Allow},
+		{"-v adds commit info", "git branch -v", Allow},
+		{"-vv adds upstream info", "git branch -vv", Allow},
+		{"--list prints", "git branch --list", Allow},
+		{"--show-current prints", "git branch --show-current", Allow},
+		{"listing flags combine", "git branch -a -vv --list", Allow},
+		{"-d deletes a branch", "git branch -d x", Ask},
+		{"-D deletes a branch", "git branch -D x", Ask},
+		{"-m moves a branch", "git branch -m old new", Ask},
+		{"a word creates a branch", "git branch new", Ask},
+		{"a path-like word asks", "git branch ../x", Ask},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := New(ModeDefault, registry(t), cwd)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := c.Check(call("bash", bashCall(tc.cmd))); got.Kind != tc.want {
+				t.Errorf("Check(%q) = %v (%s), want %v", tc.cmd, got.Kind, got.Reason, tc.want)
+			}
+		})
+	}
+}
+
 func TestDotDotAfterSymlinkAsks(t *testing.T) {
 	cwd, outside := t.TempDir(), t.TempDir()
 	mustWrite(t, filepath.Join(cwd, "sub", "b"))

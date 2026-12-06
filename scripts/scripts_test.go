@@ -590,6 +590,32 @@ func TestRunTaskVerboseDefault(t *testing.T) {
 	}
 }
 
+// TestRunTaskAllowsVerifyTools checks that the verification commands the task
+// workflow needs (gofmt, shellcheck, any make target) are passed as --allow
+// rules to every torno run, so a model does not lose turns on a denial.
+func TestRunTaskAllowsVerifyTools(t *testing.T) {
+	f := newFixture(t)
+	_, stderr, code := f.runTask(t, runRequest{task: 91, slug: "allow-verify"}, "")
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
+	}
+	if n := f.invocations(t); n != 1 {
+		t.Fatalf("torno ran %d times, want 1", n)
+	}
+	log := f.argLog(t)
+	for _, want := range []string{
+		"--allow Bash(make check)",
+		"--allow Bash(go *)",
+		"--allow Bash(gofmt *)",
+		"--allow Bash(shellcheck *)",
+		"--allow Bash(make *)",
+	} {
+		if !strings.Contains(log, want) {
+			t.Errorf("torno did not receive %q:\n%s", want, log)
+		}
+	}
+}
+
 func TestRunTaskQuiet(t *testing.T) {
 	f := newFixture(t)
 	stdout, stderr, code := f.runTask(t, runRequest{task: 89, slug: "quiet", args: []string{"--quiet"}}, "")
