@@ -30,8 +30,12 @@ import (
 func main() { os.Exit(run(os.Args[1:], os.Stderr)) }
 
 // run parses args and runs the agent. A bad command line prints to stderr and
-// returns headless.ExitUsage, before anything else is touched.
+// returns headless.ExitUsage, before anything else is touched. The only
+// subcommand is "models", which lists the catalog or the configured models.
 func run(args []string, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "models" {
+		return modelsCmd(args[1:], os.Stdout, stderr)
+	}
 	fs := flag.NewFlagSet("torno", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	var (
@@ -57,6 +61,7 @@ func run(args []string, stderr io.Writer) int {
 	}
 	if *prompt == "" || !validFormat(*format) {
 		fmt.Fprintln(stderr, "usage: torno -p task [--model alias] [--max-turns n] [--output-format text|json|stream-json] [--allow rule] [--permission-mode m] [--resume id | --continue] [--debug] [--quiet] [-v]")
+		fmt.Fprintln(stderr, "       torno models [--free] [--max-price X] [--search S] [--cache] [--batch] [--json] [--refresh] | --config")
 		return headless.ExitUsage
 	}
 

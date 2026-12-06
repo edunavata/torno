@@ -111,3 +111,64 @@ func TestGetWritesCache(t *testing.T) {
 		t.Errorf("temp files left: %v", m)
 	}
 }
+
+func TestListUsesCache(t *testing.T) {
+	raw := fixture(t)
+	path := filepath.Join(t.TempDir(), "models.json")
+	if err := writeAtomic(path, raw); err != nil {
+		t.Fatal(err)
+	}
+	c := New(func(context.Context) ([]byte, error) { return nil, errors.New("network down") }, path)
+	got, err := c.List(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"google/gemma-4-31b-it:free", "nvidia/no-tools", "z-ai/glm-5.3-flash"}
+	if len(got) != len(want) {
+		t.Fatalf("List returned %d models, want %d", len(got), len(want))
+	}
+	for i, id := range want {
+		if got[i].ID != id {
+			t.Errorf("List[%d].ID = %q, want %q", i, got[i].ID, id)
+		}
+	}
+	if m := got[2].Model; m.PromptPrice != 3e-7 || m.ContextWindow != 200000 {
+		t.Errorf("glm metadata = %+v", m)
+	}
+}
+
+func TestRefreshIgnoresAge(t *testing.T) {
+	stale := []byte(`{"data":[{"id":"a/one","pricing":{"prompt":"0","completion":"0"}}]}`)
+	fetched := []byte(`{"data":[{"id":"b/two","pricing":{"prompt":"0.000001","completion":"0.000002"}}]}`)
+	path := filepath.Join(t.TempDir(), "models.json")
+	if err := writeAtomic(path, stale); err != nil {
+		t.Fatal(err)
+	}
+	c := New(func(context.Context) ([]byte, error) { return fetched, nil }, path)
+	got, err := c.Refresh(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].ID != "b/two" {
+		t.Fatalf("Refresh returned %+v, want only b/two", got)
+	}
+	if b, err := os.ReadFile(path); err != nil || string(b) != string(fetched) {
+		t.Errorf("cache = %s, %v; want the fetched list", b, err)
+	}
+	// The refreshed cache is fresh: List reads it without fetching again.
+	c.fetch = func(context.Context) ([]byte, error) { return nil, errors.New("fetched again") }
+	if l, err := c.List(context.Background()); err != nil || len(l) != 1 || l[0].ID != "b/two" {
+		t.Errorf("List after Refresh = %+v, %v", l, err)
+	}
+}
+
+func TestRefreshFetchError(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "models.json")
+	if err := writeAtomic(path, fixture(t)); err != nil {
+		t.Fatal(err)
+	}
+	c := New(func(context.Context) ([]byte, error) { return nil, errors.New("network down") }, path)
+	if _, err := c.Refresh(context.Background()); err == nil || !strings.Contains(err.Error(), "network down") {
+		t.Fatalf("Refresh err = %v, want the fetch error", err)
+	}
+}

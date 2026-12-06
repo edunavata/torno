@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -35,6 +36,12 @@ type Model struct {
 	// ReasoningEfforts are the efforts the model accepts, in the provider's
 	// order. Empty means the provider does not list them.
 	ReasoningEfforts []string
+}
+
+// Entry is one model of the catalog: its id and its metadata.
+type Entry struct {
+	ID string
+	Model
 }
 
 // Catalog resolves models by id.
@@ -76,6 +83,48 @@ func (c *Catalog) Get(ctx context.Context, id string) (Model, error) {
 		return Model{}, fmt.Errorf("%q: %w", id, ErrNotFound)
 	}
 	return m, nil
+}
+
+// List returns every model of the catalog, sorted by id. The cache rules are
+// the ones of Get: a fresh cache is used as is, otherwise the list is fetched.
+func (c *Catalog) List(ctx context.Context) ([]Entry, error) {
+	raw, err := c.load(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return entries(raw)
+}
+
+// Refresh fetches the model list ignoring the age of the cached copy, replaces
+// the cache with it and returns it. The fetched list is still returned when the
+// cache cannot be written: the download is what the caller asked for.
+func (c *Catalog) Refresh(ctx context.Context) ([]Entry, error) {
+	raw, err := c.fetch(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("fetching model catalog: %w", err)
+	}
+	out, err := entries(raw)
+	if err != nil {
+		return nil, fmt.Errorf("invalid model list: %w", err)
+	}
+	if err := writeAtomic(c.path, raw); err != nil {
+		slog.Warn("catalog: cannot write cache", "err", err)
+	}
+	return out, nil
+}
+
+// entries parses raw into all its models, sorted by id.
+func entries(raw []byte) ([]Entry, error) {
+	models, err := parse(raw)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Entry, 0, len(models))
+	for id, m := range models {
+		out = append(out, Entry{ID: id, Model: m})
+	}
+	slices.SortFunc(out, func(a, b Entry) int { return strings.Compare(a.ID, b.ID) })
+	return out, nil
 }
 
 func (c *Catalog) load(ctx context.Context) ([]byte, error) {

@@ -61,7 +61,7 @@ From a clone, `make check` runs exactly what CI runs (gofmt, vet, build for Linu
 | --- | --- | --- |
 | Streaming agent loop, typed events, cancellation | done | `internal/agent` |
 | OpenRouter Chat Completions client (SSE, retries, usage/cost) | done | `internal/llm/openai` |
-| Model catalog with a 24 h on-disk cache | done | `internal/llm/catalog` |
+| Model catalog with a 24 h on-disk cache, browsable with `torno models` | done | `internal/llm/catalog`, `cmd/torno` |
 | Fallback chains, opt-in free→paid under a $0.40/1M output ceiling | done | `internal/agent`, `internal/config` |
 | Tools: `read`, `glob`, `grep`, `edit`, `write`, `bash` | done | `internal/tool/builtin` |
 | Permission modes and `deny`/`ask`/`allow` rules | done | `internal/permission` |
@@ -200,6 +200,39 @@ threshold = 0.80                   # fraction of the context window; -1 disables
 
 `reasoning_effort`, `allow_paid_fallback`, `sandbox`, `sandbox_network` and `compaction.threshold` are user-layer only, so a cloned repository cannot change cost, permissions or the sandbox. Instructions come from `~/.config/torno/AGENTS.md` plus every `AGENTS.md` from the repo root down to the working directory (32 KiB cap); the closest file takes precedence and the user's message overrides all of them.
 
+## Listing models
+
+`torno models` lists the models that support tools, cheapest input price first: id, dollars per million input tokens, output tokens and cache reads, context window, and the config alias that points to each one. It reads the same 24 h cache as a run, so it normally makes no request at all.
+
+```bash
+torno models                          # every tool-capable model, cheapest first
+torno models --free                   # $0 models, or ids ending in ":free"
+torno models --max-price 0.5          # at most $0.50 per 1M input tokens
+torno models --search gemma --cache   # gemma models with a cache-read price
+torno models --batch                  # also the ":batch" variants (hidden by default)
+torno models --refresh                # download the catalog again first
+torno models --json | jq '.[].id'     # stable field names, for scripts
+```
+
+```
+ID                          IN$/M  OUT$/M  CACHE$/M  CONTEXT  ALIAS
+google/gemma-4-31b-it:free      0       0         -   262144  gemma
+z-ai/glm-5.3-flash            0.3     1.2      0.06   200000  coder
+acme/paid-pro                 0.5       2       0.1   400000  -
+```
+
+On a terminal the columns are aligned and colored, and `NO_COLOR` turns the colors off; through a pipe the same rows come out as TSV (header first) so `cut`, `awk` and `jq` work on them. A missing price is `-` in the table and `null` in JSON. Usage errors exit 64.
+
+`torno models --config` answers the other question: what the merged config actually defines. One row per alias, alphabetically, with the model id, its `reasoning_effort`, the layer that defined it (`default`, `user` or `project`), whether it is `default_model`, its fallback chain, and the current catalog prices. An alias whose id is missing from the catalog, or whose model does not support tools, shows a `WARNING` instead of prices.
+
+```
+ALIAS       LAYER    DEFAULT  ID                          EFFORT  FALLBACK    IN$/M  OUT$/M  CACHE$/M  WARNING
+coder       user     yes      z-ai/glm-5.3-flash          high    gemma         0.3     1.2      0.06
+gemma       user     -        google/gemma-4-31b-it:free  -       -               0       0         -
+glm-flash   default  -        z-ai/glm-5.3-flash          low     mimo-flash    0.3     1.2      0.06
+mimo-flash  default  -        xiaomi/mimo-v2.6-flash      -       -               -       -         -  not in catalog
+```
+
 ## Roadmap
 
 From `docs/design.md` §4 and `TASKS.md`:
@@ -218,7 +251,7 @@ From `docs/design.md` §4 and `TASKS.md`:
 | After H6: MCP client, hooks, skills, sandbox networking with a domain allowlist — each only if it passes the pillar rule; no subagents | planned |
 | TUI | moved to the separate multi-agent harness |
 
-Open backlog items in `TASKS.md`: friendlier eval scenarios taken from real tasks; choosing a mid-tier model (now competing with cached Sonnet); more providers with free tiers (e.g. Groq); `torno models` and model selection; `close-task.sh` rebuilding `torno-stable` after each close; `/rewind`.
+Open backlog items in `TASKS.md`: friendlier eval scenarios taken from real tasks; choosing a mid-tier model (now competing with cached Sonnet); more providers with free tiers (e.g. Groq); model selection and fallback-chain editing from the CLI; `close-task.sh` rebuilding `torno-stable` after each close; `/rewind`.
 
 <details>
 <summary><b>Development</b></summary>

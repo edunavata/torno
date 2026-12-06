@@ -361,6 +361,8 @@ These rules are not a security boundary: `Bash` and `Read` `deny` rules are best
 
 `torno -p "task"` prints the final answer and exits with code 0, or non-zero on error: `1` run or setup error, `2` max turns reached (only that), `3` permission denied (reserved, never returned today), `64` command-line usage error (`EX_USAGE`), `130` cancelled. With `--output-format json`, it prints a final object with result, tokens, cost, model, and session id; with `stream-json`, one event per line. These are the same formats as `claude -p`. Other flags: `--model`, `--max-turns`, `--permission-mode`, `--allow`, `--resume <id>`, `--continue`.
 
+`torno models` is the only subcommand: it reads the catalog cache (or the merged config, with `--config`) and prints what the aliases and the provider offer, with `--free`, `--max-price`, `--search`, `--cache`, `--batch`, `--json` and `--refresh`. It never calls the model, only the model list.
+
 The evaluation harness is a separate program that only uses that mode:
 
 - **One task is one folder:** `repo/` with starting code, `prompt.md` with the task prompt, `verify.sh`, which exits 0 if the task is done properly (usually `go test` on hidden tests), and `solved/`, a reference solution with the same layout as `repo/` that the scenario's own tests check. The folders live under `eval/tasks/<name>/`.
