@@ -64,6 +64,37 @@ How a task (Tn in TASKS.md) is executed by the agent, and what the human does.
 - Wait ~20s before `gh run watch` so CI has started.
 - Parallel tasks touching the same package close in order, with a rebase.
 
+## close-task.sh retries
+
+`scripts/close-task.sh <branch> <worktree>`, run from the main checkout, merges
+the branch into main fast-forward, pushes main, deletes the branch and removes
+the worktree. CI must be green on exactly the commit being merged, so a rebased
+branch is pushed again before the merge.
+
+A failed close is classified and retried:
+
+- Main moved (rebase needed), a push rejected or a network error: the script
+  fetches, rebases the branch onto `origin/main`, runs `make check` in the
+  worktree, pushes the branch, waits for CI on the new head, and merges and
+  pushes main again. A failed push of main puts local main back on
+  `origin/main`, so the next attempt starts from a clean fast-forward.
+- CI red or never started: a run that did not start is waited for again; a red
+  run is rerun once with `gh run rerun --failed` (plain `gh run rerun` when the
+  run cannot be rerun that way). Red again is a real failure and stops the
+  script.
+- A rebase conflict, a red `make check` after the rebase, and a worktree with
+  local changes are never retried: the rebase is aborted, the branch stays
+  where it was (after a red check it is reset to its pre-rebase commit), the
+  conflicting files are printed and the script exits non-zero.
+
+Three automatic attempts, one red `attempt N: <reason>` line per attempt: 10s
+after the first failure, 30s after the second, then the question
+`Keep retrying? [y/N]`, and 60s before the next attempt once you answer `y`
+(and after every later failure). `y` buys three more attempts, anything else
+stops. The question is read from `/dev/tty`, falling back to stdin when there is
+no terminal, and the colors are off when stderr is not a terminal or `NO_COLOR`
+is set.
+
 ## run-task.sh
 
 One command per task: worktree, one or two sessions, `make check`, report.
