@@ -263,7 +263,7 @@ Open backlog items in `TASKS.md`: choosing a mid-tier model (now competing with 
 - `make fmt` — `gofmt -w .`
 - `docs/workflow.md` — how a task in `TASKS.md` is run with torno itself.
 - `scripts/run-task.sh N SLUG SPEC_FILE` — worktree, torno sessions, `make check`, report.
-- `scripts/close-task.sh`, `scripts/ship-task.sh` — close and ship a task branch.
+- `scripts/close-task.sh` — close a task branch (merge, push main, clean up).
 - Conventions and package dependencies: `AGENTS.md`. Decisions and their rationale: `docs/decisions.md`.
 
 </details>

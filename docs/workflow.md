@@ -115,7 +115,7 @@ One command per task: worktree, one or two sessions, `make check`, report.
 
 ```
 scripts/run-task.sh 55 run-task-script spec.md [--model M] [--max-turns T]
-    [--escalate-model M] [-v|--verbose]
+    [--escalate-model M] [--max-cost D] [--quiet]
 ```
 
 - Run from the main checkout. The script fetches, then creates `../torno-tN` on
@@ -129,14 +129,18 @@ scripts/run-task.sh 55 run-task-script spec.md [--model M] [--max-turns T]
   default. The json result of each run goes to `~/.cache/run-task/tN-runN.json`.
 - Every run starts with one line: `run-task: run 1: <model>, max <T> turns, in
   <wt>`. Run 2 reads `run 2 (fresh session)` and run 3 `run 3 (escalated)`.
-- `-v` (or `--verbose`) passes `-v` to `torno`, so its verbose event log streams
-  live; that log already carries the session path, so the script prints neither
-  the `torno-tail <path>` hint nor the heartbeat. Without `-v` the script prints
-  the session log path with a ready-to-copy `torno-tail <path>` hint as soon as
-  the session file exists, and then a heartbeat every 30 s with the elapsed time
-  and the turns so far.
+- `-v` is the default: every run passes `-v` to `torno`, so its verbose event log
+  streams live; that log already carries the session path, so the script prints
+  neither the `torno-tail <path>` hint nor the heartbeat. `--quiet` turns it off:
+  no `-v` to `torno`, and the script prints the session log path with a
+  ready-to-copy `torno-tail <path>` hint as soon as the session file exists, and
+  then a heartbeat every 30 s with the elapsed time and the turns so far.
+  `-v` and `--verbose` are still accepted and do nothing.
+- `--max-cost D` (default `TORNO_TASK_MAX_COST`, empty means not passed) is
+  forwarded to every `torno` run as `--max-cost D`. D must be a positive decimal,
+  otherwise `--max-cost must be a positive decimal: <v>` and exit 2.
 - Each run ends with one line: elapsed time, turns, cost and the exit reason
-  (`done`, `max turns` or `error`).
+  (`done`, `max turns`, `max cost`, `usage error`, `cancelled` or `error`).
 - A run that ends on max turns gets ONE fresh session, told to inspect the diff,
   re-read the spec and finish. `--continue` is never used.
 - `make check` then runs outside torno. A report of at most 60 lines (task, model,
@@ -162,7 +166,7 @@ scripts/run-task.sh 55 run-task-script spec.md [--model M] [--max-turns T]
     goes to `~/.cache/run-task/tN-gate-test.txt`. Skipped when the spec has no
     `tests:` line.
   - `untracked`: every untracked file is inside the allowed paths and no
-    untracked name matches `*debug*`, `*tmp*`, `*probe*`, `*scratch*`, `del/*` or
+    untracked name matches `*debug*`, `*probe*`, `*scratch*`, `del/*` or
     `*/del/*`. Without a `paths:` line only the names are checked.
   - `run`: the last session exited 0, did not end on the `error_max_turns`
     subtype of its result json, and left a non-empty summary (a `null` result
@@ -170,7 +174,8 @@ scripts/run-task.sh 55 run-task-script spec.md [--model M] [--max-turns T]
     <code>`, so an incomplete run never looks like a pass. Every pass of the
     gate starts from a clean state, so the gate after an escalated `run 3` is
     judged on `run 3` alone.
-- Two sessions that both end on max turns are exhausted. With
+- Two sessions that both end on max turns (exit code 2 or the `error_max_turns`
+  subtype, the same test that starts run 2) are exhausted. With
   `--escalate-model M` (or `TORNO_TASK_ESCALATE_MODEL`) the script asks
   `Both sessions hit max turns. Escalate to M? [y/N]` after the first block of
   `make check`, gate, report and summary: `y` runs one more fresh session, `run 3`,
@@ -201,8 +206,8 @@ scripts/run-task.sh 55 run-task-script spec.md [--model M] [--max-turns T]
   and exits 2. The problems are `missing arguments: need N SLUG SPEC_FILE`,
   `N must be a number: <n>`, `invalid SLUG: <slug> (lowercase letters, digits and
   -)`, `<opt> needs a value` (also for a value that starts with `-`),
-  `--max-turns must be a positive integer: <v>` and
-  `unknown option: <x>`. A missing spec file is still an error, exit 1.
+  `--max-turns must be a positive integer: <v>`,
+  `--max-cost must be a positive decimal: <v>` and `unknown option: <x>`. A missing spec file is still an error, exit 1.
 - Needs `python3` or `jq` to read the run json.
 - On stderr: phase lines (`run-task: ...`) in bold cyan, run end lines and
   `make check` OK in green or FAILED in red, and every question in bold yellow

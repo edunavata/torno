@@ -3,7 +3,7 @@
 # make check outside torno, a report copied to the clipboard, then close the
 # task or hand it to a stronger agent. Usage:
 #   scripts/run-task.sh N SLUG SPEC_FILE [--model M] [--max-turns T]
-#       [--escalate-model M] [-v|--verbose]
+#       [--escalate-model M] [--max-cost D] [--quiet]
 # N is the task number (55 for T55), SLUG the branch slug (t55-<slug>).
 set -euo pipefail
 
@@ -27,10 +27,15 @@ usage: scripts/run-task.sh N SLUG SPEC_FILE [flags]
   --max-turns T        model calls per run (default 100)
   --escalate-model M   retry once with model M when both sessions hit max
                        turns (default TORNO_TASK_ESCALATE_MODEL, none)
-  -v, --verbose        stream torno's verbose event log to stderr
+  --max-cost D         dollar budget per torno run, a positive decimal
+                       (default TORNO_TASK_MAX_COST, none)
+  --quiet              do not pass -v to torno: print the session log path,
+                       the torno-tail hint and a heartbeat instead
+  -v, --verbose        accepted and ignored: torno already runs with -v
 
+By default torno streams its verbose event log (-v) to stderr.
 Environment: TORNO_BIN (torno binary, default torno-stable),
-TORNO_TASK_MODEL and TORNO_TASK_ESCALATE_MODEL.
+TORNO_TASK_MODEL, TORNO_TASK_ESCALATE_MODEL and TORNO_TASK_MAX_COST.
 A bad command line prints one "run-task: <problem>" line and this usage to
 stderr, and exits 2.
 EOF
@@ -63,7 +68,8 @@ shift 3
 model=${TORNO_TASK_MODEL:-deepseek/deepseek-v4.1-flash}
 escalate=${TORNO_TASK_ESCALATE_MODEL:-}
 max=100
-verbose=0
+max_cost=${TORNO_TASK_MAX_COST:-}
+verbose=1
 while [ $# -gt 0 ]; do
 	case $1 in
 	--model)
@@ -81,10 +87,16 @@ while [ $# -gt 0 ]; do
 		escalate=$2
 		shift 2
 		;;
-	-v | --verbose)
-		verbose=1
+	--max-cost)
+		{ [ $# -ge 2 ] && [[ $2 != -* ]]; } || die '--max-cost needs a value'
+		max_cost=$2
+		shift 2
+		;;
+	--quiet)
+		verbose=0
 		shift
 		;;
+	-v | --verbose) shift ;;
 	*) die "unknown option: $1" ;;
 	esac
 done
@@ -95,6 +107,12 @@ if ! [[ $slug =~ ^[a-z0-9][a-z0-9-]*$ ]]; then
 fi
 if ! [[ $max =~ ^[1-9][0-9]*$ ]]; then
 	die "--max-turns must be a positive integer: $max"
+fi
+if [ -n "$max_cost" ]; then
+	if ! [[ $max_cost =~ ^([0-9]+\.?[0-9]*|\.[0-9]+)$ ]] ||
+		! awk -v c="$max_cost" 'BEGIN { exit !(c + 0 > 0) }'; then
+		die "--max-cost must be a positive decimal: $max_cost"
+	fi
 fi
 if [ ! -f "$spec" ]; then
 	echo "run-task: no such spec file: $spec" >&2
@@ -158,6 +176,9 @@ common=(--permission-mode acceptEdits --max-turns "$max"
 if [ "$verbose" -eq 1 ]; then
 	common+=(-v)
 fi
+if [ -n "$max_cost" ]; then
+	common+=(--max-cost "$max_cost")
+fi
 
 # json_field prints one top-level field of a headless json result, strings as
 # they are (newlines included). A json null (or None) prints nothing; invalid
@@ -181,7 +202,8 @@ run_reason() {
 	case $1 in
 	0) echo 'done' ;;
 	2) echo 'max turns' ;;
-	3) echo 'permission denied' ;;
+	3) echo 'max cost' ;;
+	64) echo 'usage error' ;;
 	130) echo cancelled ;;
 	*) echo error ;;
 	esac
@@ -511,7 +533,7 @@ run_gate() {
 			continue
 		fi
 		case $path in
-		*debug* | *tmp* | *probe* | *scratch* | del/* | */del/*)
+		*debug* | *probe* | *scratch* | del/* | */del/*)
 			bad+=("$path: stray name")
 			;;
 		esac
@@ -648,9 +670,14 @@ last_label='run 1'
 last_code=$code1
 add_cost "$run1"
 
+# hit_max_turns <code> <json> is true when a session ended on max turns: exit
+# code 2 or the error_max_turns subtype of its result json.
+hit_max_turns() {
+	[ "$1" -eq 2 ] || [ "$(json_field "$2" subtype 2>/dev/null || true)" = error_max_turns ]
+}
+
 # 3. On max turns, ONE fresh session: never --continue.
-subtype=$(json_field "$run1" subtype 2>/dev/null || true)
-if [ "$code1" -eq 2 ] || [ "$subtype" = error_max_turns ]; then
+if hit_max_turns "$code1" "$run1"; then
 	phase "max turns reached, one fresh session"
 	fresh="Task partially done by a previous session. Inspect git diff, re-read the spec below, complete what is missing, make check green, end with summary and Conventional Commits message.
 
@@ -667,7 +694,7 @@ steps
 
 # 4. Both sessions exhausted: retry once with another model when one was given.
 exhausted=0
-if [ "$code1" -eq 2 ] && [ "${code2:-0}" -eq 2 ]; then
+if [ -n "${code2:-}" ] && hit_max_turns "$code1" "$run1" && hit_max_turns "$code2" "$run2"; then
 	exhausted=1
 fi
 if [ "$exhausted" -eq 1 ] && [ -n "$escalate" ]; then
@@ -724,7 +751,7 @@ y | Y)
 	git -C "$wt" commit -q -m "$subject"
 	git -C "$root" fetch -q origin </dev/null
 	if ! git -C "$wt" rebase -q origin/main; then
-		echo "run-task: rebase conflict in $wt: resolve it, then run scripts/ship-task.sh" >&2
+		echo "run-task: rebase conflict in $wt: resolve it, push, then run scripts/close-task.sh $branch $wt" >&2
 		exit 1
 	fi
 	git -C "$wt" push -q -u --force-with-lease origin HEAD </dev/null

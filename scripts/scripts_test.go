@@ -462,6 +462,27 @@ func TestRunTaskUntracked(t *testing.T) {
 	if !strings.Contains(string(report), "changes:\n new.txt (new, 3 lines)") {
 		t.Errorf("report does not list the new file under changes: \n%s", report)
 	}
+
+	for _, tt := range []struct {
+		file  string
+		stray bool
+	}{
+		{"tmpl.go", false},
+		{"debug.go", true},
+		{"scratch.txt", true},
+	} {
+		t.Run(tt.file, func(t *testing.T) {
+			f := newFixture(t)
+			_, stderr, code := f.runTask(t, runRequest{task: 94, slug: "stray"}, "", "FAKE_TORNO_TOUCH="+tt.file)
+			if code != 0 && !tt.stray {
+				t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
+			}
+			isStray := strings.Contains(stderr, "gate untracked: FAIL ("+tt.file+": stray name)")
+			if isStray != tt.stray {
+				t.Errorf("stray name = %v, want %v for %s:\n%s", isStray, tt.stray, tt.file, stderr)
+			}
+		})
+	}
 }
 
 func TestRunTaskUsage(t *testing.T) {
@@ -522,11 +543,18 @@ func TestRunTaskUsage(t *testing.T) {
 	})
 }
 
-func TestRunTaskVerbose(t *testing.T) {
-	for _, flag := range []string{"-v", "--verbose"} {
-		t.Run(flag, func(t *testing.T) {
+func TestRunTaskVerboseDefault(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		args []string
+	}{
+		{"no flags", nil},
+		{"-v", []string{"-v"}},
+		{"--verbose", []string{"--verbose"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
 			f := newFixture(t)
-			stdout, stderr, code := f.runTask(t, runRequest{task: 78, slug: "verbose", args: []string{flag}}, "")
+			stdout, stderr, code := f.runTask(t, runRequest{task: 78, slug: "verbose", args: tt.args}, "")
 			if code != 0 {
 				t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
 			}
@@ -545,6 +573,90 @@ func TestRunTaskVerbose(t *testing.T) {
 			}
 			if want := "run-task: run 1: deepseek/deepseek-v4.1-flash, max 100 turns, in "; !strings.Contains(out, want) {
 				t.Errorf("output does not contain %q:\n%s", want, out)
+			}
+		})
+	}
+}
+
+func TestRunTaskQuiet(t *testing.T) {
+	f := newFixture(t)
+	stdout, stderr, code := f.runTask(t, runRequest{task: 89, slug: "quiet", args: []string{"--quiet"}}, "")
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
+	}
+	if n := f.invocations(t); n != 1 {
+		t.Fatalf("torno ran %d times, want 1", n)
+	}
+	if strings.Contains(f.argLog(t), " -v") {
+		t.Errorf("--quiet still passed -v to torno:\n%s", f.argLog(t))
+	}
+	out := stdout + stderr
+	if !strings.Contains(out, "torno-tail ") {
+		t.Errorf("quiet mode did not print the torno-tail hint:\n%s", out)
+	}
+}
+
+func TestRunTaskExhaustedBySubtype(t *testing.T) {
+	f := newFixture(t)
+	// Exit 1 on both sessions, but the json says error_max_turns: still exhausted.
+	_, stderr, code := f.runTask(t,
+		runRequest{task: 90, slug: "subtype", args: []string{"--escalate-model", "x"}},
+		"n\n", "FAKE_TORNO_EXITS=1 1", "FAKE_TORNO_SUBTYPE=error_max_turns")
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
+	}
+	if n := f.invocations(t); n != 2 {
+		t.Fatalf("torno ran %d times, want 2:\n%s", n, f.argLog(t))
+	}
+	if want := "Both sessions hit max turns. Escalate to x? [y/N]"; !strings.Contains(stderr, want) {
+		t.Errorf("stderr does not contain %q:\n%s", want, stderr)
+	}
+}
+
+func TestRunTaskMaxCost(t *testing.T) {
+	t.Run("forwarded to every run", func(t *testing.T) {
+		f := newFixture(t)
+		_, stderr, code := f.runTask(t, runRequest{task: 91, slug: "maxcost", args: []string{"--max-cost", "0.5"}},
+			"", "FAKE_TORNO_EXITS=2 0")
+		if code != 0 {
+			t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
+		}
+		if n := strings.Count(f.argLog(t), "--max-cost 0.5"); n != 2 {
+			t.Errorf("--max-cost 0.5 appears %d times, want 2:\n%s", n, f.argLog(t))
+		}
+	})
+
+	t.Run("not passed by default", func(t *testing.T) {
+		f := newFixture(t)
+		_, stderr, code := f.runTask(t, runRequest{task: 92, slug: "maxcost"}, "")
+		if code != 0 {
+			t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
+		}
+		if strings.Contains(f.argLog(t), "--max-cost") {
+			t.Errorf("torno got --max-cost without being asked:\n%s", f.argLog(t))
+		}
+	})
+
+	t.Run("from the environment", func(t *testing.T) {
+		f := newFixture(t)
+		_, stderr, code := f.runTask(t, runRequest{task: 93, slug: "maxcost"}, "", "TORNO_TASK_MAX_COST=2")
+		if code != 0 {
+			t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
+		}
+		if !strings.Contains(f.argLog(t), "--max-cost 2") {
+			t.Errorf("torno did not get --max-cost 2:\n%s", f.argLog(t))
+		}
+	})
+
+	for _, v := range []string{"abc", "0", "-1", "1.2.3"} {
+		t.Run("invalid "+v, func(t *testing.T) {
+			f := newFixture(t)
+			_, stderr, code := f.run(t, "run-task.sh", []string{"12", "slug", f.spec, "--max-cost", v}, "")
+			if code != 2 {
+				t.Fatalf("exit = %d, want 2; stderr:\n%s", code, stderr)
+			}
+			if want := "run-task: --max-cost must be a positive decimal: " + v; v != "-1" && !strings.Contains(stderr, want) {
+				t.Errorf("stderr does not contain %q:\n%s", want, stderr)
 			}
 		})
 	}
