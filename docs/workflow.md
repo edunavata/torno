@@ -71,6 +71,11 @@ the branch into main fast-forward, pushes main, deletes the branch and removes
 the worktree. CI must be green on exactly the commit being merged, so a rebased
 branch is pushed again before the merge.
 
+`-h` or `--help` prints the usage to stdout and exits 0. Every early error is
+prefixed `close-task: ` and exits non-zero: a missing argument with the usage and
+exit 2, a checkout that is not main with `run from the main checkout (on main)`,
+and local changes with `main has local changes: commit or stash them first`.
+
 A failed close is classified and retried:
 
 - Main moved (rebase needed), a push rejected or a network error: the script
@@ -100,7 +105,8 @@ is set.
 One command per task: worktree, one or two sessions, `make check`, report.
 
 ```
-scripts/run-task.sh 55 run-task-script spec.md [--model M] [--max-turns T] [-v]
+scripts/run-task.sh 55 run-task-script spec.md [--model M] [--max-turns T]
+    [--escalate-model M] [-v|--verbose]
 ```
 
 - Run from the main checkout. The script fetches, then creates `../torno-tN` on
@@ -109,21 +115,30 @@ scripts/run-task.sh 55 run-task-script spec.md [--model M] [--max-turns T] [-v]
 - In the worktree it runs `torno -p <spec>` with `--permission-mode acceptEdits`,
   `--max-turns T`, `--allow 'Bash(make check)'`, `--allow 'Bash(go *)'` and
   `--output-format json`. Defaults: `deepseek/deepseek-v4.1-flash`
-  (`TORNO_TASK_MODEL`) and 100 turns; the binary is `TORNO_BIN` or `torno-stable`.
-  The json result of each run goes to `~/.cache/run-task/tN-runN.json`.
-- `-v` passes `-v` to `torno`, so its verbose event log streams live. Without
-  `-v` the script prints the worktree, model, max turns and the session log path
-  at the start of a run, with a ready-to-copy `torno-tail <path>` hint, and then
-  a heartbeat every 30 s with the elapsed time and the turns so far.
+  (`TORNO_TASK_MODEL`) and 100 turns; the binary is `TORNO_BIN` or `torno-stable`;
+  `--escalate-model M` defaults to `TORNO_TASK_ESCALATE_MODEL` and has no built-in
+  default. The json result of each run goes to `~/.cache/run-task/tN-runN.json`.
+- Every run starts with one line: `run-task: run 1: <model>, max <T> turns, in
+  <wt>`. Run 2 reads `run 2 (fresh session)` and run 3 `run 3 (escalated)`.
+- `-v` (or `--verbose`) passes `-v` to `torno`, so its verbose event log streams
+  live; that log already carries the session path, so the script prints neither
+  the `torno-tail <path>` hint nor the heartbeat. Without `-v` the script prints
+  the session log path with a ready-to-copy `torno-tail <path>` hint as soon as
+  the session file exists, and then a heartbeat every 30 s with the elapsed time
+  and the turns so far.
 - Each run ends with one line: elapsed time, turns, cost and the exit reason
   (`done`, `max turns` or `error`).
 - A run that ends on max turns gets ONE fresh session, told to inspect the diff,
   re-read the spec and finish. `--continue` is never used.
 - `make check` then runs outside torno. A report of at most 60 lines (task, model,
-  turns, cost and exit reason per run, `git diff --stat`, the check result and the
+  turns, cost and exit reason per run, the changed files, the check result and the
   last summary) goes to `~/.cache/run-task/tN.txt` and to the clipboard. Before
-  the closing question a summary block repeats the diffstat, the `make check`
+  the closing question a summary block repeats the changed files, the `make check`
   result, the gate result and the total cost of all runs.
+- The changed-files block is `git diff --stat HEAD` followed by one line per
+  untracked file, ` <path> (new, <N> lines)`; `no files changed` is printed only
+  when both parts are empty. The block is capped at 12 lines, the last one then
+  reading `... and K more`. The report prints it under `changes:`.
 - The gate then runs on the worktree (git is fine here: run-task.sh runs outside
   torno). It prints one line per check, `PASS` in green or `FAIL` in red with the
   offending files or tests, and ends with `gate: PASS` or `gate: FAIL`:
@@ -137,6 +152,19 @@ scripts/run-task.sh 55 run-task-script spec.md [--model M] [--max-turns T] [-v]
   - `untracked`: every untracked file is inside the allowed paths and no
     untracked name matches `*debug*`, `*tmp*`, `*probe*`, `*scratch*`, `del/*` or
     `*/del/*`. Without a `paths:` line only the names are checked.
+  - `run`: the last session exited 0 and left a non-empty summary. A non-zero
+    exit fails with `run N ended on <reason>, exit <code>`, so an incomplete run
+    never looks like a pass.
+- Two sessions that both end on max turns are exhausted. With
+  `--escalate-model M` (or `TORNO_TASK_ESCALATE_MODEL`) the script asks
+  `Both sessions hit max turns. Escalate to M? [y/N]` after the first block of
+  `make check`, gate, report and summary: `y` runs one more fresh session, `run 3`,
+  with `--model M` and its own `~/.cache/run-task/tN-run3.json`, adds its cost,
+  then repeats `make check`, the gate, the report and the summary once (the report
+  gets a `run3:` line) and asks the normal closing question. Any other answer
+  prints `run-task: left <wt> on <branch>` and exits 0. Without M the script
+  prints `run-task: both sessions hit max turns; --escalate-model M retries with
+  another model` before the normal closing question.
 - A failed gate makes the closing question default to `N` and says why (the
   summary block repeats it); answering `y` still closes the task.
 - Every `torno` run gets `</dev/null` as stdin, and questions are read from
@@ -144,9 +172,17 @@ scripts/run-task.sh 55 run-task-script spec.md [--model M] [--max-turns T] [-v]
   eat the answers.
 - Closing: `y` stages everything, commits with the message taken from the run
   summary (or one you type), rebases on `origin/main`, pushes with
-  `--force-with-lease`, waits 20s, watches CI and runs `scripts/close-task.sh`.
-  `e` prints the `codex exec --sandbox workspace-write` command for the same spec
-  and does nothing else; any other answer leaves the worktree in place.
+  `--force-with-lease`, prints `run-task: pushed <sha7>, waiting for CI`, waits
+  20s, watches CI `run watch`, prints `run-task: CI green, closing` and runs
+  `scripts/close-task.sh`. `e` prints the `codex exec --sandbox workspace-write`
+  command for the same spec and does nothing else; any other answer leaves the
+  worktree in place.
+- `-h` or `--help` anywhere prints the usage to stdout and exits 0. Any other bad
+  command line prints one `run-task: <problem>` line and then the usage to stderr
+  and exits 2. The problems are `missing arguments: need N SLUG SPEC_FILE`,
+  `N must be a number: <n>`, `invalid SLUG: <slug> (lowercase letters, digits and
+  -)`, `<opt> needs a value`, `--max-turns must be a positive integer: <v>` and
+  `unknown option: <x>`. A missing spec file is still an error, exit 1.
 - Needs `python3` or `jq` to read the run json.
 - On stderr: phase lines (`run-task: ...`) in bold cyan, run end lines and
   `make check` OK in green or FAILED in red, and every question in bold yellow

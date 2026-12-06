@@ -9,12 +9,40 @@
 # automatic rerun are real failures: the script stops at once, non-zero.
 set -euo pipefail
 
-[ $# -eq 2 ] || { echo "usage: $0 <branch> <worktree>" >&2; exit 2; }
+# usage prints the command line of the script to stdout.
+usage() {
+	cat <<'EOF'
+usage: close-task.sh <branch> <worktree>
+
+Merge the branch of a finished task into main (fast-forward only), push main,
+delete the branch and remove the worktree. Run from the main checkout, on main.
+A failed close is classified and retried; a rebase conflict, a red make check
+after a rebase and CI still red after one automatic rerun stop at once.
+EOF
+}
+
+# die <status> <problem> prints the prefixed problem to stderr and exits.
+die() {
+	local code=$1
+	shift
+	echo "close-task: $*" >&2
+	exit "$code"
+}
+
+# -h or --help prints the usage and exits 0, the way gh, rg and fd do.
+case ${1:-} in
+-h | --help)
+	usage
+	exit 0
+	;;
+esac
+
+[ $# -eq 2 ] || die 2 "usage: close-task.sh <branch> <worktree>"
 branch=$1
 worktree=$2
 
-[ "$(git rev-parse --abbrev-ref HEAD)" = main ] || { echo "run from the main checkout" >&2; exit 1; }
-[ -z "$(git status --porcelain)" ] || { echo "main has local changes: stop and ask" >&2; exit 1; }
+[ "$(git rev-parse --abbrev-ref HEAD)" = main ] || die 1 "run from the main checkout (on main)"
+[ -z "$(git status --porcelain)" ] || die 1 "main has local changes: commit or stash them first"
 
 # Colors only on a terminal and when NO_COLOR is unset.
 color=0

@@ -2,7 +2,8 @@
 # Run one task (Tn) end to end: its own worktree, one or two torno sessions,
 # make check outside torno, a report copied to the clipboard, then close the
 # task or hand it to a stronger agent. Usage:
-#   scripts/run-task.sh N SLUG SPEC_FILE [--model M] [--max-turns T] [-v]
+#   scripts/run-task.sh N SLUG SPEC_FILE [--model M] [--max-turns T]
+#       [--escalate-model M] [-v|--verbose]
 # N is the task number (55 for T55), SLUG the branch slug (t55-<slug>).
 set -euo pipefail
 
@@ -52,51 +53,88 @@ ask() {
 
 rule=$(printf -- '-%.0s' {1..60})
 
+# usage prints the command line of the script to stdout.
 usage() {
-	cat >&2 <<'EOF'
-usage: scripts/run-task.sh N SLUG SPEC_FILE [--model M] [--max-turns T] [-v]
-  N           task number, e.g. 55
-  SLUG        task slug, e.g. run-task-script
-  SPEC_FILE   file holding the task prompt
-  --model     model alias or raw vendor/name (default deepseek/deepseek-v4.1-flash,
-              override with TORNO_TASK_MODEL)
-  --max-turns model calls per run (default 100)
-  -v          stream torno's verbose event log to stderr
+	cat <<'EOF'
+usage: scripts/run-task.sh N SLUG SPEC_FILE [flags]
+  N                    task number, e.g. 55
+  SLUG                 branch slug, e.g. run-task-script
+  SPEC_FILE            file holding the task prompt
+  --model M            model alias or raw vendor/name (default
+                       deepseek/deepseek-v4.1-flash, override with
+                       TORNO_TASK_MODEL)
+  --max-turns T        model calls per run (default 100)
+  --escalate-model M   retry once with model M when both sessions hit max
+                       turns (default TORNO_TASK_ESCALATE_MODEL, none)
+  -v, --verbose        stream torno's verbose event log to stderr
+
+Environment: TORNO_BIN (torno binary, default torno-stable),
+TORNO_TASK_MODEL and TORNO_TASK_ESCALATE_MODEL.
+A bad command line prints one "run-task: <problem>" line and this usage to
+stderr, and exits 2.
 EOF
+}
+
+# die <problem> prints the problem and the usage to stderr and exits 2.
+die() {
+	echo "run-task: $1" >&2
+	usage >&2
 	exit 2
 }
 
-if [ $# -lt 3 ]; then usage; fi
+# -h or --help anywhere on the command line prints the usage and exits 0, the
+# way gh, rg and fd do.
+for arg in "$@"; do
+	case $arg in
+	-h | --help)
+		usage
+		exit 0
+		;;
+	esac
+done
+
+[ $# -ge 3 ] || die 'missing arguments: need N SLUG SPEC_FILE'
 n=$1
 slug=$2
 spec=$3
 shift 3
+
 model=${TORNO_TASK_MODEL:-deepseek/deepseek-v4.1-flash}
+escalate=${TORNO_TASK_ESCALATE_MODEL:-}
 max=100
 verbose=0
 while [ $# -gt 0 ]; do
 	case $1 in
 	--model)
-		if [ $# -lt 2 ]; then usage; fi
+		[ $# -ge 2 ] || die '--model needs a value'
 		model=$2
 		shift 2
 		;;
 	--max-turns)
-		if [ $# -lt 2 ]; then usage; fi
+		[ $# -ge 2 ] || die '--max-turns needs a value'
 		max=$2
 		shift 2
 		;;
-	-v)
+	--escalate-model)
+		[ $# -ge 2 ] || die '--escalate-model needs a value'
+		escalate=$2
+		shift 2
+		;;
+	-v | --verbose)
 		verbose=1
 		shift
 		;;
-	*) usage ;;
+	*) die "unknown option: $1" ;;
 	esac
 done
 
-if ! [[ $n =~ ^[0-9]+$ ]]; then usage; fi
-if ! [[ $slug =~ ^[a-z0-9][a-z0-9-]*$ ]]; then usage; fi
-if ! [[ $max =~ ^[1-9][0-9]*$ ]]; then usage; fi
+if ! [[ $n =~ ^[0-9]+$ ]]; then die "N must be a number: $n"; fi
+if ! [[ $slug =~ ^[a-z0-9][a-z0-9-]*$ ]]; then
+	die "invalid SLUG: $slug (lowercase letters, digits and -)"
+fi
+if ! [[ $max =~ ^[1-9][0-9]*$ ]]; then
+	die "--max-turns must be a positive integer: $max"
+fi
 if [ ! -f "$spec" ]; then
 	echo "run-task: no such spec file: $spec" >&2
 	exit 1
@@ -141,6 +179,7 @@ cache=${XDG_CACHE_HOME:-"$HOME/.cache"}/run-task
 mkdir -p "$cache"
 run1=$cache/t$n-run1.json
 run2=$cache/t$n-run2.json
+run3=$cache/t$n-run3.json
 check_log=$cache/t$n-check.txt
 diffstat=$cache/t$n-diffstat.txt
 report=$cache/t$n.txt
@@ -151,7 +190,9 @@ spec_text=$(<"$spec")
 state=${XDG_STATE_HOME:-"$HOME/.local/state"}
 session_dir="$state/torno/sessions/${wt//\//-}"
 
-common=(--model "$model" --permission-mode acceptEdits --max-turns "$max"
+# The flags every run gets. --model is passed per run, because the escalated
+# session runs another model.
+common=(--permission-mode acceptEdits --max-turns "$max"
 	--allow 'Bash(make check)' --allow 'Bash(go *)' --output-format json)
 if [ "$verbose" -eq 1 ]; then
 	common+=(-v)
@@ -220,17 +261,19 @@ run_line() {
 	fi
 }
 
-# run_torno <prompt> <json out> <label> runs one session in the worktree with
-# stdin closed, streams the verbose log, tracks the session log and prints the
-# end line. Sets run_code.
+# run_torno <prompt> <json out> <label> <model> [note] runs one session in the
+# worktree with stdin closed, streams the verbose log, tracks the session log
+# and prints the end line. The start line names the model, the turn limit and
+# the worktree; note marks a session that is not the first one. Sets run_code.
 run_code=0
 run_torno() {
-	local prompt=$1 out=$2 label=$3
+	local prompt=$1 out=$2 label=$3 run_model=$4 note=${5:-}
 	local marker=$cache/t$n-run.marker code=$cache/t$n-run.code
 	local start=$SECONDS
 	local next session_file run_elapsed
 	session_file=
 	run_elapsed=
+	phase "$label${note:+ ($note)}: $run_model, max $max turns, in $wt"
 	: >"$marker"
 	rm -f -- "$code"
 	(
@@ -239,7 +282,7 @@ run_torno() {
 			echo 1 >"$code"
 			exit 1
 		}
-		"$torno" -p "$prompt" "${common[@]}" </dev/null >"$out"
+		"$torno" -p "$prompt" --model "$run_model" "${common[@]}" </dev/null >"$out"
 		echo $? >"$code"
 	) &
 	local pid=$!
@@ -306,17 +349,44 @@ set_commit_subject() {
 	subject=$found
 }
 
+# cap_lines <file> <max> keeps at most max lines of file; the rest becomes one
+# line "... and K more".
+cap_lines() {
+	local file=$1 max=$2 lines keep count
+	lines=$(wc -l <"$file" | tr -d ' ')
+	if [ "$lines" -le "$max" ]; then return 0; fi
+	keep=$((max - 1))
+	count=$((lines - keep))
+	head -n "$keep" "$file" >"$file.tmp"
+	printf '... and %s more\n' "$count" >>"$file.tmp"
+	mv -- "$file.tmp" "$file"
+}
+
+# build_diffstat writes $diffstat: git diff --stat HEAD, followed by one line
+# per untracked file as " <path> (new, <N> lines)", so a run that only creates
+# files does not look like a run that changed nothing. The block is capped at
+# 12 lines: the last one then reads "... and K more".
+build_diffstat() {
+	local path n
+	: >"$diffstat"
+	git -C "$wt" diff --stat HEAD >>"$diffstat" || true
+	while IFS= read -r path; do
+		[ -n "$path" ] || continue
+		n=$(wc -l <"$wt/$path" 2>/dev/null | tr -d ' ' || true)
+		printf ' %s (new, %s lines)\n' "$path" "${n:-0}" >>"$diffstat"
+	done < <(git -C "$wt" ls-files --others --exclude-standard)
+	if [ ! -s "$diffstat" ]; then
+		printf 'no files changed\n' >"$diffstat"
+	fi
+	cap_lines "$diffstat" 12
+}
+
 # final_summary prints the closing block before the question: files changed,
 # make check result, gate result and the total cost of every run.
 final_summary() {
-	local stat cost
-	stat=$(<"$diffstat")
+	local cost
 	phase "summary"
-	if [ -n "$stat" ]; then
-		printf '%s\n' "$stat" >&2
-	else
-		phase "no files changed"
-	fi
+	printf '%s\n' "$(<"$diffstat")" >&2
 	if [ "$check_code" -eq 0 ]; then
 		ok_line "make check PASS"
 	else
@@ -380,9 +450,9 @@ gate_fail() {
 
 # run_gate checks the worktree against the spec: (a) every changed or new file
 # matches one of the allowed paths, (b) every named test exists and passes,
-# (c) no untracked file outside the allowed paths and no stray scratch name.
-# A check whose list is empty is skipped. Prints one line per check, then the
-# verdict; sets gate_code.
+# (c) no untracked file outside the allowed paths and no stray scratch name,
+# (d) the last session ended cleanly and left a summary. A check whose list is
+# empty is skipped. Prints one line per check, then the verdict; sets gate_code.
 run_gate() {
 	local line status path bad name pattern log
 	local missing
@@ -463,12 +533,110 @@ run_gate() {
 		gate_fail untracked "$(list_join "${bad[@]}")"
 	fi
 
+	# (d) the last session ended cleanly and left a summary.
+	if [ "$last_code" -ne 0 ]; then
+		gate_fail run "$last_label ended on $(run_reason "$last_code"), exit $last_code"
+	elif [ -z "$(printf '%s' "$summary" | tr -d '[:space:]')" ]; then
+		gate_fail run 'empty summary'
+	else
+		gate_pass run
+	fi
+
 	if [ "$gate_code" -eq 0 ]; then
 		ok_line "gate: PASS"
 	else
 		fail_line "gate: FAIL"
 	fi
 }
+
+# write_report writes the at-most-60-line report of the run: the json files and
+# the logs hold the rest.
+write_report() {
+	local lines
+	{
+		echo "task: T$n ($branch)"
+		echo "model: $model"
+		echo "worktree: $wt"
+		echo "spec: $spec"
+		set_run_info "$run1" "$code1"
+		echo "run1: $run_info"
+		if [ -n "${code2:-}" ]; then
+			set_run_info "$run2" "$code2"
+			echo "run2: $run_info"
+		fi
+		if [ -n "${code3:-}" ]; then
+			set_run_info "$run3" "$code3"
+			echo "run3: $run_info"
+		fi
+		echo "make check: $check_word"
+		echo "changes:"
+		cat "$diffstat"
+		if [ "$check_code" -ne 0 ]; then
+			echo "make check tail:"
+			tail -n 20 "$check_log"
+		fi
+		if [ -n "$summary" ]; then
+			echo "summary:"
+			printf '%s\n' "$summary" | awk 'NR<=20'
+		else
+			echo "summary: (empty)"
+		fi
+		echo "logs: $cache/t$n-*.json $check_log"
+	} >"$report.tmp"
+	lines=$(wc -l <"$report.tmp")
+	if [ "$lines" -gt 60 ]; then
+		head -n 59 "$report.tmp" >"$report"
+		echo "... truncated; full run json and check log in $cache" >>"$report"
+	else
+		mv -- "$report.tmp" "$report"
+	fi
+	rm -f -- "$report.tmp"
+}
+
+# steps runs what follows a session: make check outside torno, the gate, the
+# report and the summary block. It runs once, and a second time after an
+# escalated session.
+steps() {
+	phase "make check in $wt"
+	set +e
+	(cd "$wt" && make check) 2>&1 | tee "$check_log"
+	check_code=${PIPESTATUS[0]}
+	set -e
+	check_word=FAIL
+	if [ "$check_code" -eq 0 ]; then
+		check_word=PASS
+		ok_line "make check OK"
+	else
+		fail_line "make check FAILED"
+	fi
+
+	# summary first: the run gate checks it, the report and the closing
+	# question use it too.
+	summary=$(json_field "$last_json" result)
+	phase "gate in $wt"
+	run_gate
+
+	build_diffstat
+	write_report
+
+	cat "$report"
+	"$root/scripts/clip.sh" <"$report" || phase "report is in $report"
+
+	final_summary
+}
+
+# --- the run -------------------------------------------------------------
+
+# The last session and its exit code name the run gate and the report.
+code1=
+code2=
+code3=
+last_json=
+last_label=
+last_code=
+summary=
+check_code=0
+check_word=PASS
 
 # 1. Worktree on a fresh branch from origin/main.
 git -C "$root" fetch -q origin
@@ -479,10 +647,10 @@ fi
 git -C "$root" worktree add "$wt" -b "$branch" origin/main
 
 # 2. First session.
-phase "$torno run 1 in $wt (model $model, max $max turns)"
-run_torno "$spec_text" "$run1" 'run 1'
+run_torno "$spec_text" "$run1" 'run 1' "$model"
 code1=$run_code
-last=$run1
+last_json=$run1
+last_label='run 1'
 last_code=$code1
 add_cost "$run1"
 
@@ -493,79 +661,43 @@ if [ "$code1" -eq 2 ] || [ "$subtype" = error_max_turns ]; then
 	fresh="Task partially done by a previous session. Inspect git diff, re-read the spec below, complete what is missing, make check green, end with summary and Conventional Commits message.
 
 $spec_text"
-	run_torno "$fresh" "$run2" 'run 2'
-	last=$run2
-	last_code=$run_code
+	run_torno "$fresh" "$run2" 'run 2' "$model" 'fresh session'
+	code2=$run_code
+	last_json=$run2
+	last_label='run 2'
+	last_code=$code2
 	add_cost "$run2"
 fi
 
-# 4. make check outside torno.
-phase "make check in $wt"
-set +e
-(cd "$wt" && make check) 2>&1 | tee "$check_log"
-check_code=${PIPESTATUS[0]}
-set -e
-check_word=FAIL
-if [ "$check_code" -eq 0 ]; then
-	check_word=PASS
-	ok_line "make check OK"
-else
-	fail_line "make check FAILED"
+steps
+
+# 4. Both sessions exhausted: retry once with another model when one was given.
+exhausted=0
+if [ "$code1" -eq 2 ] && [ "${code2:-0}" -eq 2 ]; then
+	exhausted=1
+fi
+if [ "$exhausted" -eq 1 ] && [ -n "$escalate" ]; then
+	ask "Both sessions hit max turns. Escalate to $escalate? [y/N]"
+	case $answer in
+	y | Y) ;;
+	*)
+		phase "left $wt on $branch"
+		exit 0
+		;;
+	esac
+	run_torno "$fresh" "$run3" 'run 3' "$escalate" 'escalated'
+	code3=$run_code
+	last_json=$run3
+	last_label='run 3'
+	last_code=$code3
+	add_cost "$run3"
+	exhausted=0
+	steps
+elif [ "$exhausted" -eq 1 ]; then
+	phase "both sessions hit max turns; --escalate-model M retries with another model"
 fi
 
-# 5. Gate: allowed paths, named tests and stray files.
-phase "gate in $wt"
-run_gate
-
-# 6. Report, at most 60 lines: the json files and the logs hold the rest.
-git -C "$wt" diff --stat >"$diffstat"
-untracked=$(git -C "$wt" ls-files --others --exclude-standard)
-summary=$(json_field "$last" result)
-{
-	echo "task: T$n ($branch)"
-	echo "model: $model"
-	echo "worktree: $wt"
-	echo "spec: $spec"
-	set_run_info "$run1" "$code1"
-	echo "run1: $run_info"
-	if [ "$last" = "$run2" ]; then
-		set_run_info "$last" "$last_code"
-		echo "run2: $run_info"
-	fi
-	echo "make check: $check_word"
-	echo "git diff --stat:"
-	head -n 12 "$diffstat"
-	if [ -n "$untracked" ]; then
-		echo "untracked:"
-		printf '%s\n' "$untracked" | awk 'NR<=8'
-	fi
-	if [ "$check_code" -ne 0 ]; then
-		echo "make check tail:"
-		tail -n 20 "$check_log"
-	fi
-	if [ -n "$summary" ]; then
-		echo "summary:"
-		printf '%s\n' "$summary" | awk 'NR<=20'
-	else
-		echo "summary: (empty)"
-	fi
-	echo "logs: $cache/t$n-*.json $check_log"
-} >"$report.tmp"
-lines=$(wc -l <"$report.tmp")
-if [ "$lines" -gt 60 ]; then
-	head -n 59 "$report.tmp" >"$report"
-	echo "... truncated; full run json and check log in $cache" >>"$report"
-else
-	mv -- "$report.tmp" "$report"
-fi
-rm -f -- "$report.tmp"
-
-cat "$report"
-"$root/scripts/clip.sh" <"$report" || phase "report is in $report"
-
-final_summary
-
-# 7. Close the task, hand it over, or leave the worktree in place.
+# 5. Close the task, hand it over, or leave the worktree in place.
 # A failed gate answers N by default and says why; y still closes.
 if [ "$gate_code" -eq 0 ]; then
 	ask "Close $branch? [y/N] (e to escalate)"
@@ -602,9 +734,10 @@ y | Y)
 		exit 1
 	fi
 	git -C "$wt" push -q -u --force-with-lease origin HEAD
+	sha=$(git -C "$wt" rev-parse HEAD)
+	phase "pushed ${sha:0:7}, waiting for CI"
 	# CI needs a moment to start: wait, then watch the run of the pushed commit.
 	sleep 20
-	sha=$(git -C "$wt" rev-parse HEAD)
 	id=
 	tries=0
 	while [ -z "$id" ] && [ "$tries" -lt 12 ]; do
@@ -619,6 +752,7 @@ y | Y)
 		exit 1
 	fi
 	gh run watch --exit-status "$id"
+	phase "CI green, closing"
 	(cd "$root" && scripts/close-task.sh "$branch" "$wt")
 	;;
 e | E)
