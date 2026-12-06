@@ -252,14 +252,23 @@ run_line() {
 	fi
 }
 
+# preamble leads every prompt: a cheap model otherwise reads the paths:/tests:
+# header as a benchmark and spends its turns hunting for a hidden solution.
+# shellcheck disable=SC2016 # the backticks in the prompt are literal
+preamble='This is a real task in a real repository, not a benchmark: there is no hidden solution, commit or grader to find. `paths:` lists the only files you may change. `tests:` lists tests you must write and make pass. You cannot use git that writes, the network or files outside this directory; do not try. When done, make sure `make check` passes and summarize.'
+
 # run_torno <prompt> <json out> <label> <model> [note] runs one session in the
 # worktree with stdin closed, streams the verbose log, tracks the session log
-# and prints the end line. The start line names the model, the turn limit and
-# the worktree; note marks a session that is not the first one. Sets run_code.
+# and prints the end line. The prompt is the preamble followed by the given
+# text. The start line names the model, the turn limit and the worktree; note
+# marks a session that is not the first one. Sets run_code.
 run_code=0
 run_torno() {
 	local prompt=$1 out=$2 label=$3 run_model=$4 note=${5:-}
 	local marker=$cache/t$n-run.marker code=$cache/t$n-run.code
+	prompt="$preamble
+
+$prompt"
 	local start=$SECONDS
 	local next session_file run_elapsed
 	session_file=

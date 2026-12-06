@@ -127,6 +127,11 @@ scripts/run-task.sh 55 run-task-script spec.md [--model M] [--max-turns T]
   (`TORNO_TASK_MODEL`) and 100 turns; the binary is `TORNO_BIN` or `torno-stable`;
   `--escalate-model M` defaults to `TORNO_TASK_ESCALATE_MODEL` and has no built-in
   default. The json result of each run goes to `~/.cache/run-task/tN-runN.json`.
+- Every prompt starts with a fixed preamble telling the model that this is a
+  real task in a real repository with no hidden solution, commit or grader to
+  find, that `paths:` lists the only files it may change and `tests:` the tests
+  it must write and make pass, that it cannot use writing git, the network or
+  files outside the worktree, and that `make check` must pass at the end.
 - Every run starts with one line: `run-task: run 1: <model>, max <T> turns, in
   <wt>`. Run 2 reads `run 2 (fresh session)` and run 3 `run 3 (escalated)`.
 - `-v` is the default: every run passes `-v` to `torno`, so its verbose event log

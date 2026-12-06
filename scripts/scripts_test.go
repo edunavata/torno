@@ -24,6 +24,8 @@ import (
 // json result and exits with the code the test asked for. FAKE_TORNO_EXITS
 // lists one exit code per invocation; a missing entry means 0. FAKE_TORNO_RAW
 // replaces the whole json line, so a test can feed an unreadable result.
+// FAKE_TORNO_PROMPTS names a directory where each invocation writes its -p
+// prompt to a file named after the invocation number.
 const fakeTorno = `#!/usr/bin/env bash
 set -euo pipefail
 
@@ -34,6 +36,15 @@ if [ -n "${FAKE_TORNO_COUNT:-}" ]; then
 fi
 if [ -n "${FAKE_TORNO_ARGS:-}" ]; then
 	printf '%s\n' "$*" >>"$FAKE_TORNO_ARGS"
+fi
+if [ -n "${FAKE_TORNO_PROMPTS:-}" ]; then
+	mkdir -p "$FAKE_TORNO_PROMPTS"
+	prompt=
+	while [ "$#" -gt 0 ]; do
+		if [ "$1" = -p ] && [ "$#" -ge 2 ]; then prompt=$2; fi
+		shift
+	done
+	printf '%s' "$prompt" >"$FAKE_TORNO_PROMPTS/$count"
 fi
 if [ -n "${FAKE_TORNO_TOUCH:-}" ]; then
 	printf 'one\ntwo\nthree\n' >"$FAKE_TORNO_TOUCH"
@@ -593,6 +604,48 @@ func TestRunTaskQuiet(t *testing.T) {
 	out := stdout + stderr
 	if !strings.Contains(out, "torno-tail ") {
 		t.Errorf("quiet mode did not print the torno-tail hint:\n%s", out)
+	}
+}
+
+// TestRunTaskPromptPreamble checks that every run gets the preamble before the
+// spec text: run 1 with the spec alone, run 2 with the fresh-session text.
+func TestRunTaskPromptPreamble(t *testing.T) {
+	const preamble = "This is a real task in a real repository, not a benchmark: there is no hidden solution, commit or grader to find. `paths:` lists the only files you may change. `tests:` lists tests you must write and make pass. You cannot use git that writes, the network or files outside this directory; do not try. When done, make sure `make check` passes and summarize."
+
+	for _, tt := range []struct {
+		name  string
+		run   int
+		exits string
+	}{
+		{"run 1", 1, ""},
+		{"run 2", 2, "FAKE_TORNO_EXITS=2 0"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t)
+			prompts := filepath.Join(f.base, "prompts")
+			extra := []string{"FAKE_TORNO_PROMPTS=" + prompts}
+			if tt.exits != "" {
+				extra = append(extra, tt.exits)
+			}
+			_, stderr, code := f.runTask(t, runRequest{task: 95, slug: "preamble"}, "", extra...)
+			if code != 0 {
+				t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
+			}
+			data, err := os.ReadFile(filepath.Join(prompts, strconv.Itoa(tt.run)))
+			if err != nil {
+				t.Fatalf("no prompt recorded for run %d (torno ran %d times): %v\n%s",
+					tt.run, f.invocations(t), err, stderr)
+			}
+			prompt := string(data)
+			if !strings.HasPrefix(prompt, preamble) {
+				t.Errorf("the prompt of run %d does not start with the preamble:\n%s", tt.run, prompt)
+			}
+			for _, want := range []string{"Do the task.", "paths: *"} {
+				if !strings.Contains(prompt, want) {
+					t.Errorf("the prompt of run %d does not contain %q:\n%s", tt.run, want, prompt)
+				}
+			}
+		})
 	}
 }
 
