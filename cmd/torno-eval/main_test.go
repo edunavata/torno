@@ -656,7 +656,9 @@ func TestParallelResultsComplete(t *testing.T) {
 
 // TestParallelDeterministicReport checks that the JSONL report and the summary
 // table keep the queue order — scenario, then model — even when the runs finish
-// in another order.
+// in another order. A run of model a is held until a run of model b has ended,
+// so the finish order is forced to differ from the queue order instead of being
+// left to the wall clock.
 func TestParallelDeterministicReport(t *testing.T) {
 	requireTools(t)
 	root := t.TempDir()
@@ -664,22 +666,26 @@ func TestParallelDeterministicReport(t *testing.T) {
 	writeScenario(t, root, "two")
 	log := filepath.Join(t.TempDir(), "runs.log")
 	t.Setenv("FAKE_TORNO_LOG", log)
+	// Only a finished b run creates the release file, so every a run ends
+	// after at least one b run.
+	t.Setenv("FAKE_TORNO_RELEASE", filepath.Join(t.TempDir(), "release"))
 	path := filepath.Join(t.TempDir(), "results.jsonl")
 
 	var stderr bytes.Buffer
 	code := run([]string{
-		"--tasks", root, "--torno", fakeTornoTimed(t), "--models", "a,b",
+		"--tasks", root, "--torno", fakeTornoBlocked(t), "--models", "a,b",
 		"-j", "4", "--jsonl", path,
 	}, io.Discard, &stderr)
 	if code != 0 {
 		t.Fatalf("run = %d, want 0; stderr: %s", code, stderr.String())
 	}
 
-	// The slow model finishes last: the report order cannot be the finish
-	// order.
-	finish := finishes(t, log)
-	if len(finish) != 4 || finish[0] != "b" || finish[1] != "b" {
-		t.Fatalf("finish order = %v, want the fast model b first", finish)
+	// Every a run was released by a b run, so the runs cannot have finished in
+	// queue order: the report order below is not the finish order.
+	for _, line := range readLines(t, log) {
+		if f := strings.Fields(line); len(f) > 0 && f[0] == "unreleased" {
+			t.Fatalf("model a was not released by a finished b run: %s", line)
+		}
 	}
 
 	lines := readLines(t, path)
@@ -785,18 +791,6 @@ func maxOpenRuns(t *testing.T, log string) int {
 	return best
 }
 
-// finishes is the models of the finished runs, in the order they ended.
-func finishes(t *testing.T, log string) []string {
-	t.Helper()
-	var out []string
-	for _, line := range readLines(t, log) {
-		if f := strings.Fields(line); len(f) == 3 && f[0] == "end" {
-			out = append(out, f[1])
-		}
-	}
-	return out
-}
-
 // maxOverlap is the largest number of spans that were open at the same time.
 // A start and an end at the same instant do not count as an overlap.
 func maxOverlap(spans []span) int {
@@ -877,6 +871,52 @@ case "${model}" in
 esac
 printf 'start %s %s\n' "${model}" "$(date +%s%N)" >> "${FAKE_TORNO_LOG}"
 sleep "${dwell}"
+printf 'end %s %s\n' "${model}" "$(date +%s%N)" >> "${FAKE_TORNO_LOG}"
+cat <<'JSON'
+`+resultStream+"\nJSON\n")
+	if err := os.Chmod(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// fakeTornoBlocked writes an executable torno stub that appends "start|end
+// <model> <nanoseconds>" lines to the file named by FAKE_TORNO_LOG and prints
+// one successful stream-json result line. A run of model a does not end until a
+// run of model b has ended and created the file named by FAKE_TORNO_RELEASE, so
+// the runs of model a cannot finish in queue order. An a run that was never
+// released logs an "unreleased" line and ends anyway, so a harness that never
+// runs b fails the test instead of hanging it.
+func fakeTornoBlocked(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "torno")
+	writeFile(t, path, `#!/usr/bin/env bash
+set -euo pipefail
+model=default
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --model) model="${2:-}"; shift 2;;
+    *) shift;;
+  esac
+done
+printf 'start %s %s\n' "${model}" "$(date +%s%N)" >> "${FAKE_TORNO_LOG}"
+if [[ "${model}" == "a" ]]; then
+  # A run of model a ends only after a run of model b did.
+  released=
+  for ((i = 0; i < 1000; i++)); do
+    if [[ -e "${FAKE_TORNO_RELEASE}" ]]; then
+      released=yes
+      break
+    fi
+    sleep 0.01
+  done
+  if [[ -z "${released}" ]]; then
+    printf 'unreleased %s %s\n' "${model}" "$(date +%s%N)" >> "${FAKE_TORNO_LOG}"
+  fi
+else
+  sleep 0.05
+  : > "${FAKE_TORNO_RELEASE}"
+fi
 printf 'end %s %s\n' "${model}" "$(date +%s%N)" >> "${FAKE_TORNO_LOG}"
 cat <<'JSON'
 `+resultStream+"\nJSON\n")
