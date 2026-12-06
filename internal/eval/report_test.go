@@ -158,6 +158,104 @@ func TestWriteTable(t *testing.T) {
 	}
 }
 
+// TestWriteTableCancelled checks that a run the harness interrupted is out of
+// the PASS denominator and the average, that its cost and time are kept, and
+// that the table says how many runs were not completed.
+func TestWriteTableCancelled(t *testing.T) {
+	run := func(model string, cancelled, pass bool, turns int, cost float64, d time.Duration) Result {
+		return Result{
+			Scenario: "s", Model: model, Cancelled: cancelled, Pass: pass, Turns: turns,
+			Usage: llm.Usage{CostUSD: cost}, Duration: d,
+		}
+	}
+	rs := []Result{
+		run("gemma-free", false, true, 2, 0.001, 2*time.Second),
+		run("gemma-free", true, false, 4, 0.002, time.Second),
+		run("coder", false, true, 3, 0.01, 3*time.Second),
+		run("flaky", true, false, 5, 0.004, 4*time.Second),
+	}
+	var buf bytes.Buffer
+	WriteTable(&buf, rs, false)
+	want := []string{
+		"MODEL      PASS  AVG TURNS  COST     TIME",
+		"gemma-free 1/1   2.0        $0.0030  3s",
+		"coder      1/1   3.0        $0.0100  3s",
+		"flaky      0/0   -          $0.0040  4s",
+		"total cost: $0.0170 (2 runs, 2 passed)",
+		"cancelled: 2 runs not completed",
+	}
+	got := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	if len(got) != len(want) {
+		t.Fatalf("table =\n%s\nwant %d lines", buf.String(), len(want))
+	}
+	for i := range want {
+		if strings.Join(strings.Fields(got[i]), " ") != strings.Join(strings.Fields(want[i]), " ") {
+			t.Errorf("line %d = %q, want %q", i, got[i], want[i])
+		}
+	}
+}
+
+// TestWriteTableCancelledOnlyModel checks the average placeholder of a model
+// whose only run was interrupted.
+func TestWriteTableCancelledOnlyModel(t *testing.T) {
+	var buf bytes.Buffer
+	WriteTable(&buf, []Result{
+		{Scenario: "s", Model: "a", Cancelled: true, Turns: 7, Usage: llm.Usage{CostUSD: 0.5}},
+	}, false)
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	if len(lines) != 4 {
+		t.Fatalf("table =\n%s\nwant a header, a row, the total and the cancelled line", buf.String())
+	}
+	if got, want := strings.Fields(lines[1]), []string{"a", "0/0", "-", "$0.5000", "0s"}; !slices.Equal(got, want) {
+		t.Errorf("row = %q, want %q", got, want)
+	}
+	if !strings.Contains(buf.String(), "cancelled: 1 runs not completed") {
+		t.Errorf("table =\n%s\nwant the cancelled line", buf.String())
+	}
+}
+
+// TestReporterFlush checks that a result held back by a place that never ran is
+// written by Flush, in queue order, so a cancelled harness does not lose the
+// runs it started.
+func TestReporterFlush(t *testing.T) {
+	var buf bytes.Buffer
+	rep := NewReporter(&buf)
+	rep.Add(0, Result{Scenario: "one", Model: "a", Cancelled: true})
+	rep.Add(2, Result{Scenario: "three", Model: "a", Cancelled: true}) // place 1 never ran
+	if rep.Err() != nil {
+		t.Fatal(rep.Err())
+	}
+	// The result of place 2 is held: place 1 was never added.
+	if n := strings.Count(buf.String(), "\n"); n != 1 {
+		t.Fatalf("reporter wrote %d lines before Flush, want 1:\n%s", n, buf.String())
+	}
+	rep.Flush()
+	if rep.Err() != nil {
+		t.Fatal(rep.Err())
+	}
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("Flush left %d lines, want 2:\n%s", len(lines), buf.String())
+	}
+	var got []string
+	for _, line := range lines {
+		var r struct {
+			Scenario  string `json:"scenario"`
+			Cancelled bool   `json:"cancelled"`
+		}
+		if err := json.Unmarshal([]byte(line), &r); err != nil {
+			t.Fatal(err)
+		}
+		if !r.Cancelled {
+			t.Errorf("line %q is not marked cancelled", line)
+		}
+		got = append(got, r.Scenario)
+	}
+	if !slices.Equal(got, []string{"one", "three"}) {
+		t.Errorf("scenarios = %q, want the queue order [one three]", got)
+	}
+}
+
 // TestWriteTableOrder checks that the rows are sorted by passes (most first),
 // then by cost (cheapest first), and keep the order of the results on a tie.
 func TestWriteTableOrder(t *testing.T) {

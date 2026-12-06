@@ -54,6 +54,10 @@ type Options struct {
 	MaxCostUSD float64       // dollar budget per run; 0 means no budget
 	Timeout    time.Duration // limit for the torno run and for verify.sh; 0 means none
 
+	// Verbose makes the run pass -v to torno, so the run reports one line per
+	// agent event on its stderr and OnStderr forwards them while it goes on.
+	Verbose bool
+
 	// OnStderr, when set, receives each line of the run's stderr as it is
 	// written, without its line ending.
 	OnStderr func(line string)
@@ -64,6 +68,7 @@ type Result struct {
 	Scenario    string
 	Model       string
 	Pass        bool
+	Cancelled   bool // the harness interrupted the run; neither a pass nor a failure
 	Turns       int
 	Compactions int
 	Usage       llm.Usage
@@ -78,6 +83,9 @@ type Result struct {
 
 // ErrCostBudget is the Error of a run the dollar budget stopped.
 const ErrCostBudget = "cost budget exceeded"
+
+// ErrCancelled is the Error of a run the harness interrupted before it ended.
+const ErrCancelled = "cancelled"
 
 // Run runs sc against every model in opt, one after another, and returns one
 // Result per model. A scenario that fails never stops the others.
@@ -97,6 +105,11 @@ func Run(ctx context.Context, sc Scenario, opt Options) []Result {
 // git repository, runs torno on the prompt there and then verify.sh.
 func runOne(ctx context.Context, sc Scenario, opt Options, model string) Result {
 	res := Result{Scenario: sc.Name, Model: model}
+	// An interrupted harness starts no new run: this one is cancelled before it
+	// touched anything and spent nothing.
+	if ctx.Err() != nil {
+		return cancelled(res, outcome{})
+	}
 	dir, err := os.MkdirTemp("", "torno-eval-")
 	if err != nil {
 		return failed(res, fmt.Errorf("temp dir: %w", err))
@@ -106,7 +119,10 @@ func runOne(ctx context.Context, sc Scenario, opt Options, model string) Result 
 		return failed(res, fmt.Errorf("copy repo: %w", err))
 	}
 	if err := gitInit(ctx, dir); err != nil {
-		return failed(res, fmt.Errorf("git init: %w", err))
+		if ctx.Err() != nil {
+			return cancelled(res, outcome{})
+		}
+		return failed(res, err)
 	}
 	prompt, err := os.ReadFile(filepath.Join(sc.Dir, "prompt.md"))
 	if err != nil {
@@ -115,7 +131,7 @@ func runOne(ctx context.Context, sc Scenario, opt Options, model string) Result 
 
 	runCtx, stopRun := withTimeout(ctx, opt.Timeout)
 	start := time.Now()
-	out, over, err := runTorno(runCtx, dir, opt, tornoArgs(strings.TrimSpace(string(prompt)), model, opt.MaxTurns, opt.TornoArgs))
+	out, over, err := runTorno(runCtx, dir, opt, tornoArgs(strings.TrimSpace(string(prompt)), model, opt))
 	res.Duration = time.Since(start)
 	stopRun()
 	switch {
@@ -127,6 +143,11 @@ func runOne(ctx context.Context, sc Scenario, opt Options, model string) Result 
 		}
 		return res
 	case err != nil:
+		// The signal stopped the run underneath it: that is a cancellation, not
+		// a failure of the run.
+		if ctx.Err() != nil {
+			return cancelled(res, out)
+		}
 		res = failed(res, err)
 		res.Reason = errorReason(err, "torno")
 		return res
@@ -140,6 +161,11 @@ func runOne(ctx context.Context, sc Scenario, opt Options, model string) Result 
 		res.Model = out.Model
 	}
 	if !out.ok() {
+		// The harness was interrupted, or torno itself stopped cancelled: the
+		// turns and the cost it spent are the ones the run reported.
+		if ctx.Err() != nil || out.Subtype == subCancelled {
+			return cancelled(res, out)
+		}
 		res.Error = out.Error
 		if res.Error == "" {
 			res.Error = "torno reported an error"
@@ -153,13 +179,16 @@ func runOne(ctx context.Context, sc Scenario, opt Options, model string) Result 
 	verifyErr := verifyCtx.Err()
 	stopVerify()
 	if err != nil {
+		if ctx.Err() != nil {
+			return cancelled(res, out)
+		}
 		res.Error = err.Error()
-		res.Reason = reason
+		res.Reason = cleanReason(reason)
 		switch {
 		case errors.Is(verifyErr, context.DeadlineExceeded):
 			res.Reason = "verify.sh timed out"
 		case verifyErr != nil:
-			res.Reason = "cancelled"
+			res.Reason = ErrCancelled
 		}
 		return res
 	}
@@ -167,10 +196,33 @@ func runOne(ctx context.Context, sc Scenario, opt Options, model string) Result 
 	return res
 }
 
+// cancelled is res as the result of a run the harness interrupted: neither a
+// pass nor a failure, keeping the turns and the cost the run had already spent.
+// out carries what the stream reported before the run stopped: its result line
+// when it wrote one, else nothing, and then the usage of the events it had
+// already emitted.
+func cancelled(res Result, out outcome) Result {
+	res.Pass = false
+	res.Cancelled = true
+	res.Error = ErrCancelled
+	res.Reason = ErrCancelled
+	if out.Model != "" && res.Model == "" {
+		res.Model = out.Model
+	}
+	if out.found {
+		res.Turns, res.Compactions = out.NumTurns, out.NumCompactions
+		res.Usage, res.SessionPath = out.Usage, out.SessionPath
+		return res
+	}
+	res.Turns = out.turns
+	res.Usage.CostUSD = out.spent
+	return res
+}
+
 // failed marks res as failed with err.
 func failed(res Result, err error) Result {
 	res.Error = err.Error()
-	res.Reason = firstLine(res.Error)
+	res.Reason = cleanReason(firstLine(res.Error))
 	return res
 }
 
@@ -182,9 +234,9 @@ func errorReason(err error, who string) string {
 	case errors.Is(err, context.DeadlineExceeded):
 		return who + " timed out"
 	case errors.Is(err, context.Canceled):
-		return "cancelled"
+		return ErrCancelled
 	}
-	return firstLine(err.Error())
+	return cleanReason(firstLine(err.Error()))
 }
 
 // tornoReason is the Reason of a run torno itself reported as failed: the turn
@@ -196,11 +248,26 @@ func tornoReason(out outcome, msg string) string {
 		if out.Error == "" {
 			return "max turns reached"
 		}
-		return msg
+		return cleanReason(msg)
 	case out.exit > 0:
-		return fmt.Sprintf("torno exit %d: %s", out.exit, msg)
+		return cleanReason(fmt.Sprintf("torno exit %d: %s", out.exit, msg))
 	}
-	return msg
+	return cleanReason(msg)
+}
+
+// cleanReason makes a short reason readable: a prefix repeated by nested error
+// wrapping ("git init: git init: ...") is collapsed, and a trailing separator is
+// dropped, so a reason never reads "step: step: cause" nor ends in a colon.
+func cleanReason(s string) string {
+	s = strings.TrimSpace(s)
+	parts := strings.Split(s, ": ")
+	kept := parts[:1]
+	for _, p := range parts[1:] {
+		if p != kept[len(kept)-1] {
+			kept = append(kept, p)
+		}
+	}
+	return strings.TrimRight(strings.Join(kept, ": "), ":")
 }
 
 // firstLine returns the first line of s, trimmed.
@@ -220,11 +287,14 @@ func withTimeout(ctx context.Context, d time.Duration) (context.Context, context
 	return context.WithTimeout(ctx, d)
 }
 
-// outcome is the final result line of a stream-json run.
+// outcome is what a stream-json run reported: its final result line, when one
+// arrived, and the usage of the events it emitted before that.
 type outcome struct {
 	event
 	found bool
-	exit  int // exit code of the process; 0 when it did not exit with a code
+	exit  int     // exit code of the process; 0 when it did not exit with a code
+	spent float64 // cost of the usage_update lines seen
+	turns int     // usage_update lines seen: one per model call
 }
 
 // ok reports whether the run finished without an error. is_error is what the
@@ -235,7 +305,10 @@ func (o outcome) ok() bool {
 }
 
 // Result subtypes of the headless runner.
-const subMaxTurns = "error_max_turns"
+const (
+	subMaxTurns  = "error_max_turns"
+	subCancelled = "cancelled"
+)
 
 // event is the part of a stream-json line the runner reads. Unknown fields are
 // ignored, so the format can grow without breaking the harness.
@@ -291,7 +364,6 @@ func runTorno(ctx context.Context, dir string, opt Options, args []string) (outc
 	sc := bufio.NewScanner(stdout)
 	sc.Buffer(make([]byte, 0, 64<<10), maxLine)
 	var (
-		spent    float64
 		over     bool
 		parseErr error
 	)
@@ -308,14 +380,18 @@ func runTorno(ctx context.Context, dir string, opt Options, args []string) (outc
 		}
 		switch ev.Type {
 		case "usage_update":
-			spent += ev.Usage.CostUSD
+			// A run killed before its result line still recorded what it spent:
+			// every usage_update is one model call.
+			out.turns++
+			out.spent += ev.Usage.CostUSD
 		case "result":
 			out.event, out.found = ev, true
 			// The result line carries the total; keep the larger of the two, so a
 			// total that only counts the last call cannot hide the spent budget.
-			spent = max(spent, ev.CostUSD)
+			out.spent = max(out.spent, ev.CostUSD)
+			out.turns = max(out.turns, ev.NumTurns)
 		}
-		if opt.MaxCostUSD > 0 && spent > opt.MaxCostUSD {
+		if opt.MaxCostUSD > 0 && out.spent > opt.MaxCostUSD {
 			over = true
 			cancel() // stop the run now, not after the next model call
 			break
@@ -355,15 +431,20 @@ func runTorno(ctx context.Context, dir string, opt Options, args []string) (outc
 
 // tornoArgs builds the command line of one run: the arguments the runner owns
 // first, then extra (Options.TornoArgs) last, so they can override them.
-func tornoArgs(prompt, model string, maxTurns int, extra []string) []string {
+func tornoArgs(prompt, model string, opt Options) []string {
 	args := []string{"-p", prompt, "--output-format", "stream-json"}
-	if maxTurns > 0 {
-		args = append(args, "--max-turns", strconv.Itoa(maxTurns))
+	if opt.MaxTurns > 0 {
+		args = append(args, "--max-turns", strconv.Itoa(opt.MaxTurns))
 	}
 	if model != "" {
 		args = append(args, "--model", model)
 	}
-	return append(args, extra...)
+	if opt.Verbose {
+		// -v is what makes torno print one line per agent event on its stderr,
+		// which the harness forwards while the run goes on.
+		args = append(args, "-v")
+	}
+	return append(args, opt.TornoArgs...)
 }
 
 // tornoBin returns the binary to run. A relative path is made absolute, because
@@ -508,7 +589,12 @@ func gitInit(ctx context.Context, dir string) error {
 		cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, step.args...)...)
 		cmd.Env = envWithoutGit()
 		if out, err := cmd.CombinedOutput(); err != nil {
-			return fmt.Errorf("git %s: %w: %s", step.name, err, strings.TrimSpace(string(out)))
+			// The step names the command, so the caller does not have to repeat
+			// it, and "git init: git init: ..." cannot happen.
+			if msg := strings.TrimSpace(string(out)); msg != "" {
+				return fmt.Errorf("git %s: %w: %s", step.name, err, msg)
+			}
+			return fmt.Errorf("git %s: %w", step.name, err)
 		}
 	}
 	return nil

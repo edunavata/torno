@@ -36,6 +36,10 @@ const (
 // uses.
 const exitUsage = 64
 
+// exitCancelled is the exit code of a harness a signal stopped (SIGINT), the
+// one torno uses.
+const exitCancelled = 130
+
 // heartbeatInterval is how often a run that is still going reports its elapsed
 // time.
 const heartbeatInterval = 30 * time.Second
@@ -91,7 +95,9 @@ type job struct {
 // every scenario against every model — up to -j runs in flight, and no more
 // than --per-model runs of the same model — and writes the JSONL report and the
 // summary table. A failed run belongs to the report: only a bad command line
-// (exit 64) or a setup error (exit 1) fails the command.
+// (exit 64) or a setup error (exit 1) fails the command. A signal stops the
+// harness: the runs in flight are cancelled and reported as such, the queued
+// ones never start, and the command exits 130.
 func run(args []string, stdout, stderr io.Writer) int {
 	opt, err := parse(args, stderr)
 	switch {
@@ -159,9 +165,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 	rep := eval.NewReporter(out)
 	runJob := func(j job) {
+		// An interrupted harness starts no new run: this one is not printed and
+		// not in the report.
+		if ctx.Err() != nil {
+			return
+		}
 		o := eval.Options{
 			Torno: opt.Torno, TornoArgs: opt.TornoArgs, Models: []string{j.model},
 			MaxTurns: opt.MaxTurns, MaxCostUSD: opt.MaxCost, Timeout: opt.Timeout,
+			Verbose: opt.Verbose,
 		}
 		stopBeat := func() {}
 		if opt.Verbose {
@@ -179,7 +191,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 			rep.Add(j.idx-1, r)
 		}
 	}
-	runQueue(queue, opt.Jobs, opt.PerModel, runJob)
+	runQueue(ctx, queue, opt.Jobs, opt.PerModel, runJob)
+	// A cancelled harness leaves a hole in the queue: the runs that were in
+	// flight are still waiting for the runs before them, and the runs that
+	// never started will never fill their place.
+	rep.Flush()
 
 	if err := rep.Err(); err != nil {
 		fmt.Fprintf(errw, "torno-eval: %v\n", err)
@@ -197,6 +213,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 	// JSONL stream when no --jsonl file was given. The reporter holds the runs
 	// in queue order, so the rows do not follow the finish order either.
 	eval.WriteTable(errw, rep.Results(), st.color)
+	if ctx.Err() != nil {
+		// The harness was interrupted: the runs that were in flight are in the
+		// report as cancelled, the queued ones never started, and the exit code
+		// is the one of a cancelled command.
+		return exitCancelled
+	}
 	return 0
 }
 
@@ -204,9 +226,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 // most perModel ones of the same model, calling do for each. It returns when
 // every job has been run. A worker picks the first queued job whose model has a
 // free slot, so a busy model never blocks the others; the place of a run in the
-// queue is therefore not the order it starts in. A run whose context is already
-// cancelled fails at once and keeps its line in the report.
-func runQueue(jobs []job, inFlight, perModel int, do func(job)) {
+// queue is therefore not the order it starts in. After a signal no worker starts
+// a job: the jobs still queued are dropped, unprinted and out of the report.
+func runQueue(ctx context.Context, jobs []job, inFlight, perModel int, do func(job)) {
 	if inFlight > len(jobs) {
 		inFlight = len(jobs)
 	}
@@ -233,6 +255,12 @@ func runQueue(jobs []job, inFlight, perModel int, do func(job)) {
 			defer wg.Done()
 			for {
 				mu.Lock()
+				if ctx.Err() != nil {
+					// Interrupted: the jobs still queued never start, so they
+					// are neither printed nor in the report.
+					mu.Unlock()
+					return
+				}
 				pick := -1
 				for k, i := range pending {
 					if busy[jobs[i].model] < perModel {
@@ -286,19 +314,23 @@ func (s *syncWriter) Write(p []byte) (int, error) {
 const maxReason = 100
 
 // progress writes the one-line report of a finished run: its place in the
-// queue, the scenario, the model, PASS or FAIL, turns, cost, elapsed time and,
-// on a failure, the short reason. The label is the one the run was queued
-// with, so interleaved lines stay readable. The table and the progress lines
-// are for a human, so they go to stderr: stdout stays a clean JSONL stream when
-// no --jsonl file was given.
+// queue, the scenario, the model, PASS, FAIL or cancelled, turns, cost, elapsed
+// time and, on a failure, the short reason. A cancelled run is one a signal
+// interrupted: it shows what it had already spent and carries no reason. The
+// label is the one the run was queued with, so interleaved lines stay readable.
+// The table and the progress lines are for a human, so they go to stderr: stdout
+// stays a clean JSONL stream when no --jsonl file was given.
 func progress(w io.Writer, st styler, label string, r eval.Result) {
 	verdict := st.fail("FAIL")
-	if r.Pass {
+	switch {
+	case r.Cancelled:
+		verdict = st.fail("cancelled")
+	case r.Pass:
 		verdict = st.pass("PASS")
 	}
 	line := fmt.Sprintf("%s: %s %d turns $%.4f %s",
 		label, verdict, r.Turns, r.Usage.CostUSD, eval.FormatDuration(r.Duration))
-	if !r.Pass {
+	if !r.Pass && !r.Cancelled {
 		line += " - " + shorten(failureReason(r), maxReason)
 	}
 	fmt.Fprintln(w, line)
@@ -484,18 +516,21 @@ Parallelism:
 Output:
   --jsonl FILE         results file, - for stdout
                        (default: ~/%s/eval-<timestamp>.jsonl)
-  -v, --verbose        also print a start line and the live stderr of each run
+  -v, --verbose        print a start line per run and its live output, as
+                       it comes: each torno run gets -v
   -V, --version        print the version and exit
   -h, --help           show this help
 
-Quiet by default: stderr gets one line per finished run (PASS or FAIL, turns,
-cost, time and, on a failure, the reason) and a summary table with the total
-cost. stdout only carries the JSONL report, with --jsonl -.
+Quiet by default: stderr gets one line per finished run (PASS, FAIL or
+cancelled, with turns, cost, time and, on a failure, the reason) and a summary
+table with the total cost. stdout only carries the JSONL report, with --jsonl -.
 
 Exit codes:
   0    the harness ran (failed runs are in the report)
   1    setup error
   64   usage error
+  130  cancelled (SIGINT, SIGTERM): runs in flight are cancelled, runs still
+       queued are dropped and the summary counts them out
 `, defaultTasks, tornoArgsHelp(), defaultMaxTurns, defaultMaxCost, defaultPerModel, resultsDir)
 
 // versionLine returns the one-line output of --version: the module version

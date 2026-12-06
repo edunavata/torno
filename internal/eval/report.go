@@ -25,6 +25,7 @@ type jsonResult struct {
 	Scenario     string  `json:"scenario"`
 	Model        string  `json:"model"`
 	Pass         bool    `json:"pass"`
+	Cancelled    bool    `json:"cancelled,omitempty"`
 	Turns        int     `json:"turns"`
 	Compactions  int     `json:"compactions"`
 	InputTokens  int     `json:"input_tokens"`
@@ -37,12 +38,13 @@ type jsonResult struct {
 }
 
 // WriteJSONL writes one line per run with pass or fail, turns, tokens, cached
-// tokens, cost, duration, session path and compactions.
+// tokens, cost, duration, session path and compactions. A run the harness
+// interrupted carries "cancelled": true instead of a failure.
 func WriteJSONL(w io.Writer, rs []Result) error {
 	enc := json.NewEncoder(w)
 	for _, r := range rs {
 		line := jsonResult{
-			Scenario: r.Scenario, Model: r.Model, Pass: r.Pass,
+			Scenario: r.Scenario, Model: r.Model, Pass: r.Pass, Cancelled: r.Cancelled,
 			Turns: r.Turns, Compactions: r.Compactions,
 			InputTokens: r.Usage.InputTokens, OutputTokens: r.Usage.OutputTokens,
 			CachedTokens: r.Usage.CachedTokens, CostUSD: r.Usage.CostUSD,
@@ -103,6 +105,37 @@ func (r *Reporter) Add(place int, res Result) {
 	}
 }
 
+// Flush writes the results still waiting for a run before them, in queue
+// order. A cancelled harness leaves a hole in the queue — a run that never
+// started is not in the report — and every run that did start must still be
+// written, so the harness calls Flush once no worker can add a result. It is a
+// no-op when every place before them was written, and after it the report holds
+// exactly the runs that ran, in queue order.
+func (r *Reporter) Flush() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.held) == 0 || r.err != nil {
+		return
+	}
+	places := make([]int, 0, len(r.held))
+	for p := range r.held {
+		places = append(places, p)
+	}
+	slices.Sort(places)
+
+	batch := make([]Result, 0, len(places))
+	for _, p := range places {
+		res := r.held[p]
+		delete(r.held, p)
+		r.next = p + 1
+		r.rs = append(r.rs, res)
+		batch = append(batch, res)
+	}
+	if err := WriteJSONL(r.w, batch); err != nil {
+		r.err = err
+	}
+}
+
 // Results returns the collected runs in queue order.
 func (r *Reporter) Results() []Result {
 	r.mu.Lock()
@@ -128,12 +161,16 @@ func FormatDuration(d time.Duration) string {
 // WriteTable writes the summary of a harness run: a table with one row per
 // model — passes out of runs, average turns, total cost and total run time —
 // sorted by passes (most first), then by cost (cheapest first), then in the
-// order the models appear in rs; and a last line with the total cost. The
-// header is bold when color is set.
+// order the models appear in rs. A run the harness interrupted is not a run: it
+// is out of the PASS denominator and out of the average turns, while its cost
+// and its time are kept, because they were really spent; when there is one, a
+// last line says how many runs were not completed. The header is bold when color
+// is set.
 func WriteTable(w io.Writer, rs []Result, color bool) {
 	type totals struct {
 		model        string
 		runs, passes int
+		cancelled    int
 		turns        int
 		cost         float64
 		time         time.Duration
@@ -149,11 +186,15 @@ func WriteTable(w io.Writer, rs []Result, color bool) {
 			rows = append(rows, t)
 		}
 		for _, s := range []*totals{t, &all} {
-			s.runs++
-			if r.Pass {
-				s.passes++
+			if r.Cancelled {
+				s.cancelled++
+			} else {
+				s.runs++
+				if r.Pass {
+					s.passes++
+				}
+				s.turns += r.Turns
 			}
-			s.turns += r.Turns
 			s.cost += r.Usage.CostUSD
 			s.time += r.Duration
 		}
@@ -176,8 +217,12 @@ func WriteTable(w io.Writer, rs []Result, color bool) {
 		if model == "" {
 			model = "default"
 		}
-		fmt.Fprintf(tw, "%s\t%d/%d\t%.1f\t$%.4f\t%s\n",
-			model, t.passes, t.runs, float64(t.turns)/float64(t.runs), t.cost, FormatDuration(t.time))
+		avg := "-" // no completed run: nothing to average
+		if t.runs > 0 {
+			avg = fmt.Sprintf("%.1f", float64(t.turns)/float64(t.runs))
+		}
+		fmt.Fprintf(tw, "%s\t%d/%d\t%s\t$%.4f\t%s\n",
+			model, t.passes, t.runs, avg, t.cost, FormatDuration(t.time))
 	}
 	tw.Flush()
 
@@ -189,4 +234,7 @@ func WriteTable(w io.Writer, rs []Result, color bool) {
 	}
 	io.WriteString(w, out)
 	fmt.Fprintf(w, "total cost: $%.4f (%d runs, %d passed)\n", all.cost, all.runs, all.passes)
+	if all.cancelled > 0 {
+		fmt.Fprintf(w, "cancelled: %d runs not completed\n", all.cancelled)
+	}
 }

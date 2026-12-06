@@ -30,6 +30,10 @@ const (
 `
 	overBudgetResult = `{"type":"result","subtype":"success","is_error":false,"num_turns":2,"num_compactions":0,"total_cost_usd":0.5,"usage":{"input_tokens":10,"output_tokens":10,"cost_usd":0.5},"model":"gemma-free","session_path":"/tmp/session.jsonl"}
 `
+	// usageUpdateStream is one usage_update line, as a run killed before its
+	// result line leaves behind: it reports the turns and the cost spent so far.
+	usageUpdateStream = `{"type":"usage_update","usage":{"input_tokens":10,"output_tokens":5,"cost_usd":0.25}}
+`
 )
 
 // headRE matches a full git commit hash.
@@ -316,6 +320,13 @@ func TestRunReason(t *testing.T) {
 			stream(`{"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":1}`) + "exit 1\n",
 			Options{}, "torno exit 1: torno reported an error",
 		},
+		{
+			// A reason repeated by nested wrapping and a trailing separator
+			// are cleaned up: no "git init: git init:" and no final colon.
+			"torno error with a repeated prefix", "",
+			stream(`{"type":"result","subtype":"error_during_execution","is_error":true,"error":"git init: git init: exit status 1:","num_turns":1}`) + "exit 1\n",
+			Options{}, "torno exit 1: git init: exit status 1",
+		},
 		{"cost budget", "", stream(overBudgetResult) + "exit 0\n", Options{MaxCostUSD: 0.01}, "cost budget exceeded ($0.01)"},
 		{"no result line", "", "exit 3\n", Options{}, "no result line in stream"},
 		{"torno timeout", "", "sleep 10\n", Options{Timeout: 200 * time.Millisecond}, "torno timed out"},
@@ -356,18 +367,191 @@ func TestRunReason(t *testing.T) {
 	}
 }
 
-// TestRunCancelledReason checks that a run that starts cancelled fails with a
-// reason.
+// TestRunCancelledReason checks that a run started with an already-cancelled
+// context is reported cancelled before it touched anything, with no turns and
+// no cost.
 func TestRunCancelledReason(t *testing.T) {
 	requireTools(t)
 	sc := writeScenario(t, t.TempDir(), "s")
-	logPaths(t)
+	_, _, verifyLog := logPaths(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	rs := Run(ctx, sc, Options{Torno: fakeTorno(t, stream(passStream)), Models: []string{"m"}})
-	if len(rs) != 1 || rs[0].Pass || rs[0].Reason == "" {
-		t.Fatalf("Run = %+v, want one failed result with a reason", rs)
+	if len(rs) != 1 || !rs[0].Cancelled || rs[0].Pass {
+		t.Fatalf("Run = %+v, want one cancelled result", rs)
 	}
+	if rs[0].Turns != 0 || rs[0].Usage.CostUSD != 0 {
+		t.Errorf("Turns/Cost = %d/%v, want 0/0 for a run that never started",
+			rs[0].Turns, rs[0].Usage.CostUSD)
+	}
+	if _, err := os.Stat(verifyLog); err == nil {
+		t.Error("verify.sh ran for a run cancelled before it started")
+	}
+}
+
+// TestRunCancelled checks that a run the harness interrupted is reported as
+// cancelled and keeps the turns and the cost it had already spent, whether the
+// stream stopped before or after its result line.
+func TestRunCancelled(t *testing.T) {
+	requireTools(t)
+
+	t.Run("during the run", func(t *testing.T) {
+		sc := writeScenario(t, t.TempDir(), "s")
+		_, _, verifyLog := logPaths(t)
+		marker := filepath.Join(t.TempDir(), "started")
+		t.Setenv("FAKE_TORNO_MARKER", marker)
+		// One usage_update, then nothing: the harness kills the run, and the
+		// turns and the cost are what the stream had already reported.
+		bin := fakeTorno(t, stream(usageUpdateStream)+
+			": > \"$FAKE_TORNO_MARKER\"\nexec sleep 30\n")
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		done := make(chan []Result, 1)
+		go func() { done <- Run(ctx, sc, Options{Torno: bin, Models: []string{"m"}}) }()
+
+		waitForFile(t, marker)
+		cancel()
+		rs := waitResults(t, done)
+
+		if len(rs) != 1 {
+			t.Fatalf("Run returned %d results, want 1", len(rs))
+		}
+		r := rs[0]
+		if !r.Cancelled || r.Pass {
+			t.Errorf("Pass/Cancelled = %v/%v, want a cancelled run", r.Pass, r.Cancelled)
+		}
+		if r.Error != ErrCancelled || r.Reason != ErrCancelled {
+			t.Errorf("Error/Reason = %q/%q, want %q", r.Error, r.Reason, ErrCancelled)
+		}
+		if r.Turns != 1 {
+			t.Errorf("Turns = %d, want the 1 usage_update the run had reported", r.Turns)
+		}
+		if r.Usage.CostUSD != 0.25 {
+			t.Errorf("Cost = %v, want the 0.25 the run had spent", r.Usage.CostUSD)
+		}
+		if _, err := os.Stat(verifyLog); err == nil {
+			t.Error("verify.sh ran after the run was cancelled")
+		}
+	})
+
+	t.Run("during verify", func(t *testing.T) {
+		sc := writeScenario(t, t.TempDir(), "s")
+		logPaths(t)
+		marker := filepath.Join(t.TempDir(), "verify")
+		t.Setenv("FAKE_VERIFY_MARKER", marker)
+		writeFile(t, filepath.Join(sc.Dir, "verify.sh"),
+			"#!/usr/bin/env bash\n: > \"$FAKE_VERIFY_MARKER\"\nexec sleep 30\n")
+		bin := fakeTorno(t, stream(passStream)+"exit 0\n")
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		done := make(chan []Result, 1)
+		go func() { done <- Run(ctx, sc, Options{Torno: bin, Models: []string{"m"}}) }()
+
+		waitForFile(t, marker)
+		cancel()
+		rs := waitResults(t, done)
+
+		if len(rs) != 1 {
+			t.Fatalf("Run returned %d results, want 1", len(rs))
+		}
+		r := rs[0]
+		if !r.Cancelled {
+			t.Errorf("Cancelled = false, want true for an interrupted verify.sh")
+		}
+		// The result line arrived before the interruption, so the session and
+		// the usage it reported are the ones the report keeps.
+		if r.Turns != 3 || r.Usage.CostUSD != 0.0025 || r.SessionPath != "/tmp/session.jsonl" {
+			t.Errorf("Turns/Cost/Session = %d/%v/%q, want the result line's 3/0.0025//tmp/session.jsonl",
+				r.Turns, r.Usage.CostUSD, r.SessionPath)
+		}
+	})
+}
+
+// TestRunVerboseAddsTornoFlag checks that Options.Verbose reaches torno as its
+// own -v, the flag that makes it print one line per agent event.
+func TestRunVerboseAddsTornoFlag(t *testing.T) {
+	requireTools(t)
+	sc := writeScenario(t, t.TempDir(), "s")
+	argsLog, _, _ := logPaths(t)
+	bin := fakeTorno(t, stream(passStream)+"exit 0\n")
+
+	rs := Run(context.Background(), sc, Options{
+		Torno: bin, Models: []string{"m"}, Verbose: true,
+	})
+	if len(rs) != 1 || !rs[0].Pass {
+		t.Fatalf("Run = %+v, want one passing result", rs)
+	}
+	if args := readLines(t, argsLog); !slices.Contains(args, "-v") {
+		t.Errorf("torno args = %q, want a -v", args)
+	}
+}
+
+// TestCleanReason checks the short reason of a failure: a prefix repeated by
+// nested error wrapping is collapsed and a trailing separator is dropped.
+func TestCleanReason(t *testing.T) {
+	tests := []struct{ in, want string }{
+		{"git init: git init: exit status 1", "git init: exit status 1"},
+		{"git add: git add: git add: boom", "git add: boom"},
+		{"torno exit 1: git init: git init: boom", "torno exit 1: git init: boom"},
+		{"boom:", "boom"},
+		{"boom: ", "boom"},
+		{"  boom  ", "boom"},
+		{"verify.sh exit 1: nope", "verify.sh exit 1: nope"},
+		{"a: b: a: b", "a: b: a: b"},
+		{"", ""},
+	}
+	for _, tt := range tests {
+		if got := cleanReason(tt.in); got != tt.want {
+			t.Errorf("cleanReason(%q) = %q, want %q", tt.in, got, tt.want)
+		}
+	}
+}
+
+// TestGitInitReason checks that the reason of a failed git step names the
+// command once and does not end in a colon.
+func TestGitInitReason(t *testing.T) {
+	requireTools(t)
+	err := gitInit(context.Background(), filepath.Join(t.TempDir(), "missing"))
+	if err == nil {
+		t.Fatal("gitInit succeeded on a missing directory")
+	}
+	msg := err.Error()
+	if !strings.HasPrefix(msg, "git init: ") {
+		t.Errorf("gitInit error = %q, want a git init prefix", msg)
+	}
+	if n := strings.Count(msg, "git init:"); n != 1 {
+		t.Errorf("gitInit error = %q, names git init %d times, want 1", msg, n)
+	}
+	if strings.HasSuffix(msg, ":") {
+		t.Errorf("gitInit error = %q, wants no trailing colon", msg)
+	}
+}
+
+// waitResults waits for a Run started in a goroutine to return.
+func waitResults(t *testing.T, done <-chan []Result) []Result {
+	t.Helper()
+	select {
+	case rs := <-done:
+		return rs
+	case <-time.After(10 * time.Second):
+		t.Fatal("Run did not return after the context was cancelled")
+		return nil
+	}
+}
+
+// waitForFile waits for a run in flight to write its marker file.
+func waitForFile(t *testing.T, path string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("the run never started: %s was not written", path)
 }
 
 // TestRunCostBudget checks that a streamed cost above the budget stops the run.

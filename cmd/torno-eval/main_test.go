@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -12,9 +13,12 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -408,6 +412,129 @@ func TestRunVerbose(t *testing.T) {
 	}
 }
 
+// TestRunVerbosePassesTornoVerbose checks that -v of torno-eval reaches each
+// torno run, which is what makes the run print one line per agent event.
+func TestRunVerbosePassesTornoVerbose(t *testing.T) {
+	requireTools(t)
+	root := t.TempDir()
+	writeScenario(t, root, "one")
+	argsLog := filepath.Join(t.TempDir(), "args")
+	t.Setenv("FAKE_TORNO_ARGS", argsLog)
+
+	code := run([]string{"--tasks", root, "--torno", fakeTorno(t), "--models", "a", "--jsonl", "-", "-v"},
+		io.Discard, io.Discard)
+	if code != 0 {
+		t.Fatalf("run = %d, want 0", code)
+	}
+	if got := readLines(t, argsLog); !slices.Contains(got, "-v") {
+		t.Errorf("torno args = %q, want a -v", got)
+	}
+}
+
+// TestRunSignalCancels checks that a SIGINT stops the queue: the runs in flight
+// are reported as cancelled with what they had already spent, the runs still
+// queued are dropped from the report and the progress lines, and the command
+// exits 130.
+func TestRunSignalCancels(t *testing.T) {
+	requireTools(t)
+	root := t.TempDir()
+	for _, name := range []string{"one", "two", "three"} {
+		writeScenario(t, root, name)
+	}
+	marker := filepath.Join(t.TempDir(), "started")
+	t.Setenv("FAKE_TORNO_MARKER", marker)
+	path := filepath.Join(t.TempDir(), "results.jsonl")
+
+	var stderr bytes.Buffer
+	done := make(chan int, 1)
+	go func() {
+		done <- run([]string{
+			"--tasks", root, "--torno", fakeTornoSlow(t), "--models", "a",
+			"-j", "1", "--jsonl", path,
+		}, io.Discard, &stderr)
+	}()
+
+	waitForFile(t, marker)
+	if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
+		t.Fatal(err)
+	}
+
+	var code int
+	select {
+	case code = <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("run did not return after SIGINT")
+	}
+	if code != 130 {
+		t.Fatalf("run = %d, want 130", code)
+	}
+
+	// Only the interrupted run is in the report, marked cancelled, with the one
+	// usage_update it had already emitted.
+	lines := readLines(t, path)
+	if len(lines) != 1 {
+		t.Fatalf("the report has %d lines, want 1:\n%s", len(lines), strings.Join(lines, "\n"))
+	}
+	var got struct {
+		Scenario  string  `json:"scenario"`
+		Model     string  `json:"model"`
+		Pass      bool    `json:"pass"`
+		Cancelled bool    `json:"cancelled"`
+		Turns     int     `json:"turns"`
+		CostUSD   float64 `json:"cost_usd"`
+	}
+	if err := json.Unmarshal([]byte(lines[0]), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Scenario != "one" || got.Model != "a" || got.Pass || !got.Cancelled {
+		t.Errorf("report line = %+v, want a cancelled run of one/a", got)
+	}
+	if got.Turns != 1 || got.CostUSD != 0.25 {
+		t.Errorf("report line = %+v, want the 1 turn and the $0.25 the run had spent", got)
+	}
+
+	out := stderr.String()
+	if !strings.Contains(out, "[1/3] one a: cancelled 1 turns $0.2500") {
+		t.Errorf("stderr =\n%s\nwant a cancelled line for the interrupted run", out)
+	}
+	for _, label := range []string{"[2/3]", "[3/3]"} {
+		if strings.Contains(out, label) {
+			t.Errorf("stderr =\n%s\nprints the run %s that never started", out, label)
+		}
+	}
+	if !strings.Contains(out, "cancelled: 1 runs not completed") {
+		t.Errorf("stderr =\n%s\nwant the cancelled line in the summary", out)
+	}
+}
+
+// TestRunQueueStopsAfterInterrupt checks that a cancelled queue starts no more
+// runs: the jobs still queued are dropped instead of run.
+func TestRunQueueStopsAfterInterrupt(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	jobs := make([]job, 4)
+	for i := range jobs {
+		jobs[i] = job{idx: i + 1, model: "a"}
+	}
+	var (
+		mu      sync.Mutex
+		started []int
+	)
+	runQueue(ctx, jobs, 1, 1, func(j job) {
+		mu.Lock()
+		started = append(started, j.idx)
+		mu.Unlock()
+		cancel()
+	})
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(started) != 1 || started[0] != 1 {
+		t.Errorf("started runs = %v, want only the first", started)
+	}
+}
+
 // TestProgress checks the progress line of a finished run, with the reason of
 // each kind of failure and the cut of a long one.
 func TestProgress(t *testing.T) {
@@ -426,6 +553,11 @@ func TestProgress(t *testing.T) {
 			"hidden test",
 			eval.Result{Turns: 2, Duration: 1500 * time.Millisecond, Reason: "hidden test TestHiddenInts failed"},
 			"[3/9] fix a: FAIL 2 turns $0.0000 1.5s - hidden test TestHiddenInts failed",
+		},
+		{
+			"cancelled",
+			eval.Result{Cancelled: true, Turns: 2, Usage: llm.Usage{CostUSD: 0.25}, Duration: 3 * time.Second, Reason: "cancelled"},
+			"[3/9] fix a: cancelled 2 turns $0.2500 3s",
 		},
 		{
 			"max turns",
@@ -1180,6 +1312,44 @@ cat <<'JSON'
 		t.Fatal(err)
 	}
 	return path
+}
+
+// usageStream is the usage_update a run killed before its result line leaves
+// behind: one model call, its turns and its cost.
+const usageStream = `{"type":"usage_update","usage":{"input_tokens":10,"output_tokens":5,"cost_usd":0.25}}`
+
+// fakeTornoSlow writes an executable torno stub that prints one usage_update,
+// writes the file named by FAKE_TORNO_MARKER and then hangs until the harness
+// kills it, so a test can interrupt a run that is in flight.
+func fakeTornoSlow(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "torno")
+	writeFile(t, path, `#!/usr/bin/env bash
+set -euo pipefail
+cat <<'JSON'
+`+usageStream+`
+JSON
+: > "${FAKE_TORNO_MARKER}"
+exec sleep 30
+`)
+	if err := os.Chmod(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// waitForFile waits for a run in flight to write its marker file, so a signal
+// is sent while the harness is inside the run, not before it starts.
+func waitForFile(t *testing.T, path string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("the run never started: %s was not written", path)
 }
 
 // writeFile writes a fixture file, creating its directory.
