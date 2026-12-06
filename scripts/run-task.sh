@@ -929,6 +929,34 @@ elif [ "$exhausted" -eq 1 ]; then
 	phase "both sessions hit max turns; --escalate-model M retries with another model"
 fi
 
+# main_ready <root> checks that the main checkout can receive the close:
+# on main, no local changes and no local commit origin/main lacks (checked
+# after a fetch). It prints one red line per problem, the status output of a
+# dirty main checkout capped at 12 lines, and returns non-zero when there is at
+# least one. Local main behind origin/main is fine: close-task.sh rebases.
+main_ready() {
+	local root=$1 name status ok=0
+	name=$(git -C "$root" rev-parse --abbrev-ref HEAD 2>/dev/null || echo HEAD)
+	if [ "$name" != main ]; then
+		fail_line "main checkout is on $name, not main"
+		ok=1
+	fi
+	status=$(git -C "$root" status --porcelain)
+	if [ -n "$status" ]; then
+		fail_line "main has local changes: commit or stash them first"
+		# head reads what it prints and the pipeline is allowed to fail on
+		# SIGPIPE, so a long status never kills the script.
+		printf '%s\n' "$status" | head -n 12 >&2 || true
+		ok=1
+	fi
+	git -C "$root" fetch -q origin </dev/null || true
+	if ! git -C "$root" merge-base --is-ancestor main origin/main; then
+		fail_line "main has commits origin/main lacks: push them first"
+		ok=1
+	fi
+	return "$ok"
+}
+
 # 5. Close the task, hand it over, or leave the worktree in place.
 # A failed gate answers N by default and says why; y still closes.
 if [ "$gate_code" -eq 0 ]; then
@@ -938,6 +966,20 @@ else
 fi
 case $answer in
 y | Y)
+	# Closing commits, rebases and pushes the branch, and only then calls
+	# close-task.sh, which refuses a main checkout that is not ready. The
+	# check runs first, so a dirty or diverged main is fixed before anything
+	# is committed or pushed. Nothing changes in the worktree until it passes.
+	while ! main_ready "$root"; do
+		ask "Fix main, then press Enter to check again (n to leave $wt on $branch)"
+		case $answer in
+		n | N)
+			phase "left $wt on $branch"
+			exit 1
+			;;
+		esac
+	done
+
 	set_commit_subject "$summary"
 	ask "commit message: [$subject]"
 	if [ -n "$answer" ]; then

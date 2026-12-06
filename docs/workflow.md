@@ -255,6 +255,12 @@ scripts/run-task.sh 55 run-task-script spec.md [--model M] [--max-turns T]
   ...` every 30s, `CI run <id>`). `e` prints the `codex exec --sandbox workspace-write`
   command for the same spec and does nothing else; any other answer leaves the
   worktree in place.
+- Before anything is committed, rebased or pushed, `y` checks the main checkout
+  the way close-task.sh will: it prints one red line per problem (not on main,
+  local changes, with the status capped at 12 lines, or local commits
+  origin/main lacks) and asks `Fix main, then press Enter to check again (n to
+  leave <wt> on <branch>)`, re-checking after every Enter. `n` leaves the
+  worktree and exits 1; nothing in the worktree changes until the check passes.
 - `-h` or `--help` anywhere prints the usage to stdout and exits 0. Any other bad
   command line prints one `run-task: <problem>` line and
   `run 'scripts/run-task.sh -h' for usage` to stderr and exits 64 (EX_USAGE, the

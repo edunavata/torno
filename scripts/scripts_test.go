@@ -13,13 +13,16 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
+	"time"
 	"unsafe"
 )
 
@@ -342,6 +345,123 @@ func (f *fixture) argLog(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return string(data)
+}
+
+// lsRemote returns the git ls-remote output of one ref of the fixture's
+// origin, empty when the ref is not there.
+func (f *fixture) lsRemote(t *testing.T, ref string) string {
+	t.Helper()
+	cmd := exec.Command("git", "ls-remote", "origin", ref)
+	cmd.Dir = f.root
+	cmd.Env = f.env()
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("git ls-remote %s: %v", ref, err)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// lockedBuffer is a bytes.Buffer a test can read while the child process writes
+// to it from another goroutine.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// liveRun is a run-task.sh fed through a stdin pipe, with stdout and stderr
+// readable while it runs, so a test can answer a question that only appears
+// after the run (the commit-message prompt after the main check).
+type liveRun struct {
+	t      *testing.T
+	cmd    *exec.Cmd
+	stdin  io.WriteCloser
+	stdout *lockedBuffer
+	stderr *lockedBuffer
+	done   chan error
+}
+
+// startTask starts run-task.sh with a pipe on stdin. Setsid keeps the process
+// without a controlling terminal, so ask falls back to the pipe.
+func (f *fixture) startTask(t *testing.T, req runRequest, extra ...string) *liveRun {
+	t.Helper()
+	args := append([]string{strconv.Itoa(req.task), req.slug, f.spec}, req.args...)
+	cmd := exec.Command(bashPath(t), append([]string{filepath.Join(f.script, "run-task.sh")}, args...)...)
+	cmd.Dir = f.root
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := &liveRun{
+		t:      t,
+		cmd:    cmd,
+		stdin:  stdin,
+		stdout: &lockedBuffer{},
+		stderr: &lockedBuffer{},
+		done:   make(chan error, 1),
+	}
+	cmd.Stdout = run.stdout
+	cmd.Stderr = run.stderr
+	cmd.Env = f.env(extra...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start run-task.sh: %v", err)
+	}
+	go func() { run.done <- cmd.Wait() }()
+	return run
+}
+
+// write feeds one answer line to the script.
+func (r *liveRun) write(s string) {
+	r.t.Helper()
+	if _, err := io.WriteString(r.stdin, s); err != nil {
+		r.t.Fatalf("write %q to run-task.sh: %v", s, err)
+	}
+}
+
+// waitStderr waits until stderr contains want, up to the deadline, and returns
+// the stderr read so far.
+func (r *liveRun) waitStderr(want string, deadline time.Duration) string {
+	r.t.Helper()
+	end := time.Now().Add(deadline)
+	for {
+		got := r.stderr.String()
+		if strings.Contains(got, want) {
+			return got
+		}
+		if time.Now().After(end) {
+			r.t.Fatalf("stderr never contained %q within %s:\n%s", want, deadline, got)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// finish closes stdin, waits for the script and returns stdout, stderr and the
+// exit code.
+func (r *liveRun) finish() (string, string, int) {
+	r.t.Helper()
+	_ = r.stdin.Close()
+	err := <-r.done
+	code := 0
+	if err != nil {
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) {
+			r.t.Fatalf("run-task.sh: %v", err)
+		}
+		code = exit.ExitCode()
+	}
+	return r.stdout.String(), r.stderr.String(), code
 }
 
 // runRequest is the fixed part of a run-task.sh command line of the tests.
@@ -1977,6 +2097,170 @@ func TestCloseRebasesWhenMainMovesDuringCI(t *testing.T) {
 			t.Errorf("the branch was rebased %d times, want 2:\n%s", n, stderr)
 		}
 	})
+}
+
+// TestRunTaskCloseDirtyMain checks the preconditions of the close: a main
+// checkout with local changes (tracked or untracked) is reported before the
+// commit prompt, the loop can be left with n, and nothing was committed or
+// pushed.
+func TestRunTaskCloseDirtyMain(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name  string
+		dirty func(t *testing.T, f *fixture) string // dirty path, also the name to look for
+	}{
+		{"modified tracked file", func(t *testing.T, f *fixture) string {
+			writeFile(t, filepath.Join(f.root, "README.md"), "modified\n", 0o644)
+			return "README.md"
+		}},
+		{"untracked file", func(t *testing.T, f *fixture) string {
+			writeFile(t, filepath.Join(f.root, "scratch.txt"), "x\n", 0o644)
+			return "scratch.txt"
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t)
+			name := tt.dirty(t, f)
+
+			stdout, stderr, code := f.runTask(t, runRequest{task: 93, slug: "dirty-main"},
+				"y\nn\n", "FAKE_TORNO_TOUCH=notes.txt")
+			if code != 1 {
+				t.Fatalf("exit = %d, want 1; stderr:\n%s", code, stderr)
+			}
+			if want := "main has local changes: commit or stash them first"; !strings.Contains(stderr, want) {
+				t.Errorf("stderr does not contain %q:\n%s", want, stderr)
+			}
+			if !strings.Contains(stderr, name) {
+				t.Errorf("stderr does not name %q:\n%s", name, stderr)
+			}
+			if strings.Contains(stderr, "commit message:") {
+				t.Errorf("the commit prompt ran with a dirty main checkout:\n%s", stderr)
+			}
+			if want := "left "; !strings.Contains(stderr, want) {
+				t.Errorf("stderr does not contain %q:\n%s", want, stderr)
+			}
+			wt := filepath.Join(f.base, "torno-t93")
+			if got, want := f.git(t, wt, "rev-parse", "HEAD"), f.git(t, f.root, "rev-parse", "origin/main"); got != want {
+				t.Errorf("worktree HEAD = %s, want origin/main %s", got, want)
+			}
+			if out := f.lsRemote(t, "refs/heads/t93-dirty-main"); out != "" {
+				t.Errorf("the branch was pushed to origin: %s", out)
+			}
+			if strings.Contains(stdout, "close-task:") {
+				t.Errorf("the close-task stub ran:\n%s", stdout)
+			}
+		})
+	}
+}
+
+// TestRunTaskCloseDirtyMainRecovers answers y with the main checkout dirty,
+// cleans main after the re-check question and lets the run finish: the commit
+// and the close-task stub are the ones of the normal path.
+func TestRunTaskCloseDirtyMainRecovers(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	writeFile(t, filepath.Join(f.root, "README.md"), "modified\n", 0o644)
+	originMainBefore := f.git(t, f.root, "rev-parse", "origin/main")
+
+	run := f.startTask(t, runRequest{task: 94, slug: "dirty-main"},
+		"FAKE_TORNO_TOUCH=notes.txt")
+	run.write("y\n")
+	run.waitStderr("press Enter to check again", 10*time.Second)
+
+	// The check re-runs first, so main has to be clean before the Enter.
+	f.git(t, f.root, "checkout", "--", "README.md")
+	run.write("\n\n")
+
+	stdout, stderr, code := run.finish()
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
+	}
+	wt := filepath.Join(f.base, "torno-t94")
+	head := f.git(t, wt, "rev-parse", "HEAD")
+	if head == originMainBefore {
+		t.Errorf("the worktree branch was not committed")
+	}
+	if out := f.lsRemote(t, "refs/heads/t94-dirty-main"); !strings.HasPrefix(out, head) {
+		t.Errorf("origin/t94-dirty-main = %q, want it at %s", out, head)
+	}
+	if !strings.Contains(stdout, "close-task: t94-dirty-main") {
+		t.Errorf("the close-task stub did not run:\n%s", stdout)
+	}
+}
+
+// TestRunTaskCloseMainAhead checks the third precondition: local main with
+// commits origin/main lacks is reported and nothing is committed.
+func TestRunTaskCloseMainAhead(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	writeFile(t, filepath.Join(f.root, "ahead.txt"), "ahead\n", 0o644)
+	f.git(t, f.root, "add", "-A")
+	f.git(t, f.root, "commit", "-q", "-m", "local main ahead")
+	originMain := f.git(t, f.root, "rev-parse", "origin/main")
+
+	_, stderr, code := f.runTask(t, runRequest{task: 95, slug: "main-ahead"},
+		"y\nn\n", "FAKE_TORNO_TOUCH=notes.txt")
+	if code != 1 {
+		t.Fatalf("exit = %d, want 1; stderr:\n%s", code, stderr)
+	}
+	if want := "main has commits origin/main lacks: push them first"; !strings.Contains(stderr, want) {
+		t.Errorf("stderr does not contain %q:\n%s", want, stderr)
+	}
+	wt := filepath.Join(f.base, "torno-t95")
+	if got := f.git(t, wt, "rev-parse", "HEAD"); got != originMain {
+		t.Errorf("worktree HEAD = %s, want origin/main %s", got, originMain)
+	}
+	if strings.Contains(stderr, "commit message:") {
+		t.Errorf("the commit prompt ran with main ahead of origin:\n%s", stderr)
+	}
+}
+
+// TestRunTaskCloseRealCloseTask runs the real close-task.sh (not the fixture
+// stub) end to end: the task commit lands on origin/main, the branch is deleted
+// locally and on origin, and the worktree is removed.
+func TestRunTaskCloseRealCloseTask(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	for _, name := range []string{"close-task.sh", "lib.sh"} {
+		data, err := os.ReadFile(filepath.Join(f.script, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		mode := os.FileMode(0o644)
+		if name == "close-task.sh" {
+			mode = 0o755
+		}
+		writeFile(t, filepath.Join(f.root, "scripts", name), string(data), mode)
+	}
+	f.git(t, f.root, "add", "-A")
+	f.git(t, f.root, "commit", "-q", "-m", "real close-task")
+	f.git(t, f.root, "push", "-q", "origin", "main")
+	mainBefore := f.git(t, f.root, "rev-parse", "main")
+
+	_, stderr, code := f.runTask(t, runRequest{task: 96, slug: "real-close"}, "y\n\n",
+		"FAKE_TORNO_TOUCH=notes.txt", "CI_POLL_SECONDS=0")
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
+	}
+	f.git(t, f.root, "fetch", "-q", "origin")
+	originMain := f.git(t, f.root, "rev-parse", "origin/main")
+	if originMain == mainBefore {
+		t.Errorf("origin/main did not move: %s", originMain)
+	}
+	if got := f.git(t, f.root, "rev-parse", "main"); got != originMain {
+		t.Errorf("local main = %s, want origin/main %s", got, originMain)
+	}
+	if !strings.Contains(f.git(t, f.root, "show", "--name-only", "--format=", "origin/main"), "notes.txt") {
+		t.Errorf("the task commit is not on origin/main:\n%s",
+			f.git(t, f.root, "show", "--stat", "origin/main"))
+	}
+	if out := f.lsRemote(t, "refs/heads/t96-real-close"); out != "" {
+		t.Errorf("the branch is still on origin: %s", out)
+	}
+	f.gitFail(t, f.root, "show-ref", "--verify", "--quiet", "refs/heads/t96-real-close")
+	if _, err := os.Stat(filepath.Join(f.base, "torno-t96")); !os.IsNotExist(err) {
+		t.Errorf("the worktree was not removed: %v", err)
+	}
 }
 
 // requireTools skips the test when a tool the scripts shell out to is missing.
