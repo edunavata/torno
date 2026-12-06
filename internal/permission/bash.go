@@ -941,11 +941,18 @@ func buildCallSubcommand(pr *syntax.Printer, args []*syntax.Word, hasAssigns boo
 	ro := !hasAssigns && len(writes) == 0 && readOnlyCmd(lits)
 	argv := lits[1:]
 	if ro {
-		// a script or filter is not a path: blank it so it is not checked as one
-		if idx := scriptArgs(lits); len(idx) > 0 {
+		// a script, filter or grep pattern is not a path: blank it so it is not
+		// checked as one
+		idx := scriptArgs(lits)
+		if len(idx) == 0 {
+			idx = patternArgs(baseCmd(lits[0]), lits[1:])
+		}
+		if len(idx) > 0 {
 			argv = slices.Clone(argv)
 			for _, i := range idx {
-				argv[i] = ""
+				if i >= 0 && i < len(argv) {
+					argv[i] = ""
+				}
 			}
 		}
 	}

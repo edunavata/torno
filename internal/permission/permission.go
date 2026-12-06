@@ -184,8 +184,9 @@ func wildcard(p, s string) bool {
 type Checker struct {
 	mode            Mode
 	tools           *tool.Registry
-	root            string // working directory, as given
-	realRoot        string // root with symlinks resolved
+	root            string   // working directory, as given
+	realRoot        string   // root with symlinks resolved
+	readDirs        []string // --add-dir roots, absolute and symlink-free
 	allow, ask, den []rule
 }
 
@@ -285,6 +286,13 @@ func (c *Checker) checkSubcommand(s subcommand, bases []string, afterLink, after
 	}
 	if d.Kind == Deny {
 		return d.withSubcommand(s.text)
+	}
+	d = c.gitGoAddDir(d, s, bases)
+	// Commands that follow symlinks can read a file the check never saw when
+	// they touch an --add-dir. Bypass stays as it is: a container opt-in.
+	if c.mode != ModeBypass && s.readOnly && d.Kind == Allow &&
+		c.touchesAddDir(s, bases) && followsSymlinks(s) {
+		d = Decision{Kind: Ask, Reason: reasonFollow}
 	}
 	if s.opaque && d.Kind == Allow && c.mode != ModeBypass {
 		d = Decision{Kind: Ask, Reason: "command cannot be checked statically"}
@@ -598,7 +606,7 @@ func (c *Checker) decideKeys(name string, readOnly bool, allowKey string, keys .
 		return Decision{Kind: Allow, Reason: "allowed by rule " + r.src}
 	}
 	if !inside {
-		return Decision{Kind: Ask, Reason: "path is outside the working directory"}
+		return c.outside(name, readOnly, keys[0])
 	}
 	switch {
 	case readOnly:
@@ -827,6 +835,12 @@ func (c *Checker) checkResolvedPath(d Decision, p string) Decision {
 		}
 	}
 	if inside, _ := relTo(c.realRoot, real); !inside {
+		if dir, ok := c.readDirFor(real); ok {
+			if protectedBelow(dir, real) {
+				return askIfReadOnly(d, reasonProtectedAddDir)
+			}
+			return addDirReadOnly(d, dir)
+		}
 		return askIfReadOnly(d, "path is outside the working directory")
 	}
 	return d

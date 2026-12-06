@@ -191,3 +191,10 @@ One entry per decision: date, task, context, decision, alternatives, why, revers
 - Caveat: the 5 starter scenarios are easy and model-written, so they validate the harness, not the model choice; the next step is scenarios taken from real torno tasks.
 - Reversible: yes.
 - nemotron-free failed flag-parser because rm was denied in acceptEdits and it emptied the test file instead; addressed by T52.
+
+## D-027 2026-12-06 T105: --add-dir is read-only and CLI-only
+- Context: reading a reference tree outside the working directory asks on every call, and in `-p` each ask is a denial.
+- Decision: `--add-dir` and `read_paths:` give read access only (`read`, `glob`, `grep`, read-only bash); resolved with `filepath.EvalSymlinks`; deny rules, ask rules and protected segments beat it; `git` and `go` and symlink-following flags ask; the config files cannot set it; `/` is refused.
+- Alternatives: a config key; write access; trusting `git` in the added tree.
+- Why: a cloned project must not widen what torno reads, and git or go run configuration found in the tree they read.
+- Reversible: yes.

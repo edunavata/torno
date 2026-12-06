@@ -695,12 +695,165 @@ func TestRunTaskPromptPreamble(t *testing.T) {
 	}
 }
 
-// TestRunTaskSecondSessionPrompt checks the prompt of the fresh session that
-// follows a run out of turns: preamble first, then the instruction to read the
-// uncommitted changes of the previous session instead of searching for a hidden
-// solution, then the full spec text (not only a pointer to it: the fresh
-// session has no context, so it must not go looking for the task in the
-// repository).
+// TestRunTaskReadPaths checks the optional "read_paths:" header line: every word
+// becomes one --add-dir on every run (run 1 here, and the fresh run 2 one, since
+// exit 2 starts it), ~ is expanded with $HOME, and the prompt of every run names
+// the directories as read-only between the preamble and the run's own text.
+func TestRunTaskReadPaths(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	refs := filepath.Join(f.home, "refs")
+	abs := filepath.Join(f.base, "reference")
+	for _, dir := range []string{refs, abs} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile(t, f.spec, "paths: *\nread_paths: ~/refs, "+abs+"\nDo the task.\n", 0o644)
+	prompts := filepath.Join(f.base, "prompts")
+	_, stderr, code := f.runTask(t, runRequest{task: 101, slug: "read-paths"}, "",
+		"FAKE_TORNO_PROMPTS="+prompts, "FAKE_TORNO_EXITS=2 0")
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
+	}
+	if n := f.invocations(t); n != 2 {
+		t.Fatalf("torno ran %d times, want 2:\n%s", n, f.argLog(t))
+	}
+	want := "--add-dir " + refs + " --add-dir " + abs
+	if n := strings.Count(f.argLog(t), want); n != 2 {
+		t.Errorf("the --add-dir flags appear %d times in the args of the two runs, want 2:\n%s",
+			n, f.argLog(t))
+	}
+
+	paragraph := "Read-only directories outside this directory, listed in read_paths: " +
+		refs + ", " + abs + ". You may read them with read, glob, grep and read-only bash commands; " +
+		"you cannot edit or run anything in them. This is the exception to the rule about files outside this directory."
+	for _, run := range []string{"1", "2"} {
+		data, err := os.ReadFile(filepath.Join(prompts, run))
+		if err != nil {
+			t.Fatalf("no prompt recorded for run %s (torno ran %d times): %v\n%s",
+				run, f.invocations(t), err, stderr)
+		}
+		prompt := string(data)
+		if !strings.HasPrefix(prompt, preamble+"\n\n"+paragraph+"\n\n") {
+			t.Errorf("the prompt of run %s does not put the read-only paragraph between the preamble and the task:\n%s",
+				run, prompt)
+		}
+		if !strings.Contains(prompt, "Do the task.") {
+			t.Errorf("the prompt of run %s lost the task text:\n%s", run, prompt)
+		}
+	}
+}
+
+// TestRunTaskReadPathsErrors checks the read_paths words that cannot be used: a
+// directory that does not exist, a relative path and ~user. Each exits 1 after
+// the spec is read and before the worktree is created, so neither the worktree
+// nor the branch is left behind and no torno run happens.
+func TestRunTaskReadPathsErrors(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	missing := filepath.Join(base, "nope")
+	tests := []struct {
+		name  string
+		words string
+		want  string
+	}{
+		{"a missing directory", missing, "run-task: read_paths: no such directory: " + missing},
+		{"a relative path", "refs", "run-task: read_paths: not an absolute path or ~/...: refs"},
+		{"another user's home", "~user", "run-task: read_paths: not an absolute path or ~/...: ~user"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t)
+			writeFile(t, f.spec, "paths: *\nread_paths: "+tt.words+"\nDo the task.\n", 0o644)
+			_, stderr, code := f.runTask(t, runRequest{task: 102, slug: "read-paths-bad"}, "")
+			if code != 1 {
+				t.Fatalf("exit = %d, want 1; stderr:\n%s", code, stderr)
+			}
+			if !strings.Contains(stderr, tt.want) {
+				t.Errorf("stderr does not contain %q:\n%s", tt.want, stderr)
+			}
+			if strings.Contains(stderr, "run 'scripts/run-task.sh -h'") {
+				t.Errorf("a bad read_paths word printed the usage hint:\n%s", stderr)
+			}
+			if n := f.invocations(t); n != 0 {
+				t.Errorf("torno ran %d times on a bad read_paths word:\n%s", n, f.argLog(t))
+			}
+			if _, err := os.Stat(filepath.Join(f.base, "torno-t102")); !os.IsNotExist(err) {
+				t.Errorf("a worktree was left behind: %v", err)
+			}
+			f.gitFail(t, f.root, "rev-parse", "--verify", "refs/heads/t102")
+		})
+	}
+}
+
+// TestRunTaskNoReadPaths checks the other side: a spec without "read_paths:"
+// passes no --add-dir and the prompt is byte-identical to the preamble plus the
+// spec text.
+func TestRunTaskNoReadPaths(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	prompts := filepath.Join(f.base, "prompts")
+	_, stderr, code := f.runTask(t, runRequest{task: 103, slug: "no-read-paths"}, "",
+		"FAKE_TORNO_PROMPTS="+prompts)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
+	}
+	if log := f.argLog(t); strings.Contains(log, "--add-dir") {
+		t.Errorf("a spec without read_paths still passed --add-dir:\n%s", log)
+	}
+	data, err := os.ReadFile(filepath.Join(prompts, "1"))
+	if err != nil {
+		t.Fatalf("no prompt recorded for run 1: %v\n%s", err, stderr)
+	}
+	prompt := string(data)
+	if strings.Contains(prompt, "Read-only directories") {
+		t.Errorf("a spec without read_paths still got the read-only paragraph:\n%s", prompt)
+	}
+	if !strings.HasPrefix(prompt, preamble+"\n\npaths: *\nDo the task.") {
+		t.Errorf("the prompt is not the preamble followed by the spec text:\n%s", prompt)
+	}
+}
+
+// TestRunTaskReadPathsKeepHeaders checks that "read_paths:" between "paths:" and
+// "tests:" leaves the header parser reading both gates: the paths gate checks the
+// changed file and the tests gate names the tests of the line after it.
+func TestRunTaskReadPathsKeepHeaders(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	abs := filepath.Join(f.base, "reference")
+	if err := os.MkdirAll(abs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, f.spec,
+		"paths: a/**\nread_paths: "+abs+"\ntests: TestOne, TestTwo\nDo the task.\n", 0o644)
+	_, stderr, code := f.runTask(t, runRequest{task: 104, slug: "read-paths-headers"}, "",
+		"FAKE_TORNO_TOUCH=a/one.txt")
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
+	}
+	if want := "run-task: gate paths: PASS"; !strings.Contains(stderr, want) {
+		t.Errorf("stderr does not contain %q:\n%s", want, stderr)
+	}
+	if strings.Contains(stderr, "the spec has no paths: line") {
+		t.Errorf("the paths line before read_paths was not read:\n%s", stderr)
+	}
+	if want := "run-task: gate tests: FAIL (TestOne: missing TestTwo: missing)"; !strings.Contains(stderr, want) {
+		t.Errorf("stderr does not contain %q:\n%s", want, stderr)
+	}
+	if strings.Contains(stderr, "the spec has no tests: line") {
+		t.Errorf("the tests line after read_paths was not read:\n%s", stderr)
+	}
+	if want := "--add-dir " + abs; !strings.Contains(f.argLog(t), want) {
+		t.Errorf("the read_paths line between the other headers passed no %q:\n%s", want, f.argLog(t))
+	}
+}
+
+// follows a run out of turns that left changes behind: preamble first, then the
+// instruction to read the uncommitted changes of the previous session instead of
+// searching for a hidden solution, then the full spec text (not only a pointer to
+// it: the fresh session has no context, so it must not go looking for the task in
+// the repository).
 func TestRunTaskSecondSessionPrompt(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -709,9 +862,11 @@ func TestRunTaskSecondSessionPrompt(t *testing.T) {
 	specText := "paths: *\n\n# T96 second session prompt\n\nThe first session ran out of turns; finish this exact task."
 	writeFile(t, f.spec, specText+"\n", 0o644)
 	prompts := filepath.Join(f.base, "prompts")
-	// Run 1 hits max turns, run 2 finishes: the second prompt is the one checked.
+	// Run 1 hits max turns and leaves a change (FAKE_TORNO_TOUCH), run 2 finishes:
+	// the second prompt is the one checked, and it is the "changes are here"
+	// prompt, not the "run 1 only read" one.
 	_, stderr, code := f.runTask(t, runRequest{task: 96, slug: "second-session"}, "",
-		"FAKE_TORNO_PROMPTS="+prompts, "FAKE_TORNO_EXITS=2 0")
+		"FAKE_TORNO_PROMPTS="+prompts, "FAKE_TORNO_EXITS=2 0", "FAKE_TORNO_TOUCH=notes.txt")
 	if code != 0 {
 		t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
 	}
@@ -745,6 +900,60 @@ func TestRunTaskSecondSessionPrompt(t *testing.T) {
 	}
 	if strings.Contains(prompt, "hunting for") || strings.Contains(prompt, "compare them with the spec, then") {
 		t.Errorf("the prompt of run 2 still points elsewhere for the spec:\n%s", prompt)
+	}
+	if strings.Contains(prompt, "without changing any file") {
+		t.Errorf("a run 1 that left a change got the no-changes prompt:\n%s", prompt)
+	}
+}
+
+// TestRunTaskSecondSessionNoChanges checks the handover when run 1 hit max turns
+// without changing a single file (it only read): the script says so on one phase
+// line and run 2 is told to read the named files and then write code, with the
+// max-turns value spelled out, instead of being sent to a `git diff` that is
+// empty.
+func TestRunTaskSecondSessionNoChanges(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	specText := "paths: *\n\n# T100 second session with no changes\n\nDo the task."
+	writeFile(t, f.spec, specText+"\n", 0o644)
+	prompts := filepath.Join(f.base, "prompts")
+	_, stderr, code := f.runTask(t, runRequest{task: 100, slug: "second-session-none",
+		args: []string{"--max-turns", "7"}}, "",
+		"FAKE_TORNO_PROMPTS="+prompts, "FAKE_TORNO_EXITS=2 0")
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
+	}
+	if n := f.invocations(t); n != 2 {
+		t.Fatalf("torno ran %d times, want 2:\n%s", n, f.argLog(t))
+	}
+	if want := "run-task: max turns reached with no changes, one fresh session told to write first"; !strings.Contains(stderr, want) {
+		t.Errorf("stderr does not contain %q:\n%s", want, stderr)
+	}
+	data, err := os.ReadFile(filepath.Join(prompts, "2"))
+	if err != nil {
+		t.Fatalf("no prompt recorded for run 2: %v\n%s", err, stderr)
+	}
+	prompt := string(data)
+	if !strings.HasPrefix(prompt, preamble) {
+		t.Errorf("the prompt of run 2 does not start with the preamble:\n%s", prompt)
+	}
+	for _, want := range []string{
+		"ran out of turns without changing any file",
+		"at most 7 turns",
+		"There is no hidden solution, other branch, stash or reflog entry to find",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("the prompt of run 2 does not contain %q:\n%s", want, prompt)
+		}
+	}
+	if strings.Contains(prompt, "git diff") {
+		t.Errorf("a run 1 that changed nothing still got a git diff prompt:\n%s", prompt)
+	}
+	if !strings.Contains(prompt, "The full task spec is:\n\n"+specText) {
+		t.Errorf("the prompt of run 2 does not carry the full spec text:\n%s", prompt)
+	}
+	if !strings.HasSuffix(strings.TrimRight(prompt, "\n"), specText) {
+		t.Errorf("the prompt of run 2 does not end with the spec text:\n%s", prompt)
 	}
 }
 

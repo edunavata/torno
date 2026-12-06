@@ -26,6 +26,13 @@ func resolve(root, p string) string {
 	return filepath.Clean(p)
 }
 
+// withinRoot reports whether p is inside root by path relation, never by a
+// string prefix (so /tmp/a does not cover /tmp/ab).
+func withinRoot(root, p string) bool {
+	rel, err := filepath.Rel(root, p)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
 func errResult(format string, a ...any) (tool.Result, error) {
 	return tool.Result{Content: fmt.Sprintf(format, a...), IsError: true}, nil
 }

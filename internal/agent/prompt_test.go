@@ -36,6 +36,28 @@ func TestSystemPrompt(t *testing.T) {
 	}
 }
 
+func TestWorkspaceNoteReadDirs(t *testing.T) {
+	tests := []struct {
+		name string
+		cwd  string
+		dirs []string
+		want string
+	}{
+		{"no dirs", "/work/dir", nil, "Working directory: /work/dir"},
+		{"two dirs", "/work/dir", []string{"/refs/a", "/refs/b"},
+			"Working directory: /work/dir\n" +
+				"Read-only directories (read, glob, grep and read-only bash only; no edits): /refs/a, /refs/b"},
+		{"empty cwd", "", []string{"/refs/a"}, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := WorkspaceNote(tt.cwd, tt.dirs...); got != tt.want {
+				t.Errorf("WorkspaceNote(%q, %v) = %q, want %q", tt.cwd, tt.dirs, got, tt.want)
+			}
+		})
+	}
+}
+
 // TestPromptPrefixStableAcrossTurnsAndSessions runs one session with two turns
 // and a second fresh session in the same working directory, and checks that the
 // provider sees the very same cacheable prefix every time: the system prompt and

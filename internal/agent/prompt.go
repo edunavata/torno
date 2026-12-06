@@ -45,10 +45,16 @@ func SystemPrompt(tools *tool.Registry, instr string) string {
 // WorkspaceNote is the note that opens the first user message of a session in
 // cwd. It names the working directory, which is per-session data: it must stay
 // out of the system prompt the provider caches, or two sessions in the same
-// directory would not send the very same one. An empty cwd has no note.
-func WorkspaceNote(cwd string) string {
+// directory would not send the very same one. readDirs are the --add-dir
+// directories the run may read. An empty cwd has no note.
+func WorkspaceNote(cwd string, readDirs ...string) string {
 	if cwd == "" {
 		return ""
 	}
-	return "Working directory: " + cwd
+	note := "Working directory: " + cwd
+	if len(readDirs) > 0 {
+		note += "\nRead-only directories (read, glob, grep and read-only bash only; no edits): " +
+			strings.Join(readDirs, ", ")
+	}
+	return note
 }

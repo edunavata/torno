@@ -29,6 +29,81 @@ func scriptArgs(lits []string) []int {
 	return nil
 }
 
+// grepOptions lists the short and long options patternArgs understands: short
+// letters that take no value, and long options that take none.
+var grepOptions = map[string]struct {
+	short string
+	long  []string
+}{
+	"grep": {
+		short: "rRnHhiIvwxlLcsoqEFGPaUzZ",
+		long: []string{"--recursive", "--line-number", "--ignore-case", "--invert-match",
+			"--word-regexp", "--line-regexp", "--files-with-matches", "--files-without-match",
+			"--count", "--no-messages", "--only-matching", "--quiet", "--silent",
+			"--extended-regexp", "--fixed-strings", "--perl-regexp", "--with-filename",
+			"--no-filename", "--text"},
+	},
+	"rg": {
+		short: "nisSFwxvlcuHIN.",
+		long: []string{"--no-heading", "--hidden", "--smart-case", "--fixed-strings",
+			"--files-with-matches", "--line-number", "--ignore-case", "--word-regexp", "--count"},
+	},
+}
+
+// patternArgs returns the indexes in args of the pattern words of a grep or rg
+// call, or nil when the options are not all understood. The words are program
+// text, not paths, so checkPaths must not decide them.
+func patternArgs(name string, args []string) []int {
+	opts, ok := grepOptions[name]
+	if !ok {
+		return nil
+	}
+	var patterns []int
+	haveE, operand, done := false, false, false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case done:
+			if !haveE && !operand {
+				patterns = append(patterns, i)
+				operand = true
+			}
+		case a == "--":
+			done = true
+		case strings.HasPrefix(a, "--"):
+			long, _, hasValue := strings.Cut(a, "=")
+			switch {
+			case hasValue && long == "--file":
+				// a keyword file, never a pattern: its value is checked as a path
+			case hasValue && long == "--regexp":
+				patterns = append(patterns, i)
+				haveE = true
+			case hasValue:
+				// an option value that is not a pattern, never a path either
+			case slices.Contains(opts.long, a):
+			default:
+				return nil
+			}
+		case isShortCluster(a, opts.short):
+		case a == "-e":
+			if i+1 >= len(args) {
+				return nil
+			}
+			i++
+			patterns = append(patterns, i)
+			haveE = true
+		case isOption(a):
+			return nil
+		default:
+			if !haveE && !operand {
+				patterns = append(patterns, i)
+				operand = true
+			}
+		}
+	}
+	return patterns
+}
+
 // isOption reports whether a looks like an option: it starts with - and is not
 // the lone - (standard input).
 func isOption(a string) bool { return a != "-" && strings.HasPrefix(a, "-") }

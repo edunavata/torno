@@ -135,7 +135,7 @@ func TestNewChecker(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			c, err := newChecker(reg, cwd, tt.perms, tt.mode, tt.allow)
+			c, err := newChecker(reg, cwd, tt.perms, tt.mode, tt.allow, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -144,10 +144,10 @@ func TestNewChecker(t *testing.T) {
 			}
 		})
 	}
-	if _, err := newChecker(reg, cwd, config.Permissions{}, "nope", nil); err == nil {
+	if _, err := newChecker(reg, cwd, config.Permissions{}, "nope", nil, nil); err == nil {
 		t.Error("invalid mode accepted")
 	}
-	if _, err := newChecker(reg, cwd, config.Permissions{}, "", []string{"Bash(("}); err == nil {
+	if _, err := newChecker(reg, cwd, config.Permissions{}, "", []string{"Bash(("}, nil); err == nil {
 		t.Error("malformed --allow rule accepted")
 	}
 }

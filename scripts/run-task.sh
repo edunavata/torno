@@ -5,6 +5,13 @@
 #   scripts/run-task.sh N SLUG SPEC_FILE [--model M] [--max-turns T]
 #       [--escalate-model M] [--max-cost D] [--quiet]
 # N is the task number (55 for T55), SLUG the branch slug (t55-<slug>).
+#
+# The spec may start with the optional header lines "paths:", "tests:" and
+# "read_paths:", in any order and several times. read_paths names directories
+# outside the worktree the model may read (torno --add-dir): each word is ~,
+# ~/... or absolute and must be an existing directory, and a bad word exits 1
+# before the worktree is created. Every run then gets one --add-dir per word and
+# a prompt naming the directories as read-only.
 set -euo pipefail
 
 # Never let a git child wait for credentials on the terminal.
@@ -120,15 +127,18 @@ if [ ! -f "$spec" ]; then
 fi
 spec=$(readlink -f -- "$spec")
 
-# A spec may start with two machine-readable lines: "paths: <glob> <glob>"
-# (the allowed paths) and "tests: <TestName> <TestName>" (the named tests).
-# Both are optional: a missing or empty line skips that gate check. The list
-# words may be separated by spaces, commas or both, so "paths: a/**, b/**"
-# reads the same as "paths: a/** b/**". read -a splits on the spaces without
-# expanding globs, which matters for paths such as "internal/agent/*.go"; the
-# last line is read too when the spec does not end in a newline.
+# A spec may start with three machine-readable lines, in any order and several
+# times: "paths: <glob> <glob>" (the allowed paths), "tests: <TestName>
+# <TestName>" (the named tests) and "read_paths: <dir> <dir>" (directories
+# outside the worktree the model may read). All are optional: a missing or empty
+# line skips that gate check (or passes no --add-dir). The list words may be
+# separated by spaces, commas or both, so "paths: a/**, b/**" reads the same as
+# "paths: a/** b/**". read -a splits on the spaces without expanding globs, which
+# matters for paths such as "internal/agent/*.go"; the last line is read too when
+# the spec does not end in a newline.
 spec_paths=()
 spec_tests=()
+spec_read_paths=()
 spec_words=()
 spec_rest=
 while IFS= read -r line || [ -n "$line" ]; do
@@ -145,10 +155,43 @@ while IFS= read -r line || [ -n "$line" ]; do
 		read -r -a spec_words <<<"${spec_rest//,/ }" || true
 		spec_tests+=("${spec_words[@]}")
 		;;
+	read_paths:*)
+		spec_rest=${line#read_paths:}
+		spec_words=()
+		read -r -a spec_words <<<"${spec_rest//,/ }" || true
+		spec_read_paths+=("${spec_words[@]}")
+		;;
 	'') continue ;;
 	*) break ;;
 	esac
 done <"$spec"
+
+# read_paths names directories outside the worktree the model may read, one
+# --add-dir per word. A word is ~, ~/... or absolute (a leading ~ is expanded
+# with $HOME) and must be an existing directory. A bad word exits 1 here, after
+# the spec is read and before the worktree is created, so no worktree and no
+# branch are left behind.
+read_dirs=()
+read_list=
+if [ "${#spec_read_paths[@]}" -gt 0 ]; then
+	for p in "${spec_read_paths[@]}"; do
+		case $p in
+		'~') p=$HOME ;;
+		[~]/*) p="$HOME/${p:2}" ;;
+		/*) ;;
+		*)
+			echo "run-task: read_paths: not an absolute path or ~/...: $p" >&2
+			exit 1
+			;;
+		esac
+		if [ ! -d "$p" ]; then
+			echo "run-task: read_paths: no such directory: $p" >&2
+			exit 1
+		fi
+		read_dirs+=("$p")
+		read_list=${read_list:+$read_list, }$p
+	done
+fi
 
 if ! command -v python3 >/dev/null 2>&1 && ! command -v jq >/dev/null 2>&1; then
 	echo "run-task: python3 or jq is needed to read the run json" >&2
@@ -184,6 +227,18 @@ if [ "$verbose" -eq 1 ]; then
 fi
 if [ -n "$max_cost" ]; then
 	common+=(--max-cost "$max_cost")
+fi
+
+# Every run gets one --add-dir per read_paths word, in the order of the header.
+# read_note is the paragraph every prompt carries when the spec named read_paths
+# directories: the preamble is unchanged, the paragraph sits between it and the
+# run's own text. Without read_paths the prompts are byte-identical to before.
+read_note=
+if [ "${#read_dirs[@]}" -gt 0 ]; then
+	for dir in "${read_dirs[@]}"; do
+		common+=(--add-dir "$dir")
+	done
+	read_note="Read-only directories outside this directory, listed in read_paths: $read_list. You may read them with read, glob, grep and read-only bash commands; you cannot edit or run anything in them. This is the exception to the rule about files outside this directory."
 fi
 
 # json_field prints one top-level field of a headless json result, strings as
@@ -317,16 +372,25 @@ preamble='This is a real task in a real repository, not a benchmark: there is no
 
 # run_torno <prompt> <json out> <label> <model> [note] runs one session in the
 # worktree with stdin closed, streams the verbose log, tracks the session log
-# and prints the end line. The prompt is the preamble followed by the given
-# text. The start line names the model, the turn limit and the worktree; note
-# marks a session that is not the first one. Sets run_code.
+# and prints the end line. The prompt is the preamble, then the read-only
+# paragraph when the spec named read_paths directories, then the given text. The
+# start line names the model, the turn limit and the worktree; note marks a
+# session that is not the first one. Sets run_code.
 run_code=0
 run_torno() {
 	local prompt=$1 out=$2 label=$3 run_model=$4 note=${5:-}
 	local marker=$cache/t$n-run.marker code=$cache/t$n-run.code
-	prompt="$preamble
+	if [ -n "$read_note" ]; then
+		prompt="$preamble
+
+$read_note
 
 $prompt"
+	else
+		prompt="$preamble
+
+$prompt"
+	fi
 	local start=$SECONDS
 	local next session_file run_elapsed pid
 	session_file=
@@ -798,19 +862,37 @@ hit_max_turns() {
 
 # 3. On max turns, ONE fresh session: never --continue.
 if hit_max_turns "$code1" "$run1"; then
-	phase "max turns reached, one fresh session"
 	# fresh leads a session that continues an unfinished task: it reads the
 	# uncommitted changes of the previous session instead of hunting for a hidden
 	# solution (the preamble says the same in one line, this one is not subtle).
 	# The full spec text is repeated in the prompt: a fresh session has no
 	# context, and a pointer to the spec only sends it looking for the task in
 	# the repository.
-	# shellcheck disable=SC2016 # the backticks in the prompt are literal
-	fresh='A previous session already worked on this task in this directory and ran out of turns. Its changes are uncommitted here: run `git diff --stat` and `git diff`, compare them with the full spec below, then run `make check`. If every spec item is covered and the checks pass, write the summary and stop. Otherwise finish only what is missing. There is no hidden solution, other branch, stash or reflog entry to find.
+	#
+	# A run 1 that left the worktree clean spent every turn reading. Its changes
+	# are not there to compare with the spec, so the fresh session is told to
+	# read the named files, then write code, instead of looking for a diff. A
+	# failing git status counts as "has changes".
+	untouched=0
+	if status=$(git -C "$wt" status --porcelain -uall 2>/dev/null); then
+		[ -n "$status" ] || untouched=1
+	fi
+	# shellcheck disable=SC2016 # the backticks in the prompts are literal
+	if [ "$untouched" -eq 1 ]; then
+		phase "max turns reached with no changes, one fresh session told to write first"
+		fresh='A previous session already worked on this task in this directory and ran out of turns without changing any file: it only read. Do not repeat that exploration. Read only the files the spec names, and read_paths directories if there are any, then write code in your first 15 turns and run `make check`. You have at most '"$max"' turns. There is no hidden solution, other branch, stash or reflog entry to find.
 
 The full task spec is:
 
 '"$spec_text"
+	else
+		phase "max turns reached, one fresh session"
+		fresh='A previous session already worked on this task in this directory and ran out of turns. Its changes are uncommitted here: run `git diff --stat` and `git diff`, compare them with the full spec below, then run `make check`. If every spec item is covered and the checks pass, write the summary and stop. Otherwise finish only what is missing. There is no hidden solution, other branch, stash or reflog entry to find.
+
+The full task spec is:
+
+'"$spec_text"
+	fi
 	run_torno "$fresh" "$run2" 'run 2' "$model" 'fresh session'
 	code2=$run_code
 	last_json=$run2

@@ -30,7 +30,7 @@ func (fakeTool) Run(context.Context, json.RawMessage) (tool.Result, error) {
 func registry(t *testing.T) *tool.Registry {
 	t.Helper()
 	r := tool.NewRegistry()
-	for _, ft := range []fakeTool{{"read", true}, {"edit", false}, {"write", false}, {"bash", false}} {
+	for _, ft := range []fakeTool{{"read", true}, {"glob", true}, {"grep", true}, {"edit", false}, {"write", false}, {"bash", false}} {
 		if err := r.Register(ft); err != nil {
 			t.Fatal(err)
 		}

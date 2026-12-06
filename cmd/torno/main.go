@@ -55,8 +55,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		cont     = fs.Bool("continue", false, "resume the newest session of this directory")
 		version  = fs.Bool("version", false, "print the version and exit")
 		allow    stringList
+		addDir   stringList
 	)
 	fs.Var(&allow, "allow", "allow `rule` without asking, e.g. \"Bash(go test *)\" (repeatable)")
+	fs.Var(&addDir, "add-dir", "also let the read tools and read-only bash commands read `dir` (repeatable)")
 	fs.BoolVar(verbose, "verbose", false, "alias of -v")
 	fs.BoolVar(version, "V", false, "alias of --version")
 	fs.Usage = func() {}
@@ -89,6 +91,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	if !validFormat(*format) {
 		return usageError(stderr, fmt.Errorf("invalid --output-format %q: want text, json or stream-json", *format))
+	}
+	readDirs, err := resolveAddDirs(addDir)
+	if err != nil {
+		return usageError(stderr, err)
 	}
 
 	cwd, err := os.Getwd()
@@ -124,7 +130,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 	a, modelID, closeSession, err := build(ctx, buildOpts{
 		alias: *model, maxTurns: *maxTurns, maxCost: *maxCost, sessionID: sessionID, resumed: resumed, sessDir: sessDir,
-		permMode: *permFlag, allow: allow,
+		permMode: *permFlag, allow: allow, addDirs: readDirs,
 	})
 	if err != nil {
 		return headless.Fail(stdout, *format, err, *model, sessionID, sessionPath)
@@ -161,6 +167,7 @@ Task and session:
 Safety and budget:
   --permission-mode MODE  default, acceptEdits, plan or bypass (default: from config)
   --allow RULE            allow RULE without asking, e.g. "Bash(go test *)" (repeatable)
+  --add-dir DIR          also let read, glob, grep and read-only bash commands read DIR (repeatable)
   --max-turns N           model calls per run (default: max_turns from config)
   --max-cost USD          dollar budget per run (default: max_cost from config, else unlimited)
 
@@ -313,6 +320,21 @@ type buildOpts struct {
 	sessDir   string // per-project session directory
 	permMode  string // --permission-mode, "" for config
 	allow     []string
+	addDirs   []string // --add-dir values, already resolved
+}
+
+// resolveAddDirs resolves every --add-dir value, or returns the usage error that
+// names the first bad one: invalid --add-dir <value>: <reason>.
+func resolveAddDirs(dirs []string) ([]string, error) {
+	out := make([]string, 0, len(dirs))
+	for _, d := range dirs {
+		r, err := permission.ResolveReadDir(d)
+		if err != nil {
+			return nil, fmt.Errorf("invalid --add-dir %s: %v", d, err)
+		}
+		out = append(out, r)
+	}
+	return out, nil
 }
 
 // build wires config, provider, catalog check, tools and the session into an
@@ -391,7 +413,7 @@ func build(ctx context.Context, o buildOpts) (*agent.Agent, string, func(), erro
 			return nil, "", nil, err
 		}
 	}
-	checker, err := newChecker(reg, cwd, cfg.Permissions, o.permMode, o.allow)
+	checker, err := newChecker(reg, cwd, cfg.Permissions, o.permMode, o.allow, o.addDirs)
 	if err != nil {
 		return nil, "", nil, err
 	}
@@ -406,7 +428,7 @@ func build(ctx context.Context, o buildOpts) (*agent.Agent, string, func(), erro
 	a, err := agent.New(tuning(cfg, alias, agent.Config{
 		Before:   permission.Before(checker),
 		Provider: client, Tools: reg, Model: chain[0], Fallbacks: chain[1:], SessionID: sessionID,
-		System: agent.SystemPrompt(reg, instr), WorkspaceNote: agent.WorkspaceNote(cwd),
+		System: agent.SystemPrompt(reg, instr), WorkspaceNote: agent.WorkspaceNote(cwd, o.addDirs...),
 		MaxRetries: retries, MaxTurns: maxTurnsFor(o.maxTurns, cfg),
 		MaxCostUSD: maxCostFor(o.maxCost, cfg),
 		History:    history, HistoryIDs: historyIDs, Recorder: w.Recorder(), Checkpoints: snaps,

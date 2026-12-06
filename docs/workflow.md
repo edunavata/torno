@@ -31,18 +31,25 @@ How a task (Tn in TASKS.md) is executed by the agent, and what the human does.
 
 - Give exact signatures, named tests, and an out-of-scope line.
 - On a conflict between spec and code, the agent stops and asks.
-- A spec may start with two machine-readable lines, both optional:
+- A spec may start with three machine-readable lines, all optional, in any
+  order and repeated as needed:
 
   ```
   paths: scripts/run-task.sh docs/workflow.md
   tests: TestGatePaths TestGateTests
+  read_paths: ~/code/x /srv/reference
   ```
 
   `paths:` lists the allowed paths as glob patterns, matched against the whole
   path of every changed or new file (`*` also matches `/`); `tests:` lists test
-  names. A line that is missing or empty skips that gate check. The globs are
-  split on spaces and never expanded while reading the spec, so
-  `internal/agent/*.go` stays a pattern.
+  names; `read_paths:` lists directories outside the worktree the model may
+  read. A line that is missing or empty skips that gate check (or passes no
+  `--add-dir`). The words are split on spaces and commas and never expanded
+  while reading the spec, so `internal/agent/*.go` stays a pattern; several
+  lines of the same key add up. Each `read_paths:` word is `~`, `~/...` or
+  absolute and must be an existing directory: anything else stops run-task.sh
+  with `read_paths: not an absolute path or ~/...: <p>` or `read_paths: no such
+  directory: <p>` and exit 1, before the worktree is created.
 
 ## Turns
 
@@ -131,7 +138,8 @@ scripts/run-task.sh 55 run-task-script spec.md [--model M] [--max-turns T]
 - In the worktree it runs `torno -p <spec>` with `--permission-mode acceptEdits`,
   `--max-turns T`, `--allow 'Bash(make check)'`, `--allow 'Bash(go *)'`,
   `--allow 'Bash(gofmt *)'`, `--allow 'Bash(shellcheck *)'`,
-  `--allow 'Bash(make *)'` and `--output-format json`. Defaults: `deepseek/deepseek-v4.1-flash`
+  `--allow 'Bash(make *)'`, `--output-format json` and one `--add-dir <dir>` per
+  `read_paths:` word. Defaults: `deepseek/deepseek-v4.1-flash`
   (`TORNO_TASK_MODEL`) and 100 turns; the binary is `TORNO_BIN` or `torno-stable`;
   `--escalate-model M` defaults to `TORNO_TASK_ESCALATE_MODEL` and has no built-in
   default. The json result of each run goes to `~/.cache/run-task/tN-runN.json`.
@@ -143,7 +151,18 @@ scripts/run-task.sh 55 run-task-script spec.md [--model M] [--max-turns T]
   the summary must be short dry bullets (what changed, what was verified, what
   is left, no first person, no markdown emphasis) ending with one line
   `commit: <conventional commit message> (TN)`, with the task id in place of
-  `TN`.
+  `TN`. When the spec had a `read_paths:` line, the preamble is followed by a
+  blank line, one paragraph naming those directories as read-only for `read`,
+  `glob`, `grep` and read-only bash commands (the exception to the rule about
+  files outside the worktree) and another blank line before the run's own text.
+  Without `read_paths:` the prompt is byte-identical to before.
+- The spec's `read_paths:` words are forwarded to every run as one `--add-dir
+  <dir>` each, in the order of the header (`~` expanded by the script), so
+  `read`, `glob`, `grep` and read-only bash commands may read them without
+  asking. The flag is CLI-only and read-only: it never widens writes, `git` or
+  `go`, and deny rules, ask rules, protected segments and symlinks still win.
+  The installed `torno` must already accept `--add-dir`
+  (`scripts/close-task.sh` rebuilds `torno-stable` after that change merges).
 - Every run starts with one line: `run-task: run 1: <model>, max <T> turns, in
   <wt>`. Run 2 reads `run 2 (fresh session)` and run 3 `run 3 (escalated)`.
 - `-v` is the default: every run passes `-v` to `torno`, so its verbose event log
@@ -164,7 +183,13 @@ scripts/run-task.sh 55 run-task-script spec.md [--model M] [--max-turns T]
   changes of the previous session (`git diff --stat` and `git diff`), compare them
   with the spec below and, when every item is covered and `make check` passes,
   write the summary and stop instead of searching for a hidden solution; `--continue`
-  is never used.
+  is never used. When `git status --porcelain -uall` in the worktree prints
+  nothing, run 1 only read: the script prints `max turns reached with no changes,
+  one fresh session told to write first` and, instead of the prompt above, tells
+  the fresh session that the previous one changed no file, to read only the files
+  the spec names (and the `read_paths:` directories, if any) and to write code in
+  its first 15 turns, with `You have at most <T> turns` (the `--max-turns` value).
+  A failing `git status` counts as "has changes" and keeps the prompt above.
 - `make check` then runs outside torno. A report of at most 60 lines (task, model,
   turns, cost and exit reason per run — `(no json)` when the run json cannot be
   read — the changed files, the check result and the last summary) goes to
