@@ -100,9 +100,9 @@ func (a *Agent) request(ref ModelRef) llm.Request {
 	// prompt the provider caches, and the session file keeps the conversation
 	// as the user wrote it. A history whose opening message was compacted into
 	// a summary has no first user message left to carry the note.
-	if a.note != "" && len(msgs) > 0 && msgs[0].Role == llm.RoleUser &&
+	if note := a.cfg.WorkspaceNote; note != "" && len(msgs) > 0 && msgs[0].Role == llm.RoleUser &&
 		!strings.HasPrefix(msgs[0].Content, compact.SummaryPrefix) {
-		msgs[0].Content = a.note + "\n\n" + msgs[0].Content
+		msgs[0].Content = note + "\n\n" + msgs[0].Content
 	}
 	for i, m := range msgs {
 		if m.Role == llm.RoleAssistant && m.Model != "" && m.Model != model {

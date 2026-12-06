@@ -23,18 +23,12 @@ Rules:
 - If a tool fails, read the error and try a different approach.
 - Stop once the task is answered.`
 
-// workspaceSep separates the cacheable prefix of the prompt SystemPrompt
-// returns (fixed text, the OS and the tool list) from the workspace note that
-// opens the first user message. The agent splits them apart: only the prefix is
-// sent as `system`, because the provider caches system+tools and any per-session
-// value in it would miss the cache on every turn and every session.
-const workspaceSep = "\n\n<!--workspace-->\n\n"
-
-// SystemPrompt returns the prompt of a session in cwd with the given tools: the
-// cacheable prefix first, then the workspace note that carries the per-session
-// context the prefix must not have (see workspaceSep). instr (AGENTS.md text,
-// may be empty) goes last inside the prefix, so the fixed part stays cacheable.
-func SystemPrompt(cwd string, tools *tool.Registry, instr string) string {
+// SystemPrompt returns the prompt of a session that uses the given tools: the
+// fixed text, the OS and the tool list, with instr (AGENTS.md text, may be
+// empty) last. It carries no per-session value, so the provider caches
+// system+tools byte-for-byte across turns and sessions; the working directory
+// opens the first user message instead (see WorkspaceNote).
+func SystemPrompt(tools *tool.Registry, instr string) string {
 	var names []string
 	for _, s := range tools.Specs() {
 		names = append(names, s.Name)
@@ -43,27 +37,16 @@ func SystemPrompt(cwd string, tools *tool.Registry, instr string) string {
 	if instr != "" {
 		p += "\n\nProject instructions (the closest file takes precedence; the user's message overrides them):\n\n" + instr
 	}
+	return p
+}
+
+// WorkspaceNote is the note that opens the first user message of a session in
+// cwd. It names the working directory, which is per-session data: it must stay
+// out of the system prompt the provider caches, or two sessions in the same
+// directory would not send the very same one. An empty cwd has no note.
+func WorkspaceNote(cwd string) string {
 	if cwd == "" {
-		return p
+		return ""
 	}
-	return p + workspaceSep + workspace(cwd)
-}
-
-// workspace is the note that opens the first user message of a session. It
-// names the working directory, which is per-session data: it must stay out of
-// the cacheable prefix so two sessions in the same directory send the very same
-// system prompt.
-func workspace(cwd string) string {
 	return "Working directory: " + cwd
-}
-
-// splitWorkspace separates the cacheable prefix of the prompt SystemPrompt
-// returned from its workspace note. A prompt without a note is returned as it
-// is, so a caller that wrote its own system prompt is sent unchanged.
-func splitWorkspace(p string) (prefix, note string) {
-	i := strings.LastIndex(p, workspaceSep)
-	if i < 0 {
-		return p, ""
-	}
-	return p[:i], p[i+len(workspaceSep):]
 }

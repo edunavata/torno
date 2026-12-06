@@ -264,7 +264,8 @@ func build(ctx context.Context, o buildOpts) (*agent.Agent, string, func(), erro
 	a, err := agent.New(tuning(cfg, alias, agent.Config{
 		Before:   permission.Before(checker),
 		Provider: client, Tools: reg, Model: chain[0], Fallbacks: chain[1:], SessionID: sessionID,
-		System: agent.SystemPrompt(cwd, reg, instr), MaxRetries: retries, MaxTurns: maxTurnsFor(o.maxTurns, cfg),
+		System: agent.SystemPrompt(reg, instr), WorkspaceNote: agent.WorkspaceNote(cwd),
+		MaxRetries: retries, MaxTurns: maxTurnsFor(o.maxTurns, cfg),
 		MaxCostUSD: maxCostFor(o.maxCost, cfg),
 		History:    history, HistoryIDs: historyIDs, Recorder: w.Recorder(), Checkpoints: snaps,
 	}))

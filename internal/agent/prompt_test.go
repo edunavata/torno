@@ -17,21 +17,22 @@ func TestSystemPrompt(t *testing.T) {
 	if err := reg.Register(okTool("read")); err != nil {
 		t.Fatal(err)
 	}
-	got := SystemPrompt("/work/dir", reg, "RULE-X")
-	for _, want := range []string{"/work/dir", runtime.GOOS, "read", "RULE-X"} {
+	got := SystemPrompt(reg, "RULE-X")
+	for _, want := range []string{runtime.GOOS, "read", "RULE-X"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("prompt lacks %q:\n%s", want, got)
 		}
 	}
-
-	// The working directory is not part of the cacheable prefix, only of the
+	// The working directory is not part of the cacheable prompt, only of the
 	// note that opens the first user message.
-	system, note := splitWorkspace(got)
-	if strings.Contains(system, "/work/dir") {
-		t.Errorf("cacheable prefix names the working directory:\n%s", system)
+	if strings.Contains(got, "/work/dir") {
+		t.Errorf("system prompt names the working directory:\n%s", got)
 	}
-	if !strings.Contains(note, "/work/dir") {
-		t.Errorf("workspace note = %q, want the working directory", note)
+	if note, want := WorkspaceNote("/work/dir"), "Working directory: /work/dir"; note != want {
+		t.Errorf("WorkspaceNote(/work/dir) = %q, want %q", note, want)
+	}
+	if note := WorkspaceNote(""); note != "" {
+		t.Errorf("WorkspaceNote(\"\") = %q, want no note", note)
 	}
 }
 
@@ -51,21 +52,22 @@ func TestPromptPrefixStableAcrossTurnsAndSessions(t *testing.T) {
 	if err := reg.Register(echo); err != nil {
 		t.Fatal(err)
 	}
-	system := SystemPrompt(dir, reg, "RULE-A")
+	system := SystemPrompt(reg, "RULE-A")
+	note := WorkspaceNote(dir)
 
 	// Session A: a tool call, then the answer. One Run, two model calls.
 	a := &fakeProvider{scripts: [][]step{
 		{call("c1", "echo", `{}`), fin(llm.FinishToolCalls)},
 		{text("done"), fin(llm.FinishStop)},
 	}}
-	agentA := newAgent(t, a, Config{System: system, SessionID: "sess-A"}, echo)
+	agentA := newAgent(t, a, Config{System: system, WorkspaceNote: note, SessionID: "sess-A"}, echo)
 	if r := endOf(t, drain(t, agentA, context.Background(), "go")).Reason; r != llm.FinishStop {
 		t.Fatalf("session A ended on %q, want %q", r, llm.FinishStop)
 	}
 
 	// Session B: a fresh session in the same directory, with its own id.
 	b := &fakeProvider{scripts: [][]step{{text("hi"), fin(llm.FinishStop)}}}
-	agentB := newAgent(t, b, Config{System: system, SessionID: "sess-B"}, echo)
+	agentB := newAgent(t, b, Config{System: system, WorkspaceNote: note, SessionID: "sess-B"}, echo)
 	if r := endOf(t, drain(t, agentB, context.Background(), "go")).Reason; r != llm.FinishStop {
 		t.Fatalf("session B ended on %q, want %q", r, llm.FinishStop)
 	}
@@ -100,6 +102,61 @@ func TestPromptPrefixStableAcrossTurnsAndSessions(t *testing.T) {
 	if a.reqs[1].Messages[0].Content != a.reqs[0].Messages[0].Content {
 		t.Errorf("session A re-sent a different first message:\n%q\n%q",
 			a.reqs[0].Messages[0].Content, a.reqs[1].Messages[0].Content)
+	}
+}
+
+// TestWorkspaceNoteInFirstUserMessage checks that the note named by
+// Config.WorkspaceNote opens the first user message of the session, in every
+// request, and only there: it never reaches the system prompt, and a second
+// turn does not send it again.
+func TestWorkspaceNoteInFirstUserMessage(t *testing.T) {
+	dir := t.TempDir()
+	note := WorkspaceNote(dir)
+	echo := okTool("echo")
+
+	reg := tool.NewRegistry()
+	if err := reg.Register(echo); err != nil {
+		t.Fatal(err)
+	}
+	p := &fakeProvider{scripts: [][]step{
+		{call("c1", "echo", `{}`), fin(llm.FinishToolCalls)},
+		{text("done"), fin(llm.FinishStop)},
+		{text("again"), fin(llm.FinishStop)},
+	}}
+	a := newAgent(t, p, Config{System: SystemPrompt(reg, ""), WorkspaceNote: note}, echo)
+
+	// First turn: a tool call, then the answer. Second turn: a plain answer.
+	for _, in := range []string{"go", "more"} {
+		if r := endOf(t, drain(t, a, context.Background(), in)).Reason; r != llm.FinishStop {
+			t.Fatalf("turn %q ended on %q, want %q", in, r, llm.FinishStop)
+		}
+	}
+
+	if len(p.reqs) != 3 {
+		t.Fatalf("requests = %d, want 3", len(p.reqs))
+	}
+	for i, req := range p.reqs {
+		if strings.Contains(req.System, dir) {
+			t.Errorf("request %d system carries the workspace note:\n%s", i, req.System)
+		}
+		first := req.Messages[0]
+		if first.Role != llm.RoleUser || !strings.HasPrefix(first.Content, note+"\n\n") {
+			t.Errorf("request %d first message = %+v, want the note %q first", i, first, note)
+		}
+		if n := strings.Count(first.Content, note); n != 1 {
+			t.Errorf("request %d carries the note %d times:\n%q", i, n, first.Content)
+		}
+	}
+	if got := p.reqs[0].Messages[0].Content; got != note+"\n\ngo" {
+		t.Errorf("first message = %q, want the note then the input", got)
+	}
+	// The note is written in the first message alone: the second turn appends
+	// its own user message and leaves that first one as it was.
+	if got := p.reqs[2].Messages[0].Content; got != p.reqs[0].Messages[0].Content {
+		t.Errorf("second turn first message = %q, want %q", got, p.reqs[0].Messages[0].Content)
+	}
+	if got := p.reqs[2].Messages[len(p.reqs[2].Messages)-1].Content; got != "more" {
+		t.Errorf("second turn last message = %q, want the input alone", got)
 	}
 }
 
