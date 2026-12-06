@@ -95,14 +95,15 @@ func TestCompactsAboveThreshold(t *testing.T) {
 		}
 	}
 
-	// The summary message is synthetic, the kept tail keeps its record IDs.
-	if want := []string{"", "L2", "L3"}; !reflect.DeepEqual(a.ids[:3], want) {
+	// The summary message is synthetic, the kept tail keeps its record IDs. The
+	// usage line of the first turn sits between the user message and the answer.
+	if want := []string{"", "L3", "L4"}; !reflect.DeepEqual(a.ids[:3], want) {
 		t.Errorf("ids = %v, want %v", a.ids[:3], want)
 	}
 	// The compaction line names the first kept message.
 	recs := compactionRecs(r)
-	if len(recs) != 1 || recs[0].Summary != "the summary" || recs[0].KeepsFrom != "L2" {
-		t.Errorf("compaction records = %+v, want the summary and keeps_from L2", recs)
+	if len(recs) != 1 || recs[0].Summary != "the summary" || recs[0].KeepsFrom != "L3" {
+		t.Errorf("compaction records = %+v, want the summary and keeps_from L3", recs)
 	}
 	if te := endOf(t, evs); te.Reason != llm.FinishStop {
 		t.Errorf("reason = %q", te.Reason)
@@ -198,8 +199,9 @@ func TestCompactNeverSplitsToolGroup(t *testing.T) {
 	a := newAgent(t, p, Config{Model: smallWindow(), Recorder: r}, okTool("small"), bigTool("big"))
 	evs := drain(t, a, context.Background(), "go")
 
-	// The cut falls inside the second group: records are L1..L5, and the summary
-	// request is the compactor's.
+	// The cut falls inside the second group: records are L1..L7, the messages
+	// interleaved with one usage line per call, and the summary request is the
+	// compactor's.
 	if len(p.reqs) != 4 {
 		t.Fatalf("requests = %d, want 4", len(p.reqs))
 	}
@@ -218,8 +220,8 @@ func TestCompactNeverSplitsToolGroup(t *testing.T) {
 		t.Errorf("tool result = %+v, want the result of c2", next[2])
 	}
 	validHistory(t, a.history)
-	if recs := compactionRecs(r); len(recs) != 1 || recs[0].KeepsFrom != "L4" {
-		t.Errorf("compaction records = %+v, want keeps_from L4 (the assistant, not its result)", recs)
+	if recs := compactionRecs(r); len(recs) != 1 || recs[0].KeepsFrom != "L6" {
+		t.Errorf("compaction records = %+v, want keeps_from L6 (the assistant, not its result)", recs)
 	}
 	if n := count[Compacted](evs); n != 1 {
 		t.Errorf("Compacted events = %d, want 1", n)
@@ -360,7 +362,7 @@ func TestCompactPersistsBeforeMutating(t *testing.T) {
 		{call("c1", "big", `{}`), usageStep(10, 1)},
 		{text("the summary"), usageStep(50, 2)},
 	}}
-	r := &fakeRecorder{failAt: 4} // 1..3 are the messages, 4 is the compaction line
+	r := &fakeRecorder{failAt: 6} // 1..4 are the messages and the first usage line, 5 the summary's usage, 6 the compaction line
 	a := newAgent(t, p, Config{Model: smallWindow(), Recorder: r}, bigTool("big"))
 	evs := drain(t, a, context.Background(), "go")
 
@@ -381,7 +383,7 @@ func TestCompactPersistsBeforeMutating(t *testing.T) {
 			t.Errorf("history was compacted before the line was stored: %+v", a.history)
 		}
 	}
-	if want := []string{"L1", "L2", "L3"}; !reflect.DeepEqual(a.ids, want) {
+	if want := []string{"L1", "L3", "L4"}; !reflect.DeepEqual(a.ids, want) {
 		t.Errorf("ids = %v, want %v", a.ids, want)
 	}
 	if len(p.reqs) != 2 {
@@ -450,7 +452,7 @@ func TestSecondCompactSkipsBridge(t *testing.T) {
 		total  llm.Usage
 		failed bool
 	)
-	if _, err := a.maybeCompact(context.Background(), &total, func(e Event) { evs = append(evs, e) }, &failed, false); err != nil {
+	if _, err := a.maybeCompact(context.Background(), 1, &total, func(e Event) { evs = append(evs, e) }, &failed, false); err != nil {
 		t.Fatalf("maybeCompact: %v", err)
 	}
 
@@ -502,7 +504,7 @@ func TestCompactAfterResumeRecords(t *testing.T) {
 		total  llm.Usage
 		failed bool
 	)
-	if _, err := a.maybeCompact(context.Background(), &total, func(e Event) { evs = append(evs, e) }, &failed, false); err != nil {
+	if _, err := a.maybeCompact(context.Background(), 1, &total, func(e Event) { evs = append(evs, e) }, &failed, false); err != nil {
 		t.Fatalf("maybeCompact: %v", err)
 	}
 

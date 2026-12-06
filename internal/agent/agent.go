@@ -95,6 +95,10 @@ const RecordMessage = "message"
 // It must equal session.TypeCompaction.
 const RecordCompaction = "compaction"
 
+// RecordUsage is the record type under which the Agent stores the usage of one
+// model call. It must equal session.TypeUsage.
+const RecordUsage = "usage"
+
 // Recorder persists complete messages (v is an llm.Message) and returns the ID
 // of the stored record. A session satisfies it.
 type Recorder interface {
@@ -107,6 +111,17 @@ type Recorder interface {
 type compactionRecord struct {
 	Summary   string `json:"summary"`
 	KeepsFrom string `json:"keeps_from"`
+}
+
+// usageRecord is the data of a RecordUsage record. The Agent does not import
+// session, so the same JSON is built here; it must stay equal to session.Usage.
+type usageRecord struct {
+	Turn         int     `json:"turn"`
+	Model        string  `json:"model"`
+	InputTokens  int     `json:"input_tokens"`
+	OutputTokens int     `json:"output_tokens"`
+	CachedTokens int     `json:"cached_tokens"`
+	CostUSD      float64 `json:"cost_usd"`
 }
 
 // Checkpointer marks the start of a user turn. A session's file backups satisfy it.
@@ -272,21 +287,21 @@ func (a *Agent) loop(ctx context.Context, input string, emit func(Event)) {
 	var denied deniedTracker
 	compactFailed := false
 	a.overflowed = false
-	// forcedCompact is what call runs when the provider rejects a request the
-	// estimate thought would fit: the same path as the threshold compaction,
-	// with the threshold ignored. It lives here because compaction happens in
-	// the loop and nowhere else.
-	forcedCompact := func(ctx context.Context) (bool, error) {
-		return a.maybeCompact(ctx, &total, emit, &compactFailed, true)
-	}
-	for range a.cfg.MaxTurns {
+	for turn := 1; turn <= a.cfg.MaxTurns; turn++ {
 		if a.cfg.MaxCostUSD > 0 && total.CostUSD >= a.cfg.MaxCostUSD {
 			end(ReasonMaxCost)
 			return
 		}
+		// forcedCompact is what call runs when the provider rejects a request the
+		// estimate thought would fit: the same path as the threshold compaction,
+		// with the threshold ignored. It lives here because compaction happens in
+		// the loop and nowhere else.
+		forcedCompact := func(ctx context.Context) (bool, error) {
+			return a.maybeCompact(ctx, turn, &total, emit, &compactFailed, true)
+		}
 		// Compaction happens here and nowhere else: never mid-stream, never
 		// between a tool call and its results, and never as a turn of its own.
-		if _, err := a.maybeCompact(ctx, &total, emit, &compactFailed, false); err != nil {
+		if _, err := a.maybeCompact(ctx, turn, &total, emit, &compactFailed, false); err != nil {
 			// A cancelled summarization ends the Run like a cancelled model
 			// call: no Error event, no turn of its own.
 			if ctx.Err() != nil {
@@ -299,6 +314,7 @@ func (a *Agent) loop(ctx context.Context, input string, emit func(Event)) {
 		}
 		resp, err := a.call(ctx, emit, forcedCompact)
 		addUsage(&total, resp.usage)
+		a.recordUsage(turn, modelOf(resp, a.model()), resp.usage)
 		if err != nil {
 			if ctx.Err() != nil {
 				end(ReasonCancelled)
@@ -337,8 +353,9 @@ func (a *Agent) loop(ctx context.Context, input string, emit func(Event)) {
 // maybeCompact replaces the older part of the history with a model summary when
 // the next request would come close to the current model's context window.
 // force skips that measurement: the provider already rejected the request as too
-// long. It reports whether the history was replaced, which is what tells the
-// caller of a rejected request to send it again.
+// long. turn is the model call the summary is billed to: the summary is paid
+// before that request goes out. It reports whether the history was replaced,
+// which is what tells the caller of a rejected request to send it again.
 //
 // A failed summarization is logged and ignored: the Run continues with the
 // history it already has, without an Error event and without ending the turn.
@@ -348,7 +365,7 @@ func (a *Agent) loop(ctx context.Context, input string, emit func(Event)) {
 // returned as it is, and the caller ends the Run as it does for a cancelled
 // model call. The other error returned is a Recorder failure, which takes the
 // same path as any other recording failure and stops the Run.
-func (a *Agent) maybeCompact(ctx context.Context, total *llm.Usage, emit func(Event), failed *bool, force bool) (bool, error) {
+func (a *Agent) maybeCompact(ctx context.Context, turn int, total *llm.Usage, emit func(Event), failed *bool, force bool) (bool, error) {
 	// A negative threshold turns compaction off, forced or not: without it a
 	// rejected request ends the Run.
 	if *failed || a.cfg.CompactThreshold < 0 {
@@ -386,6 +403,7 @@ func (a *Agent) maybeCompact(ctx context.Context, total *llm.Usage, emit func(Ev
 		// The failed attempt was billed too, and the same history would fail
 		// again: no retry for the rest of this Run.
 		addUsage(total, usage)
+		a.recordUsage(turn, ref.ID, usage)
 		*failed = true
 		slog.Warn("compaction failed", "model", ref.ID, "tokens", tokens, "err", err)
 		return false, nil
@@ -393,6 +411,7 @@ func (a *Agent) maybeCompact(ctx context.Context, total *llm.Usage, emit func(Ev
 	// The summary call bills like any other, but it is not a turn: it must not
 	// consume MaxTurns and the caller sees no UsageUpdate for it.
 	addUsage(total, usage)
+	a.recordUsage(turn, ref.ID, usage)
 
 	keepsFrom := a.ids[cut] // the first message kept whole
 	// The line is stored first: if the session refuses it, nothing in memory
@@ -526,6 +545,33 @@ func addUsage(t *llm.Usage, u llm.Usage) {
 	t.CacheWriteTokens += u.CacheWriteTokens
 	t.ReasoningTokens += u.ReasoningTokens
 	t.CostUSD += u.CostUSD
+}
+
+// recordUsage persists what one model call was billed. It is best effort: a
+// write failure is logged and the Run continues, because losing a usage line
+// must not cost the conversation. A call that returned no usage at all is not
+// recorded: nothing was billed and the line would only carry zeros.
+func (a *Agent) recordUsage(turn int, model string, u llm.Usage) {
+	if a.cfg.Recorder == nil || u == (llm.Usage{}) {
+		return
+	}
+	v := usageRecord{
+		Turn: turn, Model: model,
+		InputTokens: u.InputTokens, OutputTokens: u.OutputTokens,
+		CachedTokens: u.CachedTokens, CostUSD: u.CostUSD,
+	}
+	if _, err := a.cfg.Recorder.Append(RecordUsage, v); err != nil {
+		slog.Warn("not recording usage", "turn", turn, "model", model, "err", err)
+	}
+}
+
+// modelOf returns the model to bill a call to: the one that produced the
+// response, or the current one when the call failed before answering.
+func modelOf(resp response, cur ModelRef) string {
+	if resp.msg.Model != "" {
+		return resp.msg.Model
+	}
+	return cur.ID
 }
 
 func (a *Agent) model() ModelRef { return a.chain[a.cur] }

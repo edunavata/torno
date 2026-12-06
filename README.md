@@ -100,7 +100,7 @@ flowchart TD
     M --> N["Session JSONL, usage and cost"]
 ```
 
-Every event (`TextDelta`, `ToolCallStart`, `ToolResult`, `UsageUpdate`, `Compacted`, `Retry`, `ModelFallback`, `PermissionRequest`, `Error`, `TurnEnd`) is consumed by headless mode and torno-eval; `internal/ui/*` depends on `internal/agent`, never the reverse. Sessions live under `$XDG_STATE_HOME/torno/sessions/<slugified-cwd>/<id>.jsonl` (a meta line, then one JSON line per message or compaction), with file backups in `<id>.backups`.
+Every event (`TextDelta`, `ToolCallStart`, `ToolResult`, `UsageUpdate`, `Compacted`, `Retry`, `ModelFallback`, `PermissionRequest`, `Error`, `TurnEnd`) is consumed by headless mode and torno-eval; `internal/ui/*` depends on `internal/agent`, never the reverse. Sessions live under `$XDG_STATE_HOME/torno/sessions/<slugified-cwd>/<id>.jsonl` (a meta line, then one JSON line per message, compaction or usage), with file backups in `<id>.backups`. Each usage line records the tokens and cost of one model call, and `--resume` and `--continue` append to the same file, so a session's totals stay cumulative.
 
 ## Permissions & sandbox
 

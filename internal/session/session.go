@@ -31,6 +31,7 @@ const (
 	TypeMeta       = "meta"
 	TypeMessage    = "message"    // Data is an llm.Message
 	TypeCompaction = "compaction" // Data is a Compaction
+	TypeUsage      = "usage"      // Data is a Usage
 )
 
 // Line is one JSONL record. ParentID links it to the line it follows.
@@ -56,6 +57,48 @@ type Meta struct {
 type Compaction struct {
 	Summary   string `json:"summary"`
 	KeepsFrom string `json:"keeps_from"`
+}
+
+// Usage is the data of a usage line: what one model call was billed. Turn is
+// the position of that call in its Run, starting at 1; a summarization call is
+// billed to the turn whose request it precedes. Model is the id of the model
+// that answered.
+type Usage struct {
+	Turn         int     `json:"turn"`
+	Model        string  `json:"model"`
+	InputTokens  int     `json:"input_tokens"`
+	OutputTokens int     `json:"output_tokens"`
+	CachedTokens int     `json:"cached_tokens"`
+	CostUSD      float64 `json:"cost_usd"`
+}
+
+// Totals is what a session was billed in all: the sum of its usage lines.
+type Totals struct {
+	InputTokens  int
+	OutputTokens int
+	CachedTokens int
+	CostUSD      float64
+}
+
+// TotalUsage returns the tokens and the cost of every usage line in lines. Every
+// other line is ignored, so a session written before usage lines existed totals
+// to zero. A usage line that does not decode is an error.
+func TotalUsage(lines []Line) (Totals, error) {
+	var t Totals
+	for _, l := range lines {
+		if l.Type != TypeUsage {
+			continue
+		}
+		var u Usage
+		if err := json.Unmarshal(l.Data, &u); err != nil {
+			return Totals{}, fmt.Errorf("decode usage line %s: %w", l.ID, err)
+		}
+		t.InputTokens += u.InputTokens
+		t.OutputTokens += u.OutputTokens
+		t.CachedTokens += u.CachedTokens
+		t.CostUSD += u.CostUSD
+	}
+	return t, nil
 }
 
 // Dir returns the per-project session directory under root for cwd.
@@ -217,6 +260,9 @@ func Messages(lines []Line) ([]llm.Message, error) {
 // the line ID of each message. A message synthesized by compact.Replace (the
 // summary and the assistant bridge that may follow it) has no line of its own
 // and gets "".
+//
+// Usage and other non-message lines carry no conversation and are ignored: they
+// never reach the model.
 //
 // When the file has a compaction line, the last one wins: the result is the
 // summary as a user message followed by the messages whose line comes at or

@@ -181,6 +181,17 @@ If cancelled mid-turn, tool calls without a result receive a synthetic one ("can
 
 File edit permission state (`FileState`, which records files read during a run) is in-memory and is not saved in the session. After resuming a session, the agent starts with empty file state, so the first edit or write of a file requires reading it again.
 
+### Session format
+
+The session is an append-only JSONL file. Each line is `{"v":1,"type":…,"id":…,"parent_id":…,"time":…,"data":{…}}`, chained to the line before it. Four types go in:
+
+- `meta`: the first line, with the torno version, the model, the working directory and the branch.
+- `message`: an `llm.Message` of the conversation.
+- `compaction`: the summary that replaced the history before it and the ID of the first message line kept whole.
+- `usage`: one per model call, `{"type":"usage","turn":N,"model":id,"input_tokens":…,"output_tokens":…,"cached_tokens":…,"cost_usd":…}`. `turn` is the position of the call in its Run, starting at 1; a summarization call is billed to the turn whose request it precedes.
+
+Only `message` lines carry the conversation, so usage lines never reach the model and sessions written before the type existed still load. The totals of a session are the sum of its usage lines, and `--resume` and `--continue` append to the same file, so they stay cumulative.
+
 ### Main interfaces in Go
 
 These are contracts, not final code. What matters is where each boundary is drawn.
