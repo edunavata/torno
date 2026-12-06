@@ -106,6 +106,7 @@ Order: T46 | T47 | T48, T50 in parallel | T49 | T51.
 
 ## Backlog (sin hito)
 - T54: permission: `..` plegado con filepath.Clean antes de resolver symlinks; `[!x]` Go vs bash en globs de cat/cd; sh -c / xargs / find -exec|-delete / nice con allow explícito del wrapper.
+  - Wrapper hiding an earlier link mutation (`nice ln -s`, `env ln -s`, `command ln -s`) triggers the `afterLink` guard and asks on subsequent path/redirect checks (`TestWrappedLnThenReadAsks`).
 - Línea ✓ de -v con nombre de la herramienta.
 - D-026: anotar que el fallo de nemotron vino de no poder hacer rm.
 - doc-edit.sh: comprobar git limpio antes de empezar.

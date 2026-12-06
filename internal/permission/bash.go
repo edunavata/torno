@@ -18,16 +18,25 @@ const bashTool = "bash"
 // dynamic stands for an argument that is not a plain literal (a variable, etc.).
 const dynamic = "\x00"
 
+type redirectTarget struct {
+	path        string
+	complexGlob bool
+}
+
 type subcommand struct {
-	name     string // command word as bash passes it, before wrappers and binary paths are stripped
-	assigns  bool   // the statement had VAR=val prefixes
-	text     string // normalized command words for rule matching
-	rawText  string // unquoted command keeping binary path, when binary has '/'
-	readOnly bool
-	args     []string // literal arguments after the command name, for path checks
-	writes   []string // destinations of write redirections; dynamic if unresolvable
-	reads    []string // sources of input redirections; dynamic if unresolvable
-	cd       bool     // a read-only `cd <literal>`: args[0] is where later commands may run
+	name        string // command word as bash passes it, before wrappers and binary paths are stripped
+	assigns     bool   // the statement had VAR=val prefixes
+	text        string // normalized command words for rule matching
+	rawText     string // unquoted command keeping binary path, when binary has '/'
+	readOnly    bool
+	args        []string         // literal arguments after the command name, for path checks
+	complexArgs []bool           // true where args[i] has an unquoted complex glob/brace/extglob
+	writes      []redirectTarget // destinations of write redirections; dynamic if unresolvable
+	reads       []redirectTarget // sources of input redirections; dynamic if unresolvable
+	cd          bool             // a read-only `cd <literal>`: args[0] is where later commands may run
+	opaque      bool             // sh -c, bash -c, xargs, find mutating, or unparseable wrapper
+	inner       *subcommand      // unwrapped command for wrapper checks (nice, timeout, exec, etc.)
+	mutatesLink bool             // command (possibly wrapped) may create/move a symlink
 }
 
 // subcommands lists every command in cmd, including those nested in
@@ -52,21 +61,7 @@ func subcommands(cmd string) []subcommand {
 				out = append(out, subcommand{text: stmtText(pr, st, cmd), writes: writes, reads: reads})
 				break
 			}
-			words := wordTexts(pr, c.Args)
-			text, rawText := normalizeCommand(words)
-			lits := literals(c.Args)
-			ro := len(writes) == 0 && len(c.Assigns) == 0 && readOnlyCmd(lits)
-			out = append(out, subcommand{
-				name:     lits[0],
-				assigns:  len(c.Assigns) > 0,
-				text:     text,
-				rawText:  rawText,
-				readOnly: ro,
-				args:     lits[1:],
-				writes:   writes,
-				reads:    reads,
-				cd:       ro && lits[0] == "cd",
-			})
+			out = append(out, buildCallSubcommand(pr, c.Args, len(c.Assigns) > 0, writes, reads))
 		case nil, *syntax.BinaryCmd, *syntax.Subshell, *syntax.Block:
 			// containers: their inner statements are visited on their own
 			if len(writes) > 0 || len(reads) > 0 {
@@ -95,8 +90,8 @@ func stmtText(pr *syntax.Printer, st *syntax.Stmt, fallback string) string {
 // writeTargets returns the destination of every redirection in rs that may write
 // a file, using dynamic when the target is not a literal. 2>&1 and >/dev/null
 // are ignored.
-func writeTargets(rs []*syntax.Redirect) []string {
-	var out []string
+func writeTargets(rs []*syntax.Redirect) []redirectTarget {
+	var out []redirectTarget
 	for _, r := range rs {
 		if t, ok := writeTarget(r); ok {
 			out = append(out, t)
@@ -107,37 +102,37 @@ func writeTargets(rs []*syntax.Redirect) []string {
 
 // readTargets returns the source of every input redirection in rs (< and <>),
 // using dynamic when the target is not a literal.
-func readTargets(rs []*syntax.Redirect) []string {
-	var out []string
+func readTargets(rs []*syntax.Redirect) []redirectTarget {
+	var out []redirectTarget
 	for _, r := range rs {
 		if r.Op != syntax.RdrIn && r.Op != syntax.RdrInOut {
 			continue
 		}
 		if t, ok := literal(r.Word); ok {
-			out = append(out, t)
+			out = append(out, redirectTarget{path: t, complexGlob: wordHasComplexGlob(r.Word)})
 		} else {
-			out = append(out, dynamic)
+			out = append(out, redirectTarget{path: dynamic})
 		}
 	}
 	return out
 }
 
-func writeTarget(r *syntax.Redirect) (string, bool) {
+func writeTarget(r *syntax.Redirect) (redirectTarget, bool) {
 	switch r.Op {
 	case syntax.RdrOut, syntax.AppOut, syntax.ClbOut, syntax.RdrInOut, syntax.RdrAll, syntax.AppAll, syntax.DplOut:
 		target, ok := literal(r.Word)
 		if r.Op == syntax.DplOut && ok && (target == "-" || strings.Trim(target, "0123456789") == "") {
-			return "", false
+			return redirectTarget{}, false
 		}
 		if ok && target == "/dev/null" {
-			return "", false
+			return redirectTarget{}, false
 		}
 		if !ok {
-			return dynamic, true
+			return redirectTarget{path: dynamic}, true
 		}
-		return target, true
+		return redirectTarget{path: target, complexGlob: wordHasComplexGlob(r.Word)}, true
 	}
-	return "", false
+	return redirectTarget{}, false
 }
 
 func wordTexts(pr *syntax.Printer, words []*syntax.Word) []string {
@@ -260,7 +255,9 @@ func stripEnv(args []string) []string {
 				continue
 			case a == "-i" || a == "--ignore-environment" || a == "-0" || a == "--null" || a == "-v" || a == "--debug":
 				continue
-			case a == "-u" || a == "--unset" || a == "-C" || a == "--chdir" || a == "-S" || a == "--split-string" || a == "-a" || a == "--argv0":
+			case a == "-S" || a == "--split-string" || strings.HasPrefix(a, "--split-string=") || (len(a) >= 2 && strings.HasPrefix(a, "-S")):
+				return nil
+			case a == "-u" || a == "--unset" || a == "-C" || a == "--chdir" || a == "-a" || a == "--argv0":
 				if i+1 >= len(args) {
 					return nil
 				}
@@ -268,9 +265,8 @@ func stripEnv(args []string) []string {
 				continue
 			case strings.HasPrefix(a, "--unset=") ||
 				strings.HasPrefix(a, "--chdir=") ||
-				strings.HasPrefix(a, "--split-string=") ||
 				strings.HasPrefix(a, "--argv0=") ||
-				(len(a) > 2 && strings.HasPrefix(a, "-") && (a[1] == 'u' || a[1] == 'C' || a[1] == 'S')):
+				(len(a) > 2 && strings.HasPrefix(a, "-") && (a[1] == 'u' || a[1] == 'C')):
 				continue
 			case strings.HasPrefix(a, "-") && len(a) > 1:
 				return args[i:]
@@ -464,6 +460,9 @@ var linkOps = []string{"ln", "mv", "cp"}
 // normalizeCommand already unwraps command and env; builtin cd needs separate
 // handling because it can change the current shell's directory.
 func stateChangingCommand(s subcommand) string {
+	if s.inner != nil {
+		return stateChangingCommand(*s.inner)
+	}
 	name := cmdName(s)
 	if name != "builtin" {
 		return name
@@ -480,7 +479,7 @@ func stateChangingCommand(s subcommand) string {
 
 // makesLink reports whether s may leave a link behind for a later subcommand.
 func makesLink(s subcommand) bool {
-	return slices.Contains(linkOps, stateChangingCommand(s))
+	return s.mutatesLink || slices.Contains(linkOps, stateChangingCommand(s))
 }
 
 // fileOpPaths returns the path arguments of a file operation op: every argument
@@ -802,4 +801,268 @@ func shortOptPath(a string) bool {
 
 func isOtherTilde(a string) bool {
 	return strings.HasPrefix(a, "~") && a != "~" && !strings.HasPrefix(a, "~/")
+}
+
+func buildCallSubcommand(pr *syntax.Printer, args []*syntax.Word, hasAssigns bool, writes, reads []redirectTarget) subcommand {
+	words := wordTexts(pr, args)
+	text, rawText := normalizeCommand(words)
+	lits := literals(args)
+	complexArgs := make([]bool, len(args)-1)
+	for i := 1; i < len(args); i++ {
+		complexArgs[i-1] = wordHasComplexGlob(args[i])
+	}
+	ro := !hasAssigns && len(writes) == 0 && readOnlyCmd(lits)
+	innerStart, opaque, envMod := inspectWrapper(lits)
+	var inner *subcommand
+	mutatesLink := isLinkMutator(lits[0])
+	if innerStart > 0 && innerStart < len(args) {
+		in := buildCallSubcommand(pr, args[innerStart:], hasAssigns || envMod, writes, reads)
+		inner = &in
+		mutatesLink = mutatesLink || in.mutatesLink
+	}
+	return subcommand{
+		name:        lits[0],
+		assigns:     hasAssigns,
+		text:        text,
+		rawText:     rawText,
+		readOnly:    ro,
+		args:        lits[1:],
+		complexArgs: complexArgs,
+		writes:      writes,
+		reads:       reads,
+		cd:          ro && lits[0] == "cd",
+		opaque:      opaque,
+		inner:       inner,
+		mutatesLink: mutatesLink,
+	}
+}
+
+func isLinkMutator(cmd string) bool {
+	if cmd == dynamic {
+		return false
+	}
+	switch baseCmd(cmd) {
+	case "ln", "mv", "cp":
+		return true
+	}
+	return false
+}
+
+// wordHasComplexGlob reports whether w contains an unquoted bash glob or
+// expansion feature that Go's filepath.Glob does not model identically:
+// bracket classes ([..]), braces ({..}), ** (globstar), or extglob.
+func wordHasComplexGlob(w *syntax.Word) bool {
+	if w == nil {
+		return false
+	}
+	for _, p := range w.Parts {
+		switch p := p.(type) {
+		case *syntax.ExtGlob, *syntax.BraceExp:
+			return true
+		case *syntax.Lit:
+			if litHasComplexGlob(p.Value) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func litHasComplexGlob(s string) bool {
+	stars := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) {
+			i++
+			stars = 0
+			continue
+		}
+		switch s[i] {
+		case '*':
+			stars++
+			if stars >= 2 {
+				return true
+			}
+		case '[', '{':
+			return true
+		default:
+			stars = 0
+		}
+	}
+	return false
+}
+
+type wrapperSpec struct {
+	noVal      []string
+	withVal    []string
+	eqPrefixes []string
+	shortChars string
+	allowInt   bool
+	positional int
+}
+
+var wrapperSpecs = map[string]wrapperSpec{
+	"nice":    {withVal: []string{"-n", "--adjustment"}, eqPrefixes: []string{"--adjustment="}, shortChars: "n", allowInt: true},
+	"timeout": {noVal: []string{"--preserve-status", "--foreground", "-v", "--verbose"}, withVal: []string{"-k", "--kill-after", "-s", "--signal"}, eqPrefixes: []string{"--kill-after=", "--signal="}, shortChars: "ks", positional: 1},
+	"exec":    {noVal: []string{"-c", "-l"}, withVal: []string{"-a"}},
+	"nohup":   {},
+	"time":    {noVal: []string{"-p"}},
+	"stdbuf":  {withVal: []string{"-i", "--input", "-o", "--output", "-e", "--error"}, eqPrefixes: []string{"--input=", "--output=", "--error="}, shortChars: "ioe"},
+}
+
+// inspectWrapper identifies opaque wrapper forms (sh/bash -c, xargs, find
+// mutating actions) and unwraps command wrappers (nice, timeout, exec, env,
+// command, builtin, nohup, time, stdbuf) to their inner command word index.
+func inspectWrapper(lits []string) (innerStart int, opaque, envMod bool) {
+	if len(lits) == 0 || lits[0] == dynamic {
+		return 0, false, false
+	}
+	cmd, args := baseCmd(lits[0]), lits[1:]
+	if spec, ok := wrapperSpecs[cmd]; ok {
+		start, op := parseWrapper(args, spec)
+		return start, op, false
+	}
+	switch cmd {
+	case "sh", "bash":
+		for _, a := range args {
+			if a == "--" {
+				break
+			}
+			if a == dynamic || (strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.Contains(a[1:], "c")) {
+				return 0, true, false
+			}
+		}
+	case "xargs":
+		return 0, true, false
+	case "find":
+		for _, a := range args {
+			if a == dynamic || slices.Contains(findWrites, a) {
+				return 0, true, false
+			}
+		}
+	case "builtin":
+		if len(args) > 0 {
+			start, op := parseWrapper(args, wrapperSpec{})
+			return start, op, false
+		}
+	case "command":
+		for i, a := range args {
+			switch {
+			case a == dynamic:
+				return 0, true, false
+			case a == "--":
+				if i+1 < len(args) {
+					return 1 + i + 1, false, false
+				}
+				return 0, false, false
+			case a == "-p" || (strings.HasPrefix(a, "-") && len(a) > 1 && strings.Trim(a[1:], "p") == ""):
+				continue
+			case strings.HasPrefix(a, "-") && len(a) > 1:
+				if strings.ContainsAny(a[1:], "vV") {
+					return 0, false, false
+				}
+				return 0, true, false
+			default:
+				return 1 + i, false, false
+			}
+		}
+	case "env":
+		return inspectEnvWrapper(args)
+	}
+	return 0, false, false
+}
+
+func inspectEnvWrapper(args []string) (innerStart int, opaque, envMod bool) {
+	optsDone := false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == dynamic {
+			return 0, true, false
+		}
+		if !optsDone {
+			switch {
+			case a == "--":
+				optsDone = true
+				continue
+			case a == "-S" || a == "--split-string" || strings.HasPrefix(a, "--split-string=") || (len(a) >= 2 && strings.HasPrefix(a, "-S")):
+				return 0, true, false
+			case a == "-i" || a == "--ignore-environment":
+				envMod = true
+				continue
+			case a == "-0" || a == "--null" || a == "-v" || a == "--debug":
+				continue
+			case a == "-u" || a == "--unset" || a == "-C" || a == "--chdir" || a == "-a" || a == "--argv0":
+				if i+1 >= len(args) || args[i+1] == dynamic {
+					return 0, true, false
+				}
+				envMod = true
+				i++
+				continue
+			case strings.HasPrefix(a, "--unset=") ||
+				strings.HasPrefix(a, "--chdir=") ||
+				strings.HasPrefix(a, "--argv0=") ||
+				(len(a) > 2 && strings.HasPrefix(a, "-") && (a[1] == 'u' || a[1] == 'C')):
+				envMod = true
+				continue
+			case strings.HasPrefix(a, "-") && len(a) > 1:
+				return 0, true, false
+			}
+		}
+		if k, _, ok := strings.Cut(a, "="); ok && k != "" && !strings.Contains(k, "/") {
+			envMod = true
+			continue
+		}
+		return 1 + i, false, envMod
+	}
+	return 0, false, false
+}
+
+func parseWrapper(args []string, spec wrapperSpec) (int, bool) {
+	i := 0
+	for i < len(args) {
+		a := args[i]
+		if a == dynamic {
+			return 0, true
+		}
+		if a == "--" {
+			i++
+			break
+		}
+		if slices.Contains(spec.noVal, a) {
+			i++
+			continue
+		}
+		if slices.Contains(spec.withVal, a) {
+			if i+1 >= len(args) || args[i+1] == dynamic {
+				return 0, true
+			}
+			i += 2
+			continue
+		}
+		if slices.ContainsFunc(spec.eqPrefixes, func(p string) bool { return strings.HasPrefix(a, p) }) {
+			i++
+			continue
+		}
+		if len(a) > 2 && a[0] == '-' && strings.IndexByte(spec.shortChars, a[1]) >= 0 {
+			i++
+			continue
+		}
+		if spec.allowInt && len(a) > 1 && a[0] == '-' && strings.Trim(a[1:], "0123456789") == "" {
+			i++
+			continue
+		}
+		if strings.HasPrefix(a, "-") && len(a) > 1 {
+			return 0, true
+		}
+		break
+	}
+	for p := 0; p < spec.positional; p++ {
+		if i >= len(args) || args[i] == dynamic {
+			return 0, true
+		}
+		i++
+	}
+	if i >= len(args) {
+		return 0, true
+	}
+	return 1 + i, false
 }

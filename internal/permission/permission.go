@@ -187,7 +187,7 @@ func (c *Checker) Check(call llm.ToolCall) Decision {
 	}
 	key := t.PermissionKey(call.Input)
 	if key != "" && !filepath.IsAbs(key) && isPathTool(call.Name) {
-		key = filepath.Join(c.root, key)
+		key = joinRaw(c.root, key)
 	}
 	if call.Name != bashTool {
 		return c.decide(call.Name, key, t.ReadOnly())
@@ -205,34 +205,25 @@ func (c *Checker) Check(call llm.ToolCall) Decision {
 	// later file operation asks. Direct literal cd targets also add bases below.
 	afterCd := false
 	for _, s := range subcommands(key) {
-		d := c.decideBash(s)
-		if s.readOnly {
-			d = c.checkPaths(d, s.args, bases)
-			if afterLink && len(pathArgs(s.args)) > 0 {
-				d = askIfReadOnly(d, reasonLink)
-			}
-		}
-		if op, ok := fileOp(s); ok {
-			d = c.checkFileOp(d, s, op, bases, afterLink, afterCd)
-		}
-		if makesLink(s) {
-			afterLink = true
-		}
+		d := c.checkSubcommand(s, bases, afterLink, afterCd)
 		if d.Kind > out.Kind || out.Reason == "" {
 			out = d
 		}
 		for _, r := range s.reads {
-			if rd := c.decideRedirect("read", r, bases); rd.Kind > out.Kind || out.Reason == "" {
+			if rd := c.decideRedirect("read", r, bases, afterLink); rd.Kind > out.Kind || out.Reason == "" {
 				out = rd
 			}
 		}
 		for _, w := range s.writes {
-			wd := c.decideRedirect("write", w, bases)
+			wd := c.decideRedirect("write", w, bases, afterLink)
 			if wd.Kind > out.Kind || out.Reason == "" {
 				out = wd
 			}
 		}
-		if s.cd {
+		if makesLink(s) {
+			afterLink = true
+		}
+		if s.cd && !afterLink {
 			bases = append(bases, c.cdDirs(s.args[0], bases)...)
 		}
 		if stateChangingCommand(s) == "cd" {
@@ -240,6 +231,29 @@ func (c *Checker) Check(call llm.ToolCall) Decision {
 		}
 	}
 	return out
+}
+
+func (c *Checker) checkSubcommand(s subcommand, bases []string, afterLink, afterCd bool) Decision {
+	d := c.decideBash(s)
+	if s.readOnly {
+		d = c.checkPaths(d, s.args, s.complexArgs, bases, afterLink)
+	}
+	if op, ok := fileOp(s); ok {
+		d = c.checkFileOp(d, s, op, bases, afterLink, afterCd)
+	}
+	if d.Kind == Deny {
+		return d
+	}
+	if s.opaque && d.Kind == Allow && c.mode != ModeBypass {
+		d = Decision{Ask, "command cannot be checked statically"}
+	}
+	if s.inner != nil && c.mode != ModeBypass {
+		innerD := c.checkSubcommand(*s.inner, bases, afterLink, afterCd)
+		if innerD.Kind == Deny || (d.Kind == Allow && innerD.Kind != Allow) {
+			d = innerD
+		}
+	}
+	return d
 }
 
 // cdDirs returns where `cd target` may go when run from any of bases (a glob
@@ -253,10 +267,10 @@ func (c *Checker) cdDirs(target string, bases []string) []string {
 			continue
 		}
 		if hasGlob(p) {
-			m, _ := filepath.Glob(filepath.Clean(p))
+			m, _ := filepath.Glob(p)
 			out = append(out, m...)
 		} else {
-			out = append(out, filepath.Clean(p))
+			out = append(out, realPath(p, 0))
 		}
 	}
 	return out
@@ -276,15 +290,15 @@ func (c *Checker) decideBash(s subcommand) Decision {
 
 // decideRedirect decides a redirect target (name is "read" or "write") like the
 // matching tool.
-func (c *Checker) decideRedirect(name, r string, bases []string) Decision {
-	return c.decideTarget(name, r, bases, false)
+func (c *Checker) decideRedirect(name string, r redirectTarget, bases []string, afterLink bool) Decision {
+	return c.decideTarget(name, r, bases, false, afterLink)
 }
 
 // decideFileArg decides one path argument of a bash file operation: like the
 // target of a write, but a glob matching nothing asks too, because the shell
 // decides at run time whether it removes the pattern itself or the files.
 func (c *Checker) decideFileArg(r string, bases []string) Decision {
-	return c.decideTarget("write", r, bases, true)
+	return c.decideTarget("write", redirectTarget{path: r}, bases, true, false)
 }
 
 // decideFileArgWithBashAllow lets an explicit Bash allow replace only the
@@ -296,7 +310,7 @@ func (c *Checker) decideFileArgWithBashAllow(r string, bases []string, explicitB
 	}
 	out := Decision{Kind: Allow}
 	for _, base := range bases {
-		d := c.decideTargetIn("write", r, base, true)
+		d := c.decideTargetIn("write", redirectTarget{path: r}, base, true, false)
 		if d.Kind == Ask && d.Reason == reasonNoRule {
 			d = Decision{Allow, "explicit Bash allow"}
 		}
@@ -379,14 +393,14 @@ func (c *Checker) decideLanding(srcs []string, dst string, bases []string, expli
 		if !ok {
 			continue
 		}
-		if fi, err := os.Stat(filepath.Clean(dir)); err != nil || !fi.IsDir() {
+		if fi, err := os.Stat(realPath(dir, 0)); err != nil || !fi.IsDir() {
 			continue
 		}
 		for _, src := range srcs {
 			if src == dynamic || hasGlob(src) {
 				continue // the name it lands under is decided by the shell
 			}
-			out = stronger(out, c.decideFileArgWithBashAllow(filepath.Join(dir, filepath.Base(src)), bases, explicitBashAllow))
+			out = stronger(out, c.decideFileArgWithBashAllow(joinRaw(dir, filepath.Base(src)), bases, explicitBashAllow))
 		}
 	}
 	return out
@@ -404,7 +418,7 @@ func (c *Checker) namesRoot(a string, bases []string) bool {
 		if !ok {
 			continue
 		}
-		if p = filepath.Clean(p); p == c.root || p == c.realRoot || realPath(p, 0) == c.realRoot {
+		if realPath(p, 0) == c.realRoot || filepath.Clean(p) == c.root || filepath.Clean(p) == c.realRoot {
 			return true
 		}
 	}
@@ -416,29 +430,29 @@ func (c *Checker) namesRoot(a string, bases []string) bool {
 // it may expand to (bash expands it when exactly one file matches); a glob that
 // cannot be resolved inside the working directory asks. With globMustMatch a glob
 // matching nothing asks as well.
-func (c *Checker) decideTarget(name, r string, bases []string, globMustMatch bool) Decision {
+func (c *Checker) decideTarget(name string, r redirectTarget, bases []string, globMustMatch, afterLink bool) Decision {
 	out := Decision{Kind: Allow}
 	for _, base := range bases {
-		if d := c.decideTargetIn(name, r, base, globMustMatch); d.Kind > out.Kind || out.Reason == "" {
+		if d := c.decideTargetIn(name, r, base, globMustMatch, afterLink); d.Kind > out.Kind || out.Reason == "" {
 			out = d
 		}
 	}
 	return out
 }
 
-func (c *Checker) decideTargetIn(name, r, base string, globMustMatch bool) Decision {
-	if r == dynamic {
+func (c *Checker) decideTargetIn(name string, r redirectTarget, base string, globMustMatch, afterLink bool) Decision {
+	if r.path == dynamic {
 		return c.unresolved(name, "target cannot be resolved")
 	}
 	home, _ := os.UserHomeDir()
-	t, ok, reason := c.resolveArgPath(r, home, base)
+	t, ok, reason := c.resolveArgPath(r.path, home, base)
 	if !ok {
 		return c.unresolved(name, reason)
 	}
 	targets, resolved := []string{t}, true
-	if hasGlob(r) { // r, not t: resolving t already folded a .. after a glob
+	if hasGlob(r.path) { // r.path, not t: check unresolved .. and globs on the raw arg
 		targets, resolved = c.globCandidates(t)
-		resolved = resolved && !globEscapes(r) && (!globMustMatch || len(targets) > 1)
+		resolved = resolved && !globEscapes(r.path) && (!globMustMatch || len(targets) > 1)
 	}
 	out := Decision{Kind: Allow}
 	for _, p := range targets {
@@ -447,8 +461,18 @@ func (c *Checker) decideTargetIn(name, r, base string, globMustMatch bool) Decis
 			out = d
 		}
 	}
-	if !resolved && out.Kind < Ask {
+	if out.Kind == Deny {
+		return out
+	}
+	switch {
+	case !resolved && out.Kind < Ask:
 		return Decision{Ask, "glob target cannot be resolved inside the working directory"}
+	case afterLink && out.Kind < Ask && (c.mode != ModeBypass || name == "write"):
+		return Decision{Ask, reasonLink}
+	case hasDotDot(r.path) && out.Kind < Ask:
+		return Decision{Ask, "target contains '..'"}
+	case r.complexGlob && out.Kind < Ask:
+		return Decision{Ask, "complex glob in target"}
 	}
 	return out
 }
@@ -474,19 +498,23 @@ func (c *Checker) unresolved(name, reason string) Decision {
 // globCandidates returns the glob pattern p, the paths it matches or, when none
 // match, those its glob-containing parents match. ok is false if p cannot be resolved.
 func (c *Checker) globCandidates(p string) (paths []string, ok bool) {
-	clean := filepath.Clean(p)
-	paths = []string{clean}
-	matches, err := filepath.Glob(clean)
+	paths = []string{p}
+	matches, err := filepath.Glob(p)
 	if err != nil {
 		return paths, false
 	}
 	paths = append(paths, matches...)
-	for cur := filepath.Dir(clean); len(matches) == 0 && hasGlob(cur); cur = filepath.Dir(cur) {
+	for cur := parentRaw(p); len(matches) == 0 && hasGlob(cur); {
 		if matches, err = filepath.Glob(cur); err != nil {
 			return paths, false
 		}
 		paths = append(paths, matches...)
 		matches = nil
+		next := parentRaw(cur)
+		if next == cur {
+			break
+		}
+		cur = next
 	}
 	return paths, true
 }
@@ -499,7 +527,7 @@ func (c *Checker) decide(name, key string, readOnly bool) Decision {
 	if key == "" || !isPathTool(name) {
 		return c.decideKeys(name, readOnly, key, key)
 	}
-	real := realPath(filepath.Clean(key), 0)
+	real := realPath(key, 0)
 	return c.decideKeys(name, readOnly, real, key, real)
 }
 
@@ -578,11 +606,17 @@ func isPathTool(name string) bool {
 // read-only allow becomes ask if that real path is outside the working directory.
 // --opt=value arguments check their value as a path. Rules and bypass mode that
 // decided d are left alone.
-func (c *Checker) checkPaths(d Decision, args, bases []string) Decision {
+func (c *Checker) checkPaths(d Decision, args []string, complexArgs []bool, bases []string, afterLink bool) Decision {
 	home, _ := os.UserHomeDir()
-	for _, a := range pathArgs(args) {
-		if globEscapes(a) {
-			d = askIfReadOnly(d, "glob path cannot be resolved inside the working directory")
+	for i, a := range args {
+		complex := i < len(complexArgs) && complexArgs[i]
+		if strings.HasPrefix(a, "--") {
+			_, val, ok := strings.Cut(a, "=")
+			if !ok || val == "" {
+				continue
+			}
+			a = val
+		} else if a == "" || strings.HasPrefix(a, "-") {
 			continue
 		}
 		for _, base := range bases {
@@ -594,48 +628,76 @@ func (c *Checker) checkPaths(d Decision, args, bases []string) Decision {
 			if hasGlob(p) {
 				d = c.checkGlobPath(d, p)
 			} else {
-				d = c.checkResolvedPath(d, filepath.Clean(p))
+				d = c.checkResolvedPath(d, p)
 			}
 			if d.Kind == Deny {
 				return d
 			}
 		}
+		switch {
+		case afterLink:
+			d = askIfReadOnly(d, reasonLink)
+		case hasDotDot(a):
+			d = askIfReadOnly(d, "path contains '..'")
+		case globEscapes(a):
+			d = askIfReadOnly(d, "glob path cannot be resolved inside the working directory")
+		case complex:
+			d = askIfReadOnly(d, "complex glob in path argument")
+		}
 	}
 	return d
 }
 
-// pathArgs returns the arguments of a command that name a path: options are
-// skipped, but the value of a long --option=value is one of them.
-func pathArgs(args []string) []string {
-	var out []string
-	for _, a := range args {
-		switch {
-		case strings.HasPrefix(a, "--"):
-			if _, val, ok := strings.Cut(a, "="); ok && val != "" {
-				out = append(out, val)
-			}
-		case a == "" || strings.HasPrefix(a, "-"):
-		default:
-			out = append(out, a)
-		}
-	}
-	return out
-}
-
-// resolveArgPath makes a an absolute path; a relative one is taken against base.
+// resolveArgPath makes a an absolute path; a relative one is taken against base
+// without cleaning '..' segments so symlinks are resolved first.
 func (c *Checker) resolveArgPath(a, home, base string) (string, bool, string) {
 	switch {
-	case a == "~" || strings.HasPrefix(a, "~/"):
+	case a == "~":
 		if home == "" {
 			return "", false, "cannot resolve home directory"
 		}
-		return filepath.Join(home, a[1:]), true, ""
+		return home, true, ""
+	case strings.HasPrefix(a, "~/"):
+		if home == "" {
+			return "", false, "cannot resolve home directory"
+		}
+		return joinRaw(home, a[2:]), true, ""
 	case isOtherTilde(a):
 		return "", false, "path is outside the working directory"
 	case !filepath.IsAbs(a):
-		return filepath.Join(base, a), true, ""
+		return joinRaw(base, a), true, ""
 	}
 	return a, true, ""
+}
+
+func joinRaw(base, rel string) string {
+	if base == "" {
+		return rel
+	}
+	if rel == "" {
+		return base
+	}
+	if strings.HasSuffix(base, "/") || strings.HasSuffix(base, string(filepath.Separator)) {
+		return base + rel
+	}
+	return base + string(filepath.Separator) + rel
+}
+
+func hasDotDot(p string) bool {
+	return slices.Contains(strings.Split(filepath.ToSlash(p), "/"), "..")
+}
+
+func parentRaw(p string) string {
+	vol := filepath.VolumeName(p)
+	rest := strings.TrimRight(p[len(vol):], `/\`)
+	i := strings.LastIndexAny(rest, `/\`)
+	if i < 0 {
+		return p
+	}
+	if i == 0 {
+		return vol + rest[:1]
+	}
+	return vol + rest[:i]
 }
 
 func hasGlob(s string) bool {
@@ -656,20 +718,19 @@ func globEscapes(p string) bool {
 }
 
 func (c *Checker) checkGlobPath(d Decision, p string) Decision {
-	clean := filepath.Clean(p)
-	matches, err := filepath.Glob(clean)
+	matches, err := filepath.Glob(p)
 	if err != nil {
-		d = c.checkResolvedPath(d, clean)
+		d = c.checkResolvedPath(d, p)
 		if d.Kind == Deny {
 			return d
 		}
 		return askIfReadOnly(d, "glob pattern cannot be resolved")
 	}
 	if len(matches) == 0 {
-		if d = c.checkGlobPrefixes(d, clean); d.Kind == Deny {
+		if d = c.checkGlobPrefixes(d, p); d.Kind == Deny {
 			return d
 		}
-		return c.checkResolvedPath(d, clean)
+		return c.checkResolvedPath(d, p)
 	}
 	for _, m := range matches {
 		if d = c.checkResolvedPath(d, m); d.Kind == Deny {
@@ -679,8 +740,8 @@ func (c *Checker) checkGlobPath(d Decision, p string) Decision {
 	return d
 }
 
-func (c *Checker) checkGlobPrefixes(d Decision, clean string) Decision {
-	for cur := filepath.Dir(clean); hasGlob(cur); {
+func (c *Checker) checkGlobPrefixes(d Decision, p string) Decision {
+	for cur := parentRaw(p); hasGlob(cur); {
 		matches, err := filepath.Glob(cur)
 		if err != nil {
 			return askIfReadOnly(d, "glob pattern cannot be resolved")
@@ -690,7 +751,7 @@ func (c *Checker) checkGlobPrefixes(d Decision, clean string) Decision {
 				return d
 			}
 		}
-		parent := filepath.Dir(cur)
+		parent := parentRaw(cur)
 		if parent == cur {
 			break
 		}
@@ -727,8 +788,7 @@ func (c *Checker) where(name, key string) (inside, protected bool) {
 	if key == "" || !isPathTool(name) {
 		return true, false
 	}
-	key = filepath.Clean(key)
-	_, rawProtected := relTo(c.root, key)
+	_, rawProtected := relTo(c.root, filepath.Clean(key))
 	inside, resolvedProtected := relTo(c.realRoot, realPath(key, 0))
 	write := slices.Contains(writeTools, name)
 	return inside, write && (rawProtected || resolvedProtected)
@@ -751,31 +811,64 @@ func relTo(root, path string) (inside, protected bool) {
 
 const maxLinkDepth = 40
 
-// realPath resolves symlinks in p. If p does not exist, the deepest existing
-// ancestor is resolved and the missing tail appended; a dangling symlink is
-// followed to where it would point.
-func realPath(p string, depth int) string {
-	if depth > maxLinkDepth {
-		return p
-	}
-	tail := ""
-	for cur := p; ; {
-		if r, err := filepath.EvalSymlinks(cur); err == nil {
-			return filepath.Join(r, tail)
+// realPath resolves symlinks in p segment-by-segment without folding '..'
+// beforehand, so '..' after a symlink resolves from the link's target.
+func realPath(p string, _ int) string {
+	cur, segs := splitPath(p)
+	links := 0
+	for len(segs) > 0 {
+		seg := segs[0]
+		segs = segs[1:]
+		switch seg {
+		case "", ".":
+			continue
+		case "..":
+			if cur == "" {
+				cur = ".."
+			} else if cur == ".." || strings.HasSuffix(cur, string(filepath.Separator)+"..") {
+				cur = cur + string(filepath.Separator) + ".."
+			} else if parent := filepath.Dir(cur); parent != cur {
+				cur = parent
+			}
+			continue
 		}
-		if fi, err := os.Lstat(cur); err == nil && fi.Mode()&os.ModeSymlink != 0 {
-			if target, err := os.Readlink(cur); err == nil {
-				if !filepath.IsAbs(target) {
-					target = filepath.Join(filepath.Dir(cur), target)
+		next := seg
+		if cur != "" {
+			next = joinRaw(cur, seg)
+		}
+		if fi, err := os.Lstat(next); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+			if target, err := os.Readlink(next); err == nil {
+				links++
+				if links > maxLinkDepth {
+					return filepath.Clean(joinRaw(next, strings.Join(segs, string(filepath.Separator))))
 				}
-				return realPath(filepath.Join(target, tail), depth+1)
+				tRoot, tSegs := splitPath(target)
+				if tRoot != "" {
+					cur = tRoot
+				}
+				segs = append(tSegs, segs...)
+				continue
 			}
 		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return p
-		}
-		tail = filepath.Join(filepath.Base(cur), tail)
-		cur = parent
+		cur = next
 	}
+	if cur == "" {
+		return "."
+	}
+	return filepath.Clean(cur)
+}
+
+func splitPath(p string) (root string, segs []string) {
+	vol := filepath.VolumeName(p)
+	rest := p[len(vol):]
+	if len(rest) > 0 && (rest[0] == '/' || rest[0] == filepath.Separator) {
+		root = vol + string(filepath.Separator)
+		rest = rest[1:]
+	} else {
+		root = vol
+	}
+	segs = strings.FieldsFunc(rest, func(r rune) bool {
+		return r == '/' || r == filepath.Separator
+	})
+	return root, segs
 }

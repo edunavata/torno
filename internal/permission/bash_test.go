@@ -165,7 +165,7 @@ func TestCheckBash(t *testing.T) {
 		{"cat dotdot", ModeDefault, nil, "cat ../x", Ask},
 		{"ls glob outside", ModeDefault, nil, "ls /etc/*", Ask},
 		{"cat absolute inside", ModeDefault, nil, "cat /work/a", Allow},
-		{"cat dotdot staying inside", ModeDefault, nil, "cat a/../b", Allow},
+		{"cat dotdot inside asks", ModeDefault, nil, "cat a/../b", Ask},
 		{"deny Read on ~/.ssh", ModeDefault, []Rules{{Deny: []string{"Read(~/.ssh/**)"}}}, "cat ~/.ssh/x", Deny},
 		{"deny Read on absolute", ModeDefault, []Rules{{Deny: []string{"Read(/etc/**)"}}}, "head -n1 /etc/shadow", Deny},
 		{"deny Read beats bypass", ModeBypass, []Rules{{Deny: []string{"Read(/etc/**)"}}}, "cat /etc/shadow", Deny},
@@ -283,6 +283,248 @@ func TestCheckBash(t *testing.T) {
 			}
 			got := c.Check(call("bash", bashCall(tc.cmd)))
 			if got.Kind != tc.want {
+				t.Errorf("Check(%q) = %v (%s), want %v", tc.cmd, got.Kind, got.Reason, tc.want)
+			}
+		})
+	}
+}
+
+func TestDotDotAfterSymlinkAsks(t *testing.T) {
+	cwd, outside := t.TempDir(), t.TempDir()
+	mustWrite(t, filepath.Join(cwd, "sub", "b"))
+	mustWrite(t, filepath.Join(outside, "secret"))
+	mustWrite(t, filepath.Join(outside, "sub", "x"))
+	mustLink(t, filepath.Join(outside, "sub"), filepath.Join(cwd, "link"))
+	denyOut := []Rules{{Deny: []string{"Read(" + outside + "/**)"}}}
+	allowEcho := []Rules{{Allow: []string{"Bash(echo *)"}}}
+	tests := []struct {
+		name   string
+		mode   Mode
+		layers []Rules
+		cmd    string
+		want   Kind
+	}{
+		{"cat dotdot after symlink to outside asks", ModeDefault, nil, "cat link/../secret", Ask},
+		{"cat dotdot after symlink to non-existent outside asks", ModeDefault, nil, "cat link/../missing", Ask},
+		{"cat dotdot inside dir asks", ModeDefault, nil, "cat sub/../b", Ask},
+		{"cd dotdot after symlink asks", ModeDefault, nil, "cd link/.. && cat secret", Ask},
+		{"read redirect dotdot after symlink asks", ModeDefault, nil, "cat < link/../secret", Ask},
+		{"write redirect dotdot after symlink asks in acceptEdits", ModeAcceptEdits, allowEcho, "echo x > link/../secret", Ask},
+		{"deny on resolved target after symlink and dotdot wins", ModeDefault, denyOut, "cat link/../secret", Deny},
+		{"deny on non-existent resolved target after symlink and dotdot wins", ModeDefault, denyOut, "cat link/../missing", Deny},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := New(tc.mode, registry(t), cwd, tc.layers...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := c.Check(call("bash", bashCall(tc.cmd))); got.Kind != tc.want {
+				t.Errorf("Check(%q) = %v (%s), want %v", tc.cmd, got.Kind, got.Reason, tc.want)
+			}
+		})
+	}
+}
+
+func TestBracketGlobInReadOnlyArgAsks(t *testing.T) {
+	cwd, home := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	mustWrite(t, filepath.Join(cwd, "a.go"))
+	mustWrite(t, filepath.Join(cwd, "b.go"))
+	mustWrite(t, filepath.Join(cwd, "ok.txt"))
+	mustWrite(t, filepath.Join(cwd, "sub", "c.go"))
+	mustWrite(t, filepath.Join(cwd, ".env"))
+	mustWrite(t, filepath.Join(home, ".ssh", "id"))
+	mustLink(t, filepath.Join(home, ".ssh"), filepath.Join(cwd, "keys"))
+	denySSH := []Rules{{Deny: []string{"Read(~/.ssh/**)"}}}
+	denyEnv := []Rules{{Deny: []string{"Read(.env)"}}}
+	tests := []struct {
+		name   string
+		layers []Rules
+		cmd    string
+		want   Kind
+	}{
+		{"plain star glob stays allowed", nil, "ls *.go", Allow},
+		{"plain question glob stays allowed", nil, "cat ?.go", Allow},
+		{"plain glob redirect stays allowed", nil, "cat < *.go", Allow},
+		{"negated bracket class asks", nil, "cat [!x]*", Ask},
+		{"bracket class in cat asks", nil, "cat [ab].go", Ask},
+		{"bracket class in cd asks", nil, "cd [s]* && ls", Ask},
+		{"double star globstar asks", nil, "cat **/*.go", Ask},
+		{"brace expansion asks", nil, "cat {a,b}.go", Ask},
+		{"extglob asks", nil, "ls !(a.go)", Ask},
+		{"extglob at asks", nil, "cat @(a|b).go", Ask},
+		{"bracket class in redirect asks", nil, "cat < [!x].go", Ask},
+		{"globstar in redirect asks", nil, "cat < **/*.go", Ask},
+		{"brace in redirect asks", nil, "cat < {a,b}.go", Ask},
+		{"quoted bracket class stays allowed", nil, "grep '[0-9]' ok.txt", Allow},
+		{"quoted globstar stays allowed", nil, "cat '**/*.go'", Allow},
+		{"plain glob hitting denied symlink still denies", denySSH, "cat k*/id", Deny},
+		{"bracket glob hitting denied file in redirect still denies", denyEnv, "cat < .en[v]", Deny},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := New(ModeDefault, registry(t), cwd, tc.layers...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := c.Check(call("bash", bashCall(tc.cmd))); got.Kind != tc.want {
+				t.Errorf("Check(%q) = %v (%s), want %v", tc.cmd, got.Kind, got.Reason, tc.want)
+			}
+		})
+	}
+}
+
+func TestShCWithAllowStillAsks(t *testing.T) {
+	rules := []Rules{{Allow: []string{"Bash(sh *)", "Bash(bash *)", "Bash(/bin/sh *)", "Bash(xargs *)"}}}
+	tests := []struct {
+		cmd  string
+		want Kind
+	}{
+		{`sh -c "rm x"`, Ask},
+		{`bash -c "rm x"`, Ask},
+		{`sh -ec "rm x"`, Ask},
+		{`bash -lc "rm x"`, Ask},
+		{`/bin/sh -c "rm x"`, Ask},
+		{`xargs rm`, Ask},
+		{`echo x | xargs rm`, Ask},
+	}
+	for _, tc := range tests {
+		t.Run(tc.cmd, func(t *testing.T) {
+			c, err := New(ModeDefault, registry(t), t.TempDir(), rules...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := c.Check(call("bash", bashCall(tc.cmd))); got.Kind != tc.want {
+				t.Errorf("Check(%q) = %v (%s), want %v", tc.cmd, got.Kind, got.Reason, tc.want)
+			}
+		})
+	}
+}
+
+func TestFindDeleteWithAllowAsks(t *testing.T) {
+	rules := []Rules{{Allow: []string{"Bash(find *)"}}}
+	tests := []struct {
+		cmd  string
+		want Kind
+	}{
+		{"find . -delete", Ask},
+		{`find . -exec rm {} \;`, Ask},
+		{"find . -execdir rm {} +", Ask},
+		{`find . -ok rm {} \;`, Ask},
+		{"find . -name '*.go'", Allow},
+	}
+	for _, tc := range tests {
+		t.Run(tc.cmd, func(t *testing.T) {
+			c, err := New(ModeDefault, registry(t), t.TempDir(), rules...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := c.Check(call("bash", bashCall(tc.cmd))); got.Kind != tc.want {
+				t.Errorf("Check(%q) = %v (%s), want %v", tc.cmd, got.Kind, got.Reason, tc.want)
+			}
+		})
+	}
+}
+
+func TestNiceRmWithAllowChecksInner(t *testing.T) {
+	cwd := t.TempDir()
+	mustWrite(t, filepath.Join(cwd, "ok.txt"))
+	wrapperAllow := []Rules{{Allow: []string{"Bash(nice *)", "Bash(env *)", "Bash(timeout *)"}}}
+	bothAllow := []Rules{{Allow: []string{"Bash(nice *)", "Bash(rm *)"}}}
+	tests := []struct {
+		name   string
+		layers []Rules
+		cmd    string
+		want   Kind
+	}{
+		{"nice rm asks", wrapperAllow, "nice rm x", Ask},
+		{"nice -n 5 rm asks", wrapperAllow, "nice -n 5 rm x", Ask},
+		{"timeout 5 rm asks", wrapperAllow, "timeout 5 rm x", Ask},
+		{"env rm asks", wrapperAllow, "env rm x", Ask},
+		{"env -S rm asks", wrapperAllow, `env -S "rm x"`, Ask},
+		{"nice cat outside asks", wrapperAllow, "nice cat /etc/passwd", Ask},
+		{"nice sh -c asks", []Rules{{Allow: []string{"Bash(nice *)", "Bash(sh *)"}}}, `nice sh -c "rm x"`, Ask},
+		{"nice ls allowed when inner read-only", wrapperAllow, "nice ls", Allow},
+		{"timeout 5 cat inside allowed", wrapperAllow, "timeout 5 cat ok.txt", Allow},
+		{"nice rm allowed when inner also allowed", bothAllow, "nice rm x", Allow},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := New(ModeDefault, registry(t), cwd, tc.layers...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := c.Check(call("bash", bashCall(tc.cmd))); got.Kind != tc.want {
+				t.Errorf("Check(%q) = %v (%s), want %v", tc.cmd, got.Kind, got.Reason, tc.want)
+			}
+		})
+	}
+}
+
+func TestInnerDenyWinsOverWrapperAllow(t *testing.T) {
+	cwd := t.TempDir()
+	mustWrite(t, filepath.Join(cwd, ".env"))
+	rules := []Rules{{
+		Allow: []string{"Bash(nice *)", "Bash(env *)", "Bash(timeout *)", "Bash(xargs *)", "Bash(find *)"},
+		Deny:  []string{"Bash(rm *)", "Bash(git push *)", "Read(.env)"},
+	}}
+	tests := []struct {
+		cmd  string
+		want Kind
+	}{
+		{"nice rm x", Deny},
+		{"nice -n 5 rm x", Deny},
+		{"timeout 5 rm x", Deny},
+		{"env rm x", Deny},
+		{"env FOO=1 git push", Deny},
+		{"xargs rm", Deny},
+		{`find . -exec rm {} \;`, Deny},
+		{"nice cat .env", Deny},
+	}
+	for _, tc := range tests {
+		t.Run(tc.cmd, func(t *testing.T) {
+			c, err := New(ModeDefault, registry(t), cwd, rules...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := c.Check(call("bash", bashCall(tc.cmd))); got.Kind != tc.want {
+				t.Errorf("Check(%q) = %v (%s), want %v", tc.cmd, got.Kind, got.Reason, tc.want)
+			}
+		})
+	}
+}
+
+func TestWrappedLnThenReadAsks(t *testing.T) {
+	cwd := t.TempDir()
+	mustWrite(t, filepath.Join(cwd, ".env"))
+	rules := []Rules{{
+		Allow: []string{"Bash(ln *)", "Bash(nice *)", "Bash(env *)", "Bash(command *)", "Bash(timeout *)", "Bash(echo *)"},
+		Deny:  []string{"Read(.env)"},
+	}}
+	tests := []struct {
+		name string
+		mode Mode
+		cmd  string
+		want Kind
+	}{
+		{"direct ln then cat asks", ModeDefault, "ln -s /etc x && cat x/passwd", Ask},
+		{"nice ln then cat asks", ModeDefault, "nice ln -s /etc x && cat x/passwd", Ask},
+		{"env ln then cat asks", ModeDefault, "env ln -s /etc x; cat x/passwd", Ask},
+		{"command ln then cat asks", ModeDefault, "command ln -s /etc x && cat x/passwd", Ask},
+		{"timeout ln then cat asks", ModeDefault, "timeout 5 ln -s /etc x && cat x/passwd", Ask},
+		{"nice ln then cd asks", ModeDefault, "nice ln -s /etc x && cd x && cat passwd", Ask},
+		{"nice ln then write redirect asks", ModeAcceptEdits, "nice ln -s /etc x && echo y > x/passwd", Ask},
+		{"nice ln alone allowed", ModeDefault, "nice ln -s a b", Allow},
+		{"nice ln then denied read still denies", ModeDefault, "nice ln -s /etc x && cat .env", Deny},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := New(tc.mode, registry(t), cwd, rules...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := c.Check(call("bash", bashCall(tc.cmd))); got.Kind != tc.want {
 				t.Errorf("Check(%q) = %v (%s), want %v", tc.cmd, got.Kind, got.Reason, tc.want)
 			}
 		})

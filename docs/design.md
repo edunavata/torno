@@ -344,6 +344,8 @@ The HTTP client, configuration format, and TUI can be changed later at low cost.
 
 These rules are not a security boundary: `Bash` and `Read` `deny` rules are best effort — a command can bypass `Bash` rules (for example, with `sh -c`, scripts, or indirection), recursive `grep`/`glob` calls do not filter individual matched files against `Read` deny rules, and allowing `Bash(go test *)` is equivalent to allowing arbitrary code execution in the workspace. The same holds for the file-operation narrowing above: it removes the obvious ways a shell rewrites a path, but it can never be complete. Claude Code warns about this in its documentation. The real boundary is the OS sandbox (H4), which is what actually contains a bash command that writes where it should not.
 
+**Parser freeze principle:** the bash permission parser is frozen to simple literal commands; it only auto-allows trivial read-only commands and explicit rule matches for comfort. Anything it cannot model exactly (`..` path segments, `[..]`/`{..}`/`**`/extglob patterns, `sh -c`/`xargs`/`find -exec|-delete`, wrapped commands whose inner command is not allowed, or reads after symlink creation) must `Ask`. `Deny` rules still apply across wrappers and glob expansion when matched.
+
 ### Headless mode and evaluation
 
 `torno -p "task"` prints the final answer and exits with code 0, or non-zero on error. With `--output-format json`, it prints a final object with result, tokens, cost, model, and session id; with `stream-json`, one event per line. These are the same formats as `claude -p`. Other flags: `--model`, `--max-turns`, `--permission-mode`, `--allow`, `--resume <id>`, `--continue`.
