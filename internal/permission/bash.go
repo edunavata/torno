@@ -371,7 +371,18 @@ var specialParameters = []string{"?", "#", "$", "!", "-", "0"}
 // nothing else: no ${#x}, no ${x:-y}, no ${!x}, no index or slice. ok is false
 // for every other expansion.
 func specialParam(p *syntax.ParamExp) (string, bool) {
-	if p.Param == nil || !slices.Contains(specialParameters, p.Param.Value) ||
+	name, ok := plainParam(p)
+	if !ok || !slices.Contains(specialParameters, name) {
+		return "", false
+	}
+	return name, true
+}
+
+// plainParam names the parameter of a plain $x or ${x}: no ${#x}, ${x:-y},
+// ${!x}, index or slice.
+func plainParam(p *syntax.ParamExp) (string, bool) {
+	if p.Param == nil ||
+		p.Flags != nil || p.NestedParam != nil ||
 		p.Excl || p.Length || p.Width || p.IsSet || p.Index != nil ||
 		len(p.Subscripts) > 0 || len(p.Modifiers) > 0 || p.Slice != nil || p.Repl != nil ||
 		p.Names != 0 || p.Exp != nil ||
@@ -404,7 +415,7 @@ func unescape(s, only string) string {
 }
 
 var readOnlyCmds = map[string]bool{
-	"ls": true, "cat": true, "pwd": true, "head": true, "tail": true, "wc": true,
+	"ls": true, "cat": true, "pwd": true, "wc": true,
 	"grep": true, "echo": true, "which": true, "file": true, "stat": true,
 }
 
@@ -432,6 +443,24 @@ func readOnlyCmd(args []string) bool {
 		// against the root and against each such target, whatever the && || ; or
 		// subshell structure.
 		return len(rest) == 1 && rest[0] != "" && !strings.HasPrefix(rest[0], "-")
+	case "sed":
+		ok, _ := sedArgs(rest)
+		return ok
+	case "jq":
+		ok, _ := jqArgs(rest)
+		return ok
+	case "sort":
+		return sortArgs(rest)
+	case "uniq":
+		return uniqArgs(rest)
+	case "diff":
+		return diffArgs(rest)
+	case "cut":
+		return cutArgs(rest)
+	case "head":
+		return headArgs(rest)
+	case "tail":
+		return tailArgs(rest)
 	case "find":
 		return !slices.ContainsFunc(rest, func(a string) bool { return slices.Contains(findWrites, a) })
 	case "rg":
@@ -853,6 +882,16 @@ func buildCallSubcommand(pr *syntax.Printer, args []*syntax.Word, hasAssigns boo
 		complexArgs[i-1] = wordHasComplexGlob(args[i])
 	}
 	ro := !hasAssigns && len(writes) == 0 && readOnlyCmd(lits)
+	argv := lits[1:]
+	if ro {
+		// a script or filter is not a path: blank it so it is not checked as one
+		if idx := scriptArgs(lits); len(idx) > 0 {
+			argv = slices.Clone(argv)
+			for _, i := range idx {
+				argv[i] = ""
+			}
+		}
+	}
 	innerStart, opaque, envMod := inspectWrapper(lits)
 	var inner *subcommand
 	mutatesLink := isLinkMutator(lits[0])
@@ -867,7 +906,7 @@ func buildCallSubcommand(pr *syntax.Printer, args []*syntax.Word, hasAssigns boo
 		text:        text,
 		rawText:     rawText,
 		readOnly:    ro,
-		args:        lits[1:],
+		args:        argv,
 		complexArgs: complexArgs,
 		writes:      writes,
 		reads:       reads,
