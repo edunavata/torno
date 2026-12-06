@@ -32,7 +32,7 @@ func checkOptions(t *testing.T, got, want Options) {
 	}
 }
 
-func TestParse(t *testing.T) {
+func TestHiddenParse(t *testing.T) {
 	tests := []struct {
 		name string
 		args []string
@@ -68,7 +68,7 @@ func TestParse(t *testing.T) {
 	}
 }
 
-func TestParseErrors(t *testing.T) {
+func TestHiddenParseErrors(t *testing.T) {
 	tests := []struct {
 		name string
 		args []string

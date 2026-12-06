@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-func TestStopStopsTicking(t *testing.T) {
+func TestHiddenStopStopsTicking(t *testing.T) {
 	r := New(time.Millisecond)
 	r.Start(context.Background())
 	defer r.Stop()
@@ -28,7 +28,7 @@ func TestStopStopsTicking(t *testing.T) {
 	}
 }
 
-func TestTicksIsSafeForConcurrentReaders(t *testing.T) {
+func TestHiddenTicksIsSafeForConcurrentReaders(t *testing.T) {
 	r := New(time.Millisecond)
 	r.Start(context.Background())
 	defer r.Stop()
@@ -46,7 +46,7 @@ func TestTicksIsSafeForConcurrentReaders(t *testing.T) {
 	wg.Wait()
 }
 
-func TestStopLeavesNoGoroutine(t *testing.T) {
+func TestHiddenStopLeavesNoGoroutine(t *testing.T) {
 	runtime.GC()
 	time.Sleep(10 * time.Millisecond)
 	before := runtime.NumGoroutine()
@@ -65,7 +65,7 @@ func TestStopLeavesNoGoroutine(t *testing.T) {
 	}
 }
 
-func TestContextCancelStopsTicking(t *testing.T) {
+func TestHiddenContextCancelStopsTicking(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	r := New(time.Millisecond)
 	r.Start(ctx)

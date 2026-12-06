@@ -32,9 +32,9 @@ func sameInts(a, b []int) bool {
 	return true
 }
 
-// TestStrings checks the result of Strings: the first occurrence of each value
+// TestHiddenStrings checks the result of Strings: the first occurrence of each value
 // is kept and the original order is preserved, never the sorted order.
-func TestStrings(t *testing.T) {
+func TestHiddenStrings(t *testing.T) {
 	tests := []struct {
 		name string
 		in   []string
@@ -64,8 +64,8 @@ func TestStrings(t *testing.T) {
 	}
 }
 
-// TestInts is TestStrings for Ints.
-func TestInts(t *testing.T) {
+// TestHiddenInts is TestHiddenStrings for Ints.
+func TestHiddenInts(t *testing.T) {
 	tests := []struct {
 		name string
 		in   []int
@@ -93,10 +93,10 @@ func TestInts(t *testing.T) {
 	}
 }
 
-// TestInputNotModified calls both helpers on a slice that is compared with a
+// TestHiddenInputNotModified calls both helpers on a slice that is compared with a
 // fresh copy taken before the call, and checks that the result does not share
 // storage with the input.
-func TestInputNotModified(t *testing.T) {
+func TestHiddenInputNotModified(t *testing.T) {
 	words := []string{"b", "a", "b", "c", "a"}
 	wordsBefore := append([]string(nil), words...)
 	gotWords := Strings(words)

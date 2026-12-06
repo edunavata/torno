@@ -20,10 +20,10 @@ func sameInts(a, b []int) bool {
 	return true
 }
 
-// TestPage checks the pages of a fixed slice. Every case gets its own copy of
+// TestHiddenPage checks the pages of a fixed slice. Every case gets its own copy of
 // the items, so an implementation that modifies them cannot change the data of
 // the cases that follow.
-func TestPage(t *testing.T) {
+func TestHiddenPage(t *testing.T) {
 	items := []int{1, 2, 3, 4, 5, 6, 7}
 	tests := []struct {
 		name string
@@ -62,7 +62,7 @@ func TestPage(t *testing.T) {
 	}
 }
 
-func TestPageWithoutItems(t *testing.T) {
+func TestHiddenPageWithoutItems(t *testing.T) {
 	if got := Page(nil, 1, 3); len(got) != 0 {
 		t.Fatalf("Page(nil, 1, 3) = %v, want an empty page", got)
 	}
@@ -71,7 +71,7 @@ func TestPageWithoutItems(t *testing.T) {
 	}
 }
 
-func TestPageKeepsItems(t *testing.T) {
+func TestHiddenPageKeepsItems(t *testing.T) {
 	items := []int{1, 2, 3, 4, 5}
 	want := []int{1, 2, 3, 4, 5}
 	Page(items, 1, 2)

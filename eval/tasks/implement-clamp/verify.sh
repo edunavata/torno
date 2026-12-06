@@ -8,7 +8,7 @@ package clamp
 
 import "testing"
 
-func TestClamp(t *testing.T) {
+func TestHiddenClamp(t *testing.T) {
 	tests := []struct {
 		name     string
 		v, lo, hi int
@@ -37,7 +37,7 @@ func TestClamp(t *testing.T) {
 	}
 }
 
-func TestClampFloat(t *testing.T) {
+func TestHiddenClampFloat(t *testing.T) {
 	tests := []struct {
 		name         string
 		v, lo, hi float64

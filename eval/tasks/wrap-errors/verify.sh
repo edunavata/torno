@@ -12,7 +12,7 @@ import (
 	"testing"
 )
 
-func TestOpenAndRoundtrip(t *testing.T) {
+func TestHiddenOpenAndRoundtrip(t *testing.T) {
 	s, err := Open("work")
 	if err != nil {
 		t.Fatalf("Open(work) = %v", err)
@@ -41,7 +41,7 @@ func TestOpenAndRoundtrip(t *testing.T) {
 	}
 }
 
-func TestWrappedErrors(t *testing.T) {
+func TestHiddenWrappedErrors(t *testing.T) {
 	open, err := Open("work")
 	if err != nil {
 		t.Fatalf("Open(work) = %v", err)
@@ -92,7 +92,7 @@ func TestWrappedErrors(t *testing.T) {
 	}
 }
 
-func TestOpenEmptyDir(t *testing.T) {
+func TestHiddenOpenEmptyDir(t *testing.T) {
 	s, err := Open("")
 	if err == nil {
 		t.Fatal("Open(\"\") returned no error")

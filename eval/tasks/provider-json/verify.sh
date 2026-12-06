@@ -18,7 +18,7 @@ import (
 	"testing"
 )
 
-func TestBuildGolden(t *testing.T) {
+func TestHiddenBuildGolden(t *testing.T) {
 	basic := []Message{{Role: "system", Content: "hi"}, {Role: "user", Content: "yo"}}
 	user := []Message{{Role: "user", Content: "hello"}}
 

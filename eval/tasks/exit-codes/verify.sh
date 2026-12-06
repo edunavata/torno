@@ -13,7 +13,7 @@ import (
 	"testing"
 )
 
-func TestRunExitCodes(t *testing.T) {
+func TestHiddenRunExitCodes(t *testing.T) {
 	dir := t.TempDir()
 	three := filepath.Join(dir, "three.txt")
 	if err := os.WriteFile(three, []byte("a\nb\nc\n"), 0o644); err != nil {
