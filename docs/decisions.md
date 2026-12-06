@@ -198,3 +198,11 @@ One entry per decision: date, task, context, decision, alternatives, why, revers
 - Alternatives: a config key; write access; trusting `git` in the added tree.
 - Why: a cloned project must not widen what torno reads, and git or go run configuration found in the tree they read.
 - Reversible: yes.
+
+## D-028 2026-12-06 T107: bash cannot read $HOME outside the allowed directories
+- Context: D-017 lets the sandbox read the whole disk. An allowed command that runs code (`go test`, `go run`, `go generate`, a built binary) reads files outside the working directory and `--add-dir` without the permission checker, and the output reaches the model provider. Allow rules decide the command text, not the files it opens (D-004 covers redirects only).
+- Decision: bwrap mounts a read-only empty tmpfs over the resolved $HOME and re-exposes only the working directory (writable), `--add-dir` values, GOROOT and GOMODCACHE under $HOME, the git dirs of a worktree, and PATH entries under $HOME (read-only). With no usable $HOME the sandbox does not run. `run-task.sh` allows `go test|build|vet|fmt|list|mod|doc|version` instead of `go *`, so `go run`, `go generate` and `go tool` ask and `-p` denies them.
+- Alternatives: allowlist of read-only mounts (breaks across distros: usr-merge, Nix, snap); deny list of sensitive paths (fails open); only deny `go run` (a test file reads the same files); keep D-017.
+- Why: the sandbox is the boundary (D-007); failing closed on $HOME costs a few re-binds. The `go` allow narrowing is hygiene, not a boundary, because the task must write tests and `go test` runs them.
+- Known limits: the rest of the host stays readable (/etc, /run/user sockets, /tmp, other mounts); `~/.gitconfig` and `~/.config/go/env` are not visible; a toolchain installed elsewhere under $HOME is not visible; the gate of `run-task.sh` runs outside any sandbox. Differs from Codex and Claude Code, which read everything.
+- Reversible: yes. Drop the mask, or add a user-config option, without touching the checker.

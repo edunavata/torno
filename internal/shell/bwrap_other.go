@@ -11,9 +11,10 @@ var errNoSandbox = errors.New("OS sandbox not available on this platform")
 
 // Bwrap is the Linux sandbox; here it only exists so callers compile.
 type Bwrap struct {
-	Strip   []string
-	Root    string
-	Network bool
+	Strip    []string
+	Root     string
+	Network  bool
+	ReadDirs []string
 }
 
 // Run always fails: there is no sandbox on this platform.

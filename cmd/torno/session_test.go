@@ -173,6 +173,7 @@ func TestReadMetaFirstLineOnly(t *testing.T) {
 func TestPickShell(t *testing.T) {
 	bad := func(context.Context) error { return errors.New("no userns") }
 	good := func(context.Context) error { return nil }
+	readDirs := []string{"/w/ref"}
 	tests := []struct {
 		name    string
 		sandbox string
@@ -186,10 +187,14 @@ func TestPickShell(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			sh, err := pickShell(context.Background(), &config.Config{Sandbox: tt.sandbox, SandboxNetwork: true}, "/w", tt.usable)
+			sh, err := pickShell(context.Background(), &config.Config{Sandbox: tt.sandbox, SandboxNetwork: true}, "/w", readDirs, tt.usable)
 			switch got := sh.(type) {
 			case shell.Bwrap:
-				if tt.want != "bwrap" || !got.Network || got.Root != "/w" {
+				found := false
+				for _, d := range got.ReadDirs {
+					found = found || d == "/w/ref"
+				}
+				if tt.want != "bwrap" || !got.Network || got.Root != "/w" || !found {
 					t.Fatalf("got %+v", got)
 				}
 			case shell.Local:

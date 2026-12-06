@@ -350,7 +350,7 @@ func build(ctx context.Context, o buildOpts) (*agent.Agent, string, func(), erro
 	if err != nil {
 		return nil, "", nil, fmt.Errorf("load config: %w", err)
 	}
-	sh, err := pickShell(ctx, cfg, cwd, shell.BwrapUsable)
+	sh, err := pickShell(ctx, cfg, cwd, o.addDirs, shell.BwrapUsable)
 	if err != nil {
 		return nil, "", nil, err
 	}
@@ -480,7 +480,9 @@ func checkProjectDefault(fromProject bool, alias string, primary agent.ModelRef,
 // pickShell chooses the bash implementation: the bwrap sandbox, or plain Local
 // when the user config says sandbox = "off". With the sandbox on and unusable
 // it is an error: nothing runs unsandboxed unless the user asked for it.
-func pickShell(ctx context.Context, cfg *config.Config, cwd string, usable func(context.Context) error) (shell.Shell, error) {
+// readDirs are the resolved --add-dir values; the sandbox also keeps the Go
+// directories readable inside the hidden $HOME.
+func pickShell(ctx context.Context, cfg *config.Config, cwd string, readDirs []string, usable func(context.Context) error) (shell.Shell, error) {
 	strip := keyEnvs(cfg)
 	if cfg.Sandbox == "off" {
 		slog.Warn("bash sandbox is off: commands run with all your user's permissions")
@@ -491,7 +493,8 @@ func pickShell(ctx context.Context, cfg *config.Config, cwd string, usable func(
 			"Without it, commands the model runs can read and change anything your user can.\n"+
 			"Install bubblewrap, or set sandbox = \"off\" in ~/.config/torno/config.toml to run unsandboxed.", err)
 	}
-	return shell.Bwrap{Strip: strip, Root: cwd, Network: cfg.SandboxNetwork}, nil
+	dirs := append(append([]string(nil), readDirs...), shell.GoDirs(ctx)...)
+	return shell.Bwrap{Strip: strip, Root: cwd, Network: cfg.SandboxNetwork, ReadDirs: dirs}, nil
 }
 
 // setupLogging sends JSON logs to a per-session file and warnings to stderr.

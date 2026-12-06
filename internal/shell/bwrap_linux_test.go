@@ -36,6 +36,25 @@ func bwrapRun(t *testing.T, root, command string, network bool) Result {
 	return res
 }
 
+func bwrapRunDirs(t *testing.T, root string, dirs []string, command string) Result {
+	t.Helper()
+	res, err := Bwrap{Root: root, ReadDirs: dirs}.Run(context.Background(), Cmd{Command: command, Dir: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res
+}
+
+func writeFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestBwrapWrites(t *testing.T) {
 	needBwrap(t)
 	root := t.TempDir()
@@ -180,5 +199,222 @@ func TestBwrapQuoting(t *testing.T) {
 	got := bwrapRun(t, t.TempDir(), `echo "it's \"q\" $((1+1))"; exit 4`, false)
 	if got.Output != "it's \"q\" 2\n" || got.ExitCode != 4 {
 		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestBwrapHidesHome(t *testing.T) {
+	needBwrap(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	root := t.TempDir()
+	secret := filepath.Join(home, "secret.txt")
+	writeFile(t, secret, "topsecret\n")
+	key := filepath.Join(home, ".ssh", "id")
+	writeFile(t, key, "privatekey\n")
+
+	cat := bwrapRun(t, root, "cat "+secret, false)
+	if cat.ExitCode == 0 || strings.Contains(cat.Output, "topsecret") {
+		t.Fatalf("secret readable: %+v", cat)
+	}
+	cat = bwrapRun(t, root, "cat "+key, false)
+	if cat.ExitCode == 0 || strings.Contains(cat.Output, "privatekey") {
+		t.Fatalf("key readable: %+v", cat)
+	}
+	if ls := bwrapRun(t, root, "ls -A "+home, false); strings.TrimSpace(ls.Output) != "" {
+		t.Fatalf("ls home: %q", ls.Output)
+	}
+}
+
+func TestBwrapHomeRootWritable(t *testing.T) {
+	needBwrap(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	root := filepath.Join(home, "proj")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	secret := filepath.Join(home, "secret.txt")
+	writeFile(t, secret, "topsecret\n")
+
+	if got := bwrapRun(t, root, "echo hi > "+filepath.Join(root, "f"), false); got.ExitCode != 0 {
+		t.Fatalf("write in root: %+v", got)
+	}
+	if got := bwrapRun(t, root, "cat "+secret, false); got.ExitCode == 0 || strings.Contains(got.Output, "topsecret") {
+		t.Fatalf("secret readable: %+v", got)
+	}
+	if got := bwrapRun(t, root, "echo x > "+filepath.Join(home, "new"), false); got.ExitCode == 0 {
+		t.Fatalf("wrote under home: %+v", got)
+	}
+}
+
+func TestBwrapReadDirs(t *testing.T) {
+	needBwrap(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	root := t.TempDir()
+	docs := filepath.Join(home, "docs")
+	writeFile(t, filepath.Join(docs, "a.txt"), "hello\n")
+	secret := filepath.Join(home, "secret.txt")
+	writeFile(t, secret, "topsecret\n")
+
+	if got := bwrapRunDirs(t, root, []string{docs}, "cat "+filepath.Join(docs, "a.txt")); got.ExitCode != 0 || strings.TrimSpace(got.Output) != "hello" {
+		t.Fatalf("read docs: %+v", got)
+	}
+	if got := bwrapRunDirs(t, root, []string{docs}, "echo x > "+filepath.Join(docs, "b.txt")); got.ExitCode == 0 {
+		t.Fatalf("wrote in docs: %+v", got)
+	}
+	if got := bwrapRunDirs(t, root, []string{docs}, "cat "+secret); got.ExitCode == 0 || strings.Contains(got.Output, "topsecret") {
+		t.Fatalf("secret readable: %+v", got)
+	}
+}
+
+func TestBwrapGitWorktree(t *testing.T) {
+	needBwrap(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	w := filepath.Join(home, "main", ".git", "worktrees", "w")
+	writeFile(t, filepath.Join(w, "commondir"), "../..\n")
+	wt := filepath.Join(home, "wt")
+	if err := os.MkdirAll(wt, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(wt, ".git"), "gitdir: "+w+"\n")
+	secret := filepath.Join(home, "secret.txt")
+	writeFile(t, secret, "topsecret\n")
+
+	if got := bwrapRun(t, wt, "cat "+filepath.Join(w, "commondir"), false); got.ExitCode != 0 || strings.TrimSpace(got.Output) != "../.." {
+		t.Fatalf("read commondir: %+v", got)
+	}
+	if got := bwrapRun(t, wt, "echo x > "+filepath.Join(w, "commondir"), false); got.ExitCode == 0 {
+		t.Fatalf("wrote commondir: %+v", got)
+	}
+	if got := bwrapRun(t, wt, "cat "+secret, false); got.ExitCode == 0 || strings.Contains(got.Output, "topsecret") {
+		t.Fatalf("secret readable: %+v", got)
+	}
+}
+
+func TestBwrapPathUnderHome(t *testing.T) {
+	needBwrap(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	root := t.TempDir()
+	bin := filepath.Join(home, "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "mytool"), []byte("#!/bin/sh\necho ok\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	if got := bwrapRun(t, root, "mytool", false); got.ExitCode != 0 || strings.TrimSpace(got.Output) != "ok" {
+		t.Fatalf("mytool: %+v", got)
+	}
+}
+
+func TestBwrapMountArgs(t *testing.T) {
+	base := t.TempDir()
+	home := filepath.Join(base, "home")
+	root := filepath.Join(home, "proj")
+	docs := filepath.Join(home, "docs")
+	outside := filepath.Join(base, "outside")
+	sub := filepath.Join(root, "sub")
+	for _, d := range []string{root, docs, outside, sub} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	missing := filepath.Join(base, "missing")
+
+	indexOf := func(args []string, want ...string) int {
+		for i := 0; i+len(want) <= len(args); i++ {
+			match := true
+			for j := range want {
+				if args[i+j] != want[j] {
+					match = false
+					break
+				}
+			}
+			if match {
+				return i
+			}
+		}
+		return -1
+	}
+	countOf := func(args []string, a, b string) int {
+		n := 0
+		for i := 0; i+1 < len(args); i++ {
+			if args[i] == a && args[i+1] == b {
+				n++
+			}
+		}
+		return n
+	}
+
+	tests := []struct {
+		name     string
+		home     string
+		readDirs []string
+		path     string
+		check    func(t *testing.T, args []string)
+	}{
+		{"no mask when home is missing", missing, nil, "", func(t *testing.T, args []string) {
+			if indexOf(args, "--tmpfs", missing) >= 0 || indexOf(args, "--remount-ro", missing) >= 0 {
+				t.Fatalf("masked a missing home: %v", args)
+			}
+			if indexOf(args, "--bind", root, root) < 0 {
+				t.Fatalf("root not bound: %v", args)
+			}
+		}},
+		{"root under home", home, nil, "", func(t *testing.T, args []string) {
+			if indexOf(args, "--tmpfs", home) < 0 || indexOf(args, "--remount-ro", home) < 0 {
+				t.Fatalf("home not masked: %v", args)
+			}
+			if indexOf(args, "--bind", root, root) < 0 {
+				t.Fatalf("root not bound: %v", args)
+			}
+		}},
+		{"read dir under home", home, []string{docs}, "", func(t *testing.T, args []string) {
+			if indexOf(args, "--ro-bind", docs, docs) < 0 {
+				t.Fatalf("docs not readable: %v", args)
+			}
+		}},
+		{"read dir outside home", home, []string{outside}, "", func(t *testing.T, args []string) {
+			if indexOf(args, "--ro-bind", outside, outside) >= 0 {
+				t.Fatalf("outside bound: %v", args)
+			}
+		}},
+		{"read dir inside root skipped", home, []string{sub}, "", func(t *testing.T, args []string) {
+			if indexOf(args, "--ro-bind", sub, sub) >= 0 {
+				t.Fatalf("sub bound: %v", args)
+			}
+		}},
+		{"duplicates", home, []string{docs, docs}, docs, func(t *testing.T, args []string) {
+			if n := countOf(args, "--ro-bind", docs); n != 1 {
+				t.Fatalf("docs bound %d times: %v", n, args)
+			}
+		}},
+		{"order", home, []string{docs}, "", func(t *testing.T, args []string) {
+			tmpfs := indexOf(args, "--tmpfs", home)
+			extra := indexOf(args, "--ro-bind", docs, docs)
+			bind := indexOf(args, "--bind", root, root)
+			remount := indexOf(args, "--remount-ro", home)
+			if tmpfs < 0 || extra < 0 || bind < 0 || remount < 0 || !(tmpfs < extra && extra < bind && bind < remount) {
+				t.Fatalf("order tmpfs=%d extra=%d bind=%d remount=%d in %v", tmpfs, extra, bind, remount, args)
+			}
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			args, err := bwrapArgs(tt.home, root, tt.path, tt.readDirs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tt.check(t, args)
+		})
+	}
+
+	if _, err := bwrapArgs(home, root, "", []string{"relative"}); err == nil {
+		t.Fatal("relative read dir: want error")
 	}
 }
