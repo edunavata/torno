@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"sort"
 	"strings"
 	"syscall"
@@ -23,6 +24,23 @@ const (
 	defaultTasks    = "eval/tasks"
 	defaultMaxTurns = 30
 	defaultMaxCost  = 1.00
+)
+
+// heartbeatInterval is how often a run that is still going reports its elapsed
+// time.
+const heartbeatInterval = 30 * time.Second
+
+// resultsDir is the directory of the default --jsonl file, under the home
+// directory.
+const resultsDir = "torno-results"
+
+// ANSI SGR sequences of the progress lines. They are used only when stderr is a
+// terminal and NO_COLOR is unset.
+const (
+	colorBold  = "\x1b[1m"
+	colorGreen = "\x1b[32m"
+	colorRed   = "\x1b[31m"
+	colorReset = "\x1b[0m"
 )
 
 // defaultTornoArgs are the arguments a run passes to torno when no --torno-arg
@@ -42,8 +60,9 @@ type options struct {
 	TornoArgs []string      // --torno-arg, repeatable; empty means defaultTornoArgs
 	MaxTurns  int           // --max-turns
 	MaxCost   float64       // --max-cost, the dollar budget per run
-	JSONL     string        // --jsonl; empty means stdout
+	JSONL     string        // --jsonl; empty means the default file, "-" means stdout
 	Timeout   time.Duration // --timeout; 0 means none
+	Verbose   bool          // -v; forward each run's stderr
 }
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
@@ -65,10 +84,19 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "torno-eval: %v\n", err)
 		return 1
 	}
-	out, closeOut, err := reportWriter(opt.JSONL, stdout)
+	path, err := reportPath(opt.JSONL, time.Now())
 	if err != nil {
 		fmt.Fprintf(stderr, "torno-eval: %v\n", err)
 		return 1
+	}
+	out, closeOut, err := reportWriter(path, stdout)
+	if err != nil {
+		fmt.Fprintf(stderr, "torno-eval: %v\n", err)
+		return 1
+	}
+	st := styler{color: useColor(stderr)}
+	if path != "" {
+		fmt.Fprintln(stderr, st.bold("torno-eval: writing results to "+path))
 	}
 
 	// After a signal the run in flight is cancelled; the scenarios already done
@@ -76,55 +104,182 @@ func run(args []string, stdout, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	o := eval.Options{
-		Torno: opt.Torno, TornoArgs: opt.TornoArgs, Models: opt.Models, MaxTurns: opt.MaxTurns,
-		MaxCostUSD: opt.MaxCost, Timeout: opt.Timeout,
+	// One run at a time: the progress lines then know the place of each run in
+	// the queue and the heartbeat can be tied to it.
+	models := opt.Models
+	if len(models) == 0 {
+		models = []string{""}
 	}
-	var rs []eval.Result
-	total := len(scs) * runsPerScenario(opt.Models)
+	total := len(scs) * len(models)
 	done := 0
+
+	var rs []eval.Result
 	for _, sc := range scs {
-		got := eval.Run(ctx, sc, o)
-		rs = append(rs, got...)
-		for _, r := range got {
+		for _, model := range models {
 			done++
-			progress(stderr, done, total, r)
-		}
-		if err := eval.WriteJSONL(out, got); err != nil {
-			fmt.Fprintf(stderr, "torno-eval: %v\n", err)
-			return 1
+			label := runLabel(done, total, sc.Name, model)
+			fmt.Fprintln(stderr, st.bold(label+": running..."))
+
+			o := eval.Options{
+				Torno: opt.Torno, TornoArgs: opt.TornoArgs, Models: []string{model},
+				MaxTurns: opt.MaxTurns, MaxCostUSD: opt.MaxCost, Timeout: opt.Timeout,
+			}
+			stopBeat := func() {}
+			if opt.Verbose {
+				o.OnStderr = prefixed(stderr, verbosePrefix(done, total, sc.Name, model))
+			} else {
+				stopBeat = heartbeat(stderr, label, time.Now(), heartbeatInterval)
+			}
+
+			got := eval.Run(ctx, sc, o)
+			stopBeat()
+			rs = append(rs, got...)
+			for _, r := range got {
+				progress(stderr, st, done, total, r)
+			}
+			if err := eval.WriteJSONL(out, got); err != nil {
+				fmt.Fprintf(stderr, "torno-eval: %v\n", err)
+				return 1
+			}
 		}
 	}
 	if err := closeOut(); err != nil {
 		fmt.Fprintf(stderr, "torno-eval: %v\n", err)
 		return 1
 	}
+	if path != "" {
+		fmt.Fprintln(stderr, st.bold("torno-eval: results in "+path))
+	}
 	// The table is for a human, so it goes to stderr: stdout stays a clean
 	// JSONL stream when no --jsonl file was given.
-	eval.WriteTable(stderr, rs)
+	eval.WriteTable(stderr, rs, st.color)
 	return 0
 }
 
 // progress writes the one-line report of a finished run: its place in the
-// queue, the scenario, the model, pass or fail, turns and cost. The table and
-// the progress lines are for a human, so they go to stderr: stdout stays a
-// clean JSONL stream when no --jsonl file was given.
-func progress(w io.Writer, i, total int, r eval.Result) {
-	verdict := "fail"
+// queue, the scenario, the model, pass or fail, turns, cost, elapsed time,
+// tokens and, on a failure, the first line of the reason. The table and the
+// progress lines are for a human, so they go to stderr: stdout stays a clean
+// JSONL stream when no --jsonl file was given.
+func progress(w io.Writer, st styler, i, total int, r eval.Result) {
+	verdict := st.fail("fail")
 	if r.Pass {
-		verdict = "pass"
+		verdict = st.pass("pass")
 	}
-	fmt.Fprintf(w, "[%d/%d] %s %s: %s %d turns $%.4f\n",
-		i, total, r.Scenario, r.Model, verdict, r.Turns, r.Usage.CostUSD)
+	line := fmt.Sprintf("%s: %s %d turns $%.4f %s in=%d out=%d cached=%d",
+		runLabel(i, total, r.Scenario, r.Model), verdict, r.Turns, r.Usage.CostUSD,
+		elapsed(r.Duration), r.Usage.InputTokens, r.Usage.OutputTokens, r.Usage.CachedTokens)
+	if !r.Pass {
+		line += ": " + firstLine(r.Error)
+	}
+	fmt.Fprintln(w, line)
 }
 
-// runsPerScenario is how many results one scenario produces: one per --models
-// entry, or one when the flag was empty and the model comes from the config.
-func runsPerScenario(models []string) int {
-	if len(models) == 0 {
-		return 1
+// runLabel is the "[i/N] scenario model" label of a run's lines.
+func runLabel(i, total int, scenario, model string) string {
+	return fmt.Sprintf("[%d/%d] %s %s", i, total, scenario, modelLabel(model))
+}
+
+// verbosePrefix is the "[i/N scenario model]" prefix of a forwarded stderr
+// line.
+func verbosePrefix(i, total int, scenario, model string) string {
+	return fmt.Sprintf("[%d/%d %s %s]", i, total, scenario, modelLabel(model))
+}
+
+// modelLabel names the model of a run: the one --models asked for, or "default"
+// when the model comes from the torno configuration.
+func modelLabel(model string) string {
+	if model == "" {
+		return "default"
 	}
-	return len(models)
+	return model
+}
+
+// prefixed returns the func that forwards one line of a run's stderr to w,
+// prefixed with the label of the run it came from.
+func prefixed(w io.Writer, prefix string) func(string) {
+	return func(line string) {
+		fmt.Fprintf(w, "%s %s\n", prefix, line)
+	}
+}
+
+// heartbeat writes a line every interval while a run is still going, with its
+// elapsed time. The returned stop func stops it and waits for the goroutine, so
+// the writer is never used after stop returns.
+func heartbeat(w io.Writer, label string, start time.Time, interval time.Duration) (stop func()) {
+	done := make(chan struct{})
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		t := time.NewTicker(interval)
+		defer t.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-t.C:
+				fmt.Fprintf(w, "%s: still running (%s)\n", label, elapsed(time.Since(start)))
+			}
+		}
+	}()
+	return func() {
+		close(done)
+		<-finished
+	}
+}
+
+// elapsed renders a run duration for a progress line: 1.2s, 2m30s, 1h0m0s.
+func elapsed(d time.Duration) string {
+	return d.Round(100 * time.Millisecond).String()
+}
+
+// firstLine returns the first line of s, trimmed.
+func firstLine(s string) string {
+	s = strings.TrimSpace(s)
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		s = s[:i]
+	}
+	return strings.TrimSpace(s)
+}
+
+// styler wraps the human progress lines in ANSI colors when the output is a
+// terminal.
+type styler struct{ color bool }
+
+// bold renders s as a heading.
+func (s styler) bold(msg string) string { return s.paint(colorBold, msg) }
+
+// pass renders s as a success.
+func (s styler) pass(msg string) string { return s.paint(colorGreen, msg) }
+
+// fail renders s as a failure.
+func (s styler) fail(msg string) string { return s.paint(colorRed, msg) }
+
+// paint wraps msg in color when colors are on.
+func (s styler) paint(color, msg string) string {
+	if !s.color {
+		return msg
+	}
+	return color + msg + colorReset
+}
+
+// isTTY reports whether w is a terminal.
+func isTTY(w io.Writer) bool {
+	f, ok := w.(*os.File)
+	if !ok {
+		return false
+	}
+	info, err := f.Stat()
+	return err == nil && info.Mode()&os.ModeCharDevice != 0
+}
+
+// useColor reports whether ANSI colors may be written to w: it must be a
+// terminal and NO_COLOR must be unset.
+func useColor(w io.Writer) bool {
+	if _, ok := os.LookupEnv("NO_COLOR"); ok {
+		return false
+	}
+	return isTTY(w)
 }
 
 // parse reads the command line and writes the usage and the diagnostics of a
@@ -143,10 +298,13 @@ func parse(args []string, errw io.Writer) (options, error) {
 		torno    = fs.String("torno", "", "`path` of the torno binary (default: torno from PATH)")
 		maxTurns = fs.Int("max-turns", defaultMaxTurns, "model calls per run")
 		maxCost  = fs.Float64("max-cost", defaultMaxCost, "dollar budget per run")
-		jsonl    = fs.String("jsonl", "", "results `file` (default: stdout)")
+		jsonl    = fs.String("jsonl", "", "results `file`, - for stdout (default: ~/"+resultsDir+"/eval-<timestamp>.jsonl)")
 		timeout  = fs.Duration("timeout", 0, "limit for each torno run and verify.sh (0: none)")
+		verbose  bool
 		tornoArg stringList
 	)
+	fs.BoolVar(&verbose, "v", false, "forward each run's stderr, prefixed with its run label")
+	fs.BoolVar(&verbose, "verbose", false, "alias of -v")
 	fs.Var(&tornoArg, "torno-arg",
 		"extra torno `argument`, repeatable (default: "+tornoArgsHelp()+")")
 	if err := fs.Parse(args); err != nil {
@@ -172,6 +330,7 @@ func parse(args []string, errw io.Writer) (options, error) {
 	return options{
 		Models: splitList(*models), Tasks: *tasks, Torno: *torno, TornoArgs: tornoArg,
 		MaxTurns: *maxTurns, MaxCost: *maxCost, JSONL: *jsonl, Timeout: *timeout,
+		Verbose: verbose,
 	}, nil
 }
 
@@ -243,11 +402,36 @@ func scenarios(root string) ([]eval.Scenario, error) {
 	return scs, nil
 }
 
+// reportPath resolves --jsonl: "-" is stdout, an empty value is the default
+// file under ~/torno-results, anything else is the given path.
+func reportPath(flag string, now time.Time) (string, error) {
+	switch flag {
+	case "-":
+		return "", nil
+	case "":
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("home directory: %w", err)
+		}
+		return defaultJSONLPath(home, now), nil
+	}
+	return flag, nil
+}
+
+// defaultJSONLPath is the results file of a run that was not given --jsonl:
+// ~/torno-results/eval-YYYYMMDD-HHMMSS.jsonl.
+func defaultJSONLPath(home string, now time.Time) string {
+	return filepath.Join(home, resultsDir, "eval-"+now.Format("20060102-150405")+".jsonl")
+}
+
 // reportWriter returns the writer of the JSONL report and the func that closes
-// it. An empty path means stdout.
+// it. An empty path means stdout; the parent directory of a path is created.
 func reportWriter(path string, stdout io.Writer) (io.Writer, func() error, error) {
 	if path == "" {
 		return stdout, func() error { return nil }, nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return nil, nil, fmt.Errorf("results dir %s: %w", filepath.Dir(path), err)
 	}
 	f, err := os.Create(path)
 	if err != nil {

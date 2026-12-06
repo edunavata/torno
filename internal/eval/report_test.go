@@ -70,7 +70,7 @@ func TestWriteJSONL(t *testing.T) {
 // TestWriteTable checks the per-model totals of the summary table.
 func TestWriteTable(t *testing.T) {
 	var buf bytes.Buffer
-	WriteTable(&buf, results())
+	WriteTable(&buf, results(), false)
 	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
 	if len(lines) != 3 {
 		t.Fatalf("WriteTable wrote %d lines, want a header and two models:\n%s", len(lines), buf.String())
@@ -85,6 +85,26 @@ func TestWriteTable(t *testing.T) {
 	for _, tt := range tests {
 		if got := strings.Fields(lines[tt.line]); !slices.Equal(got, tt.want) {
 			t.Errorf("row %d = %q, want %q", tt.line, got, tt.want)
+		}
+	}
+
+	// The colored header is the plain one wrapped in bold, so the escapes do
+	// not reach the column widths.
+	var colored bytes.Buffer
+	WriteTable(&colored, results(), true)
+	got := strings.Split(strings.TrimSpace(colored.String()), "\n")
+	if len(got) != len(lines) {
+		t.Fatalf("colored table has %d lines, want %d", len(got), len(lines))
+	}
+	if !strings.HasPrefix(got[0], "\x1b[1m") || !strings.Contains(got[0], "\x1b[0m") {
+		t.Errorf("colored header = %q, want it in bold", got[0])
+	}
+	if plain := strings.NewReplacer("\x1b[1m", "", "\x1b[0m", "").Replace(got[0]); plain != lines[0] {
+		t.Errorf("colored header = %q, want the plain header %q", plain, lines[0])
+	}
+	for i := 1; i < len(got); i++ {
+		if got[i] != lines[i] {
+			t.Errorf("colored row %d = %q, want %q", i, got[i], lines[i])
 		}
 	}
 }

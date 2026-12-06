@@ -79,6 +79,10 @@ scripts/run-task.sh 55 run-task-script spec.md [--model M] [--max-turns T]
   `e` prints the `codex exec --sandbox workspace-write` command for the same spec
   and does nothing else; any other answer leaves the worktree in place.
 - Needs `python3` or `jq` to read the run json.
+- On stderr: phase lines (`run-task: ...`) in bold cyan, `make check` OK in green
+  and FAILED in red, and every question in bold yellow after a blank line and a
+  separator, with its default answer shown as `[y/N]`. Colors only when stderr is
+  a terminal and `NO_COLOR` is unset.
 
 ## clip.sh
 

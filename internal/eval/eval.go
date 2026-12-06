@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -50,6 +51,10 @@ type Options struct {
 	MaxTurns   int           // --max-turns; 0 means the configured default
 	MaxCostUSD float64       // dollar budget per run; 0 means no budget
 	Timeout    time.Duration // limit for the torno run and for verify.sh; 0 means none
+
+	// OnStderr, when set, receives each line of the run's stderr as it is
+	// written, without its line ending.
+	OnStderr func(line string)
 }
 
 // Result is the outcome of one scenario against one model.
@@ -211,7 +216,13 @@ func runTorno(ctx context.Context, dir string, opt Options, args []string) (outc
 		return out, false, fmt.Errorf("%s: stdout pipe: %w", bin, err)
 	}
 	var stderr capped
-	cmd.Stderr = &stderr
+	stderrW := io.Writer(&stderr)
+	var fwd *lineWriter
+	if opt.OnStderr != nil {
+		fwd = &lineWriter{line: opt.OnStderr}
+		stderrW = io.MultiWriter(&stderr, fwd)
+	}
+	cmd.Stderr = stderrW
 	if err := cmd.Start(); err != nil {
 		return out, false, fmt.Errorf("start %s: %w", bin, err)
 	}
@@ -251,6 +262,9 @@ func runTorno(ctx context.Context, dir string, opt Options, args []string) (outc
 	}
 	scanErr := sc.Err()
 	waitErr := cmd.Wait()
+	if fwd != nil {
+		fwd.flush()
+	}
 
 	switch {
 	case parseErr != nil:
@@ -397,6 +411,35 @@ func copyTree(src, dst string) error {
 		}
 		return os.WriteFile(target, data, info.Mode().Perm())
 	})
+}
+
+// lineWriter forwards the complete lines written to it to a func, keeping the
+// partial line for the next write.
+type lineWriter struct {
+	buf  []byte
+	line func(string)
+}
+
+func (w *lineWriter) Write(p []byte) (int, error) {
+	w.buf = append(w.buf, p...)
+	for {
+		i := bytes.IndexByte(w.buf, '\n')
+		if i < 0 {
+			break
+		}
+		w.line(strings.TrimSuffix(string(w.buf[:i]), "\r"))
+		w.buf = w.buf[i+1:]
+	}
+	return len(p), nil
+}
+
+// flush forwards the last line when it came without a line ending.
+func (w *lineWriter) flush() {
+	if len(w.buf) == 0 {
+		return
+	}
+	w.line(strings.TrimSuffix(string(w.buf), "\r"))
+	w.buf = nil
 }
 
 // maxStderr is how much of torno's stderr is kept for the error message.

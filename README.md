@@ -140,7 +140,11 @@ In `-p` mode a call that needs approval is refused, and the tool error the model
 torno-eval --models gemma-free,nemotron-free,coder --max-turns 30 --max-cost 1.00 --jsonl results.jsonl
 ```
 
-Other flags: `--tasks <dir>` (default `eval/tasks`), `--torno <path>` (default: `torno` from `PATH`), `--torno-arg <arg>` (repeatable; default `--permission-mode acceptEdits --allow 'Bash(go *)' --allow 'Bash(gofmt *)'`), `--timeout`. Results go to stdout as JSONL, the human-readable table to stderr.
+Other flags: `--tasks <dir>` (default `eval/tasks`), `--torno <path>` (default: `torno` from `PATH`), `--torno-arg <arg>` (repeatable; default `--permission-mode acceptEdits --allow 'Bash(go *)' --allow 'Bash(gofmt *)'`), `--timeout`, `-v`/`--verbose`.
+
+Results go to `~/torno-results/eval-YYYYMMDD-HHMMSS.jsonl` when `--jsonl` is not given (the directory is created), to stdout with `--jsonl -`, or to the given file. The path is printed when the run starts and when it ends. The human-readable table goes to stderr.
+
+Progress goes to stderr: one line when a run starts, a heartbeat every 30s with the elapsed time while it is still going, and one line per finished run with pass or fail, turns, cost, elapsed time, tokens in/out/cached and, on a failure, the first line of the reason (the first line of `verify.sh` output when the check failed). With `-v` each run's stderr is forwarded live, every line prefixed with `[i/N scenario model]`; add `--torno-arg -v` to make the inner `torno` verbose too. Colors (pass green, fail red, headings bold) only when stderr is a terminal and `NO_COLOR` is unset.
 
 <details>
 <summary><b>First eval run (D-026, 2026-12-05)</b></summary>

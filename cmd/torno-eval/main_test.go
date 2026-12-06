@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -82,12 +81,21 @@ func TestParseFlags(t *testing.T) {
 			[]string{
 				"--models", "m", "--tasks", "t", "--torno", "/bin/torno",
 				"--max-turns", "5", "--max-cost", "0.25", "--jsonl", "r.jsonl", "--timeout", "90s",
-				"--torno-arg", "--permission-mode", "--torno-arg", "plan",
+				"--torno-arg", "--permission-mode", "--torno-arg", "plan", "-v",
 			},
 			options{
 				Models: []string{"m"}, Tasks: "t", Torno: "/bin/torno",
 				TornoArgs: []string{"--permission-mode", "plan"},
 				MaxTurns:  5, MaxCost: 0.25, JSONL: "r.jsonl", Timeout: 90 * time.Second,
+				Verbose: true,
+			},
+		},
+		{
+			"long verbose",
+			[]string{"--verbose"},
+			options{
+				Tasks: defaultTasks, TornoArgs: defaultTornoArgs,
+				MaxTurns: defaultMaxTurns, MaxCost: defaultMaxCost, Verbose: true,
 			},
 		},
 	}
@@ -206,10 +214,15 @@ func TestRunWritesReports(t *testing.T) {
 	if !strings.Contains(table, "MODEL") || !strings.Contains(table, "a") || !strings.Contains(table, "b") {
 		t.Errorf("summary table = %q, want a row per model", table)
 	}
+	// The results file is named when the run starts and when it ends.
+	if n := strings.Count(table, path); n != 2 {
+		t.Errorf("stderr names the results file %d times, want 2:\n%s", n, table)
+	}
 }
 
-// TestRunPrintsProgress checks the one progress line stderr gets per run, in
-// order, and that stdout stays a clean JSONL stream.
+// TestRunPrintsProgress checks the two progress lines stderr gets per run — a
+// start line and the result line — in order, and that stdout stays a clean
+// JSONL stream.
 func TestRunPrintsProgress(t *testing.T) {
 	requireTools(t)
 	root := t.TempDir()
@@ -217,7 +230,8 @@ func TestRunPrintsProgress(t *testing.T) {
 	writeScenario(t, root, "two")
 
 	var stdout, stderr bytes.Buffer
-	code := run([]string{"--tasks", root, "--torno", fakeTorno(t), "--models", "a,b"}, &stdout, &stderr)
+	code := run([]string{"--tasks", root, "--torno", fakeTorno(t), "--models", "a,b", "--jsonl", "-"},
+		&stdout, &stderr)
 	if code != 0 {
 		t.Fatalf("run = %d, want 0; stderr: %s", code, stderr.String())
 	}
@@ -240,14 +254,23 @@ func TestRunPrintsProgress(t *testing.T) {
 			prog = append(prog, line)
 		}
 	}
-	want := []string{
-		"[1/4] one a: pass 2 turns $0.0010",
-		"[2/4] one b: pass 2 turns $0.0010",
-		"[3/4] two a: pass 2 turns $0.0010",
-		"[4/4] two b: pass 2 turns $0.0010",
+	want := []struct{ start, result string }{
+		{"[1/4] one a: running...", "[1/4] one a: pass 2 turns $0.0010 "},
+		{"[2/4] one b: running...", "[2/4] one b: pass 2 turns $0.0010 "},
+		{"[3/4] two a: running...", "[3/4] two a: pass 2 turns $0.0010 "},
+		{"[4/4] two b: running...", "[4/4] two b: pass 2 turns $0.0010 "},
 	}
-	if !slices.Equal(prog, want) {
-		t.Errorf("progress = %q, want %q", prog, want)
+	if len(prog) != 2*len(want) {
+		t.Fatalf("progress = %q, want a start and a result line per run", prog)
+	}
+	for i, w := range want {
+		if got := prog[2*i]; got != w.start {
+			t.Errorf("start line %d = %q, want %q", i, got, w.start)
+		}
+		got := prog[2*i+1]
+		if !strings.HasPrefix(got, w.result) || !strings.HasSuffix(got, " in=10 out=5 cached=0") {
+			t.Errorf("result line %d = %q, want %q... in=10 out=5 cached=0", i, got, w.result)
+		}
 	}
 }
 
@@ -269,7 +292,8 @@ func TestRunReportsFailure(t *testing.T) {
 	writeFile(t, filepath.Join(root, "one", "verify.sh"), "#!/usr/bin/env bash\nexit 1\n")
 
 	var stdout, stderr bytes.Buffer
-	code := run([]string{"--tasks", root, "--torno", fakeTorno(t), "--models", "a"}, &stdout, &stderr)
+	code := run([]string{"--tasks", root, "--torno", fakeTorno(t), "--models", "a", "--jsonl", "-"},
+		&stdout, &stderr)
 	if code != 0 {
 		t.Fatalf("run = %d, want 0: a failed run belongs to the report", code)
 	}
@@ -283,8 +307,19 @@ func TestRunReportsFailure(t *testing.T) {
 	if got.Pass || !strings.Contains(got.Error, "verify.sh") {
 		t.Errorf("result = %+v, want a failed verify.sh", got)
 	}
-	if want := "[1/1] one a: fail 2 turns $0.0010"; !strings.Contains(stderr.String(), want) {
-		t.Errorf("stderr = %q, want the progress line %q", stderr.String(), want)
+
+	// The result line carries the failure and the first line of the reason.
+	line := ""
+	for _, l := range reportLines(stderr.String()) {
+		if strings.HasPrefix(l, "[1/1] one a: fail") {
+			line = l
+		}
+	}
+	if want := "[1/1] one a: fail 2 turns $0.0010 "; !strings.HasPrefix(line, want) {
+		t.Errorf("progress line = %q, want it to start with %q", line, want)
+	}
+	if !strings.Contains(line, "verify.sh") {
+		t.Errorf("progress line = %q, want the first line of the reason", line)
 	}
 }
 
@@ -297,7 +332,8 @@ func TestRunPassesDefaultTornoArgs(t *testing.T) {
 	argsLog := filepath.Join(t.TempDir(), "args")
 	t.Setenv("FAKE_TORNO_ARGS", argsLog)
 
-	code := run([]string{"--tasks", root, "--torno", fakeTorno(t), "--models", "a"}, io.Discard, io.Discard)
+	code := run([]string{"--tasks", root, "--torno", fakeTorno(t), "--models", "a", "--jsonl", "-"},
+		io.Discard, io.Discard)
 	if code != 0 {
 		t.Fatalf("run = %d, want 0", code)
 	}
@@ -309,6 +345,108 @@ func TestRunPassesDefaultTornoArgs(t *testing.T) {
 	tail := got[len(got)-len(defaultTornoArgs):]
 	if !reflect.DeepEqual(tail, defaultTornoArgs) {
 		t.Errorf("torno args = %q, want them to end with %q", got, defaultTornoArgs)
+	}
+}
+
+// TestDefaultJSONLPath checks the results file of a run that was not given
+// --jsonl, and that its directory is created before the file is written.
+func TestDefaultJSONLPath(t *testing.T) {
+	now := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	want := filepath.Join(home, "torno-results", "eval-20260304-050607.jsonl")
+
+	tests := []struct {
+		name string
+		flag string
+		want string
+	}{
+		{"default", "", want},
+		{"stdout", "-", ""},
+		{"explicit path", "r.jsonl", "r.jsonl"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := reportPath(tt.flag, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tt.want {
+				t.Errorf("reportPath(%q) = %q, want %q", tt.flag, got, tt.want)
+			}
+		})
+	}
+
+	out, closeOut, err := reportWriter(want, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(out, "{}\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := closeOut(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(want); err != nil {
+		t.Errorf("results file: %v", err)
+	}
+}
+
+// TestNoColorWhenNotTTY checks that colors are off unless the writer is a
+// terminal and NO_COLOR is unset.
+func TestNoColorWhenNotTTY(t *testing.T) {
+	var buf bytes.Buffer
+	if isTTY(&buf) {
+		t.Error("isTTY(buffer) = true, want false")
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+	if isTTY(w) {
+		t.Error("isTTY(pipe) = true, want false")
+	}
+	if useColor(&buf) {
+		t.Error("useColor(buffer) = true, want false")
+	}
+
+	t.Setenv("NO_COLOR", "1")
+	if useColor(&buf) {
+		t.Error("useColor with NO_COLOR set = true, want false")
+	}
+}
+
+// TestVerbosePrefix checks that a forwarded stderr line carries the label of
+// the run it came from.
+func TestVerbosePrefix(t *testing.T) {
+	var buf bytes.Buffer
+	forward := prefixed(&buf, verbosePrefix(2, 5, "dedupe-slice", "coder"))
+	forward("first line")
+	forward("second line")
+	want := "[2/5 dedupe-slice coder] first line\n[2/5 dedupe-slice coder] second line\n"
+	if got := buf.String(); got != want {
+		t.Errorf("forwarded = %q, want %q", got, want)
+	}
+
+	t.Run("default model", func(t *testing.T) {
+		if got, want := verbosePrefix(1, 1, "one", ""), "[1/1 one default]"; got != want {
+			t.Errorf("verbosePrefix = %q, want %q", got, want)
+		}
+	})
+}
+
+// TestHeartbeat checks that a run that is still going reports its elapsed time
+// and that stop ends the goroutine.
+func TestHeartbeat(t *testing.T) {
+	var buf bytes.Buffer
+	stop := heartbeat(&buf, "[1/1] one a", time.Now(), time.Millisecond)
+	time.Sleep(50 * time.Millisecond)
+	stop()
+	if got := buf.String(); !strings.Contains(got, "[1/1] one a: still running (") {
+		t.Errorf("heartbeat = %q, want a still-running line", got)
 	}
 }
 

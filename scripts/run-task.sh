@@ -6,6 +6,45 @@
 # N is the task number (55 for T55), SLUG the branch slug (t55-<slug>).
 set -euo pipefail
 
+# Colors only on a terminal and when NO_COLOR is unset.
+color=0
+if [ -z "${NO_COLOR+x}" ] && [ -t 2 ]; then
+	color=1
+fi
+
+# color_line <sgr> <text> prints text to stderr in the given color, or plain
+# when colors are off.
+color_line() {
+	if [ "$color" -eq 1 ]; then
+		printf '\033[%sm%s\033[0m\n' "$1" "$2" >&2
+	else
+		printf '%s\n' "$2" >&2
+	fi
+}
+
+# phase prints a phase line of the run.
+phase() { color_line '1;36' "run-task: $*"; }
+
+# ok_line prints a step that succeeded.
+ok_line() { color_line '1;32' "run-task: $*"; }
+
+# fail_line prints a step that failed.
+fail_line() { color_line '1;31' "run-task: $*"; }
+
+# ask prints a question in bold yellow, after a blank line and a separator, and
+# reads the answer into answer.
+ask() {
+	printf '\n%s\n' "$rule" >&2
+	if [ "$color" -eq 1 ]; then
+		printf '\033[1;33m%s\033[0m ' "$1" >&2
+	else
+		printf '%s ' "$1" >&2
+	fi
+	read -r answer || answer=
+}
+
+rule=$(printf -- '-%.0s' {1..60})
+
 usage() {
 	cat >&2 <<'EOF'
 usage: scripts/run-task.sh N SLUG SPEC_FILE [--model M] [--max-turns T]
@@ -140,7 +179,7 @@ fi
 git -C "$root" worktree add "$wt" -b "$branch" origin/main
 
 # 2. First session.
-echo "run-task: $torno run 1 in $wt (model $model, max $max turns)" >&2
+phase "$torno run 1 in $wt (model $model, max $max turns)"
 run_torno "$spec_text" "$run1"
 code1=$run_code
 last=$run1
@@ -149,7 +188,7 @@ last_code=$code1
 # 3. On max turns, ONE fresh session: never --continue.
 subtype=$(json_field "$run1" subtype)
 if [ "$code1" -eq 2 ] || [ "$subtype" = error_max_turns ]; then
-	echo "run-task: max turns reached, one fresh session" >&2
+	phase "max turns reached, one fresh session"
 	fresh="Task partially done by a previous session. Inspect git diff, re-read the spec below, complete what is missing, make check green, end with summary and Conventional Commits message.
 
 $spec_text"
@@ -159,13 +198,18 @@ $spec_text"
 fi
 
 # 4. make check outside torno.
-echo "run-task: make check in $wt" >&2
+phase "make check in $wt"
 set +e
 (cd "$wt" && make check) 2>&1 | tee "$check_log"
 check_code=${PIPESTATUS[0]}
 set -e
 check_word=FAIL
-if [ "$check_code" -eq 0 ]; then check_word=PASS; fi
+if [ "$check_code" -eq 0 ]; then
+	check_word=PASS
+	ok_line "make check OK"
+else
+	fail_line "make check FAILED"
+fi
 
 # 5. Report, at most 60 lines: the json files and the logs hold the rest.
 git -C "$wt" diff --stat >"$diffstat"
@@ -211,24 +255,22 @@ fi
 rm -f -- "$report.tmp"
 
 cat "$report"
-"$root/scripts/clip.sh" <"$report" || echo "run-task: report is in $report" >&2
+"$root/scripts/clip.sh" <"$report" || phase "report is in $report"
 
 # 6. Close the task, hand it over, or leave the worktree in place.
-printf 'Close %s? [y/N/e=escalate] ' "$branch" >&2
-read -r answer || answer=
+ask "Close $branch? [y/N] (e to escalate)"
 case $answer in
 y | Y)
 	set_commit_subject "$summary"
 	if [ -n "$subject" ]; then
 		echo "commit message from the summary:" >&2
 		printf '  %s\n' "$subject" >&2
-		printf 'use it? [Y/n] ' >&2
-		read -r ans || ans=n
-		case $ans in n | N) subject= ;; esac
+		ask "use it? [Y/n]"
+		case $answer in n | N) subject= ;; esac
 	fi
 	if [ -z "$subject" ]; then
-		printf 'commit message: ' >&2
-		read -r subject || subject=
+		ask "commit message:"
+		subject=$answer
 	fi
 	if [ -z "$subject" ]; then
 		echo "run-task: no commit message, nothing committed" >&2
@@ -271,6 +313,6 @@ e | E)
 	printf 'cd %q && codex exec --sandbox workspace-write %q\n' "$wt" "$spec_text"
 	;;
 *)
-	echo "run-task: left $wt on $branch" >&2
+	phase "left $wt on $branch"
 	;;
 esac

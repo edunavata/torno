@@ -321,6 +321,30 @@ func TestRunCostBudget(t *testing.T) {
 	}
 }
 
+// TestRunForwardsStderr checks that Options.OnStderr receives each line of
+// torno's stderr as it is written, including a last line without a line ending.
+func TestRunForwardsStderr(t *testing.T) {
+	requireTools(t)
+	root := t.TempDir()
+	sc := writeScenario(t, root, "wrap-errors")
+	logPaths(t)
+	bin := fakeTorno(t, "echo 'first line' >&2\necho 'second line' >&2\nprintf 'no newline' >&2\n"+
+		stream(passStream)+"exit 0\n")
+
+	var lines []string
+	rs := Run(context.Background(), sc, Options{
+		Torno: bin, Models: []string{"coder"},
+		OnStderr: func(line string) { lines = append(lines, line) },
+	})
+	if len(rs) != 1 || !rs[0].Pass {
+		t.Fatalf("Run = %+v, want one passing result", rs)
+	}
+	want := []string{"first line", "second line", "no newline"}
+	if !slices.Equal(lines, want) {
+		t.Errorf("OnStderr lines = %q, want %q", lines, want)
+	}
+}
+
 // requireTools skips the test when a tool the runner shells out to is missing.
 func requireTools(t *testing.T) {
 	t.Helper()

@@ -1,10 +1,19 @@
 package eval
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
+	"strings"
 	"text/tabwriter"
+)
+
+// ANSI SGR sequences of the summary table. They are used only when the table
+// goes to a terminal.
+const (
+	colorBold  = "\x1b[1m"
+	colorReset = "\x1b[0m"
 )
 
 // jsonResult is one line of the JSONL report.
@@ -44,8 +53,9 @@ func WriteJSONL(w io.Writer, rs []Result) error {
 }
 
 // WriteTable writes a summary table with one row per model: runs, passes,
-// average turns, compactions and total cost. Models keep the order of rs.
-func WriteTable(w io.Writer, rs []Result) {
+// average turns, compactions and total cost. Models keep the order of rs. The
+// header is bold when color is set.
+func WriteTable(w io.Writer, rs []Result, color bool) {
 	type totals struct {
 		runs, passes, turns, compactions int
 		cost                             float64
@@ -68,7 +78,11 @@ func WriteTable(w io.Writer, rs []Result) {
 		t.cost += r.Usage.CostUSD
 	}
 
-	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+	// The table is built in a buffer so the header can be wrapped in its color
+	// after tabwriter computed the column widths: escapes inside a cell would
+	// count towards its width and break the alignment.
+	var buf bytes.Buffer
+	tw := tabwriter.NewWriter(&buf, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "MODEL\tRUNS\tPASSES\tAVG TURNS\tCOMPACTIONS\tCOST")
 	for _, model := range order {
 		t := sums[model]
@@ -76,4 +90,12 @@ func WriteTable(w io.Writer, rs []Result) {
 			model, t.runs, t.passes, float64(t.turns)/float64(t.runs), t.compactions, t.cost)
 	}
 	tw.Flush()
+
+	out := buf.String()
+	if color {
+		if i := strings.IndexByte(out, '\n'); i >= 0 {
+			out = colorBold + out[:i] + colorReset + out[i:]
+		}
+	}
+	io.WriteString(w, out)
 }
