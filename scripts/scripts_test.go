@@ -3,6 +3,10 @@
 // passes, and a fake TORNO_BIN that logs its arguments and prints a json
 // result. The scripts run in their own session (Setsid), so /dev/tty is
 // unavailable and `ask` falls back to the answers fed on stdin.
+//
+// Every test builds its own world under t.TempDir and touches nothing shared,
+// so the tests run in parallel: a shell script and a handful of git commands
+// cost more than the assertions around them.
 package scripts_test
 
 import (
@@ -356,6 +360,7 @@ func (f *fixture) runTask(t *testing.T, req runRequest, stdin string, extra ...s
 }
 
 func TestRunTaskGateRun(t *testing.T) {
+	t.Parallel()
 	t.Run("both sessions on max turns fail the run gate", func(t *testing.T) {
 		f := newFixture(t)
 		// y answers the closing question: the failed gate does not refuse it.
@@ -412,6 +417,7 @@ func TestRunTaskGateRun(t *testing.T) {
 }
 
 func TestRunTaskEscalate(t *testing.T) {
+	t.Parallel()
 	t.Run("escalating runs a third session with the given model", func(t *testing.T) {
 		f := newFixture(t)
 		_, stderr, code := f.runTask(t, runRequest{task: 74, slug: "escalate", args: []string{"--escalate-model", "escalate/model"}},
@@ -464,6 +470,7 @@ func TestRunTaskEscalate(t *testing.T) {
 }
 
 func TestRunTaskUntracked(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	_, stderr, code := f.runTask(t, runRequest{task: 77, slug: "untracked"}, "",
 		"FAKE_TORNO_TOUCH=new.txt")
@@ -510,6 +517,7 @@ func TestRunTaskUntracked(t *testing.T) {
 // line and the -h hint to stderr, exit 64 (EX_USAGE, as in torno), never the
 // whole usage. -v/--verbose are no longer accepted.
 func TestRunTaskUsageExit64(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	bad := []struct {
 		name string
@@ -573,6 +581,7 @@ func TestRunTaskUsageExit64(t *testing.T) {
 }
 
 func TestRunTaskVerboseDefault(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	stdout, stderr, code := f.runTask(t, runRequest{task: 78, slug: "verbose"}, "")
 	if code != 0 {
@@ -600,6 +609,7 @@ func TestRunTaskVerboseDefault(t *testing.T) {
 // workflow needs (gofmt, shellcheck, any make target) are passed as --allow
 // rules to every torno run, so a model does not lose turns on a denial.
 func TestRunTaskAllowsVerifyTools(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	_, stderr, code := f.runTask(t, runRequest{task: 91, slug: "allow-verify"}, "")
 	if code != 0 {
@@ -623,6 +633,7 @@ func TestRunTaskAllowsVerifyTools(t *testing.T) {
 }
 
 func TestRunTaskQuiet(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	stdout, stderr, code := f.runTask(t, runRequest{task: 89, slug: "quiet", args: []string{"--quiet"}}, "")
 	if code != 0 {
@@ -646,6 +657,7 @@ const preamble = "This is a real task in a real repository, not a benchmark: the
 // TestRunTaskPromptPreamble checks that every run gets the preamble before the
 // spec text: run 1 with the spec alone, run 2 with the fresh-session text.
 func TestRunTaskPromptPreamble(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		name  string
 		run   int
@@ -690,6 +702,7 @@ func TestRunTaskPromptPreamble(t *testing.T) {
 // session has no context, so it must not go looking for the task in the
 // repository).
 func TestRunTaskSecondSessionPrompt(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	// The spec text ends the prompt: a marker line the test can look for, plus
 	// the "paths:" line and the task itself.
@@ -747,6 +760,7 @@ func resultEnv(lines ...string) string {
 // summary (accepted with Enter), a message typed at the prompt, or the
 // `chore: <spec title> (T92)` fallback.
 func TestRunTaskCommitSubject(t *testing.T) {
+	t.Parallel()
 	// The spec has the "# T92 ..." heading the fallback takes the title from.
 	spec := "paths: *\n\n# T92 run-task: always propose a commit message\n\nDo the task.\n"
 	// subjectOf returns the subject of the commit the closing flow made.
@@ -810,6 +824,7 @@ func TestRunTaskCommitSubject(t *testing.T) {
 }
 
 func TestRunTaskExhaustedBySubtype(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	// Exit 1 on both sessions, but the json says error_max_turns: still exhausted.
 	_, stderr, code := f.runTask(t,
@@ -827,6 +842,7 @@ func TestRunTaskExhaustedBySubtype(t *testing.T) {
 }
 
 func TestRunTaskMaxCost(t *testing.T) {
+	t.Parallel()
 	t.Run("forwarded to every run", func(t *testing.T) {
 		f := newFixture(t)
 		_, stderr, code := f.runTask(t, runRequest{task: 91, slug: "maxcost", args: []string{"--max-cost", "0.5"}},
@@ -876,6 +892,7 @@ func TestRunTaskMaxCost(t *testing.T) {
 }
 
 func TestRunTaskGateResetsOnSecondPass(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	stdout, stderr, code := f.runTask(t,
 		runRequest{task: 83, slug: "reset", args: []string{"--escalate-model", "escalate/model"}},
@@ -909,6 +926,7 @@ func TestRunTaskGateResetsOnSecondPass(t *testing.T) {
 // skipped with "the spec has no paths: line", and "tests: A, B" names both
 // tests.
 func TestRunTaskGateCommaPaths(t *testing.T) {
+	t.Parallel()
 	t.Run("paths", func(t *testing.T) {
 		for _, tt := range []struct {
 			name  string
@@ -957,6 +975,7 @@ func TestRunTaskGateCommaPaths(t *testing.T) {
 }
 
 func TestRunTaskStderrVisibleWithTTY(t *testing.T) {
+	t.Parallel()
 	req := runRequest{task: 88, slug: "stderr", args: []string{"--escalate-model", "escalate/model"}}
 	for _, tc := range []struct {
 		name string
@@ -997,6 +1016,7 @@ func TestRunTaskStderrVisibleWithTTY(t *testing.T) {
 }
 
 func TestRunTaskChildrenDoNotEatAnswers(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	// make check reads stdin: without </dev/null on the child it would swallow
 	// the answer meant for the escalation question.
@@ -1017,6 +1037,7 @@ func TestRunTaskChildrenDoNotEatAnswers(t *testing.T) {
 }
 
 func TestRunTaskBadJSONDoesNotAbort(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	stdout, stderr, code := f.runTask(t, runRequest{task: 86, slug: "badjson"},
 		"n\n", "FAKE_TORNO_RAW=not json at all")
@@ -1032,6 +1053,7 @@ func TestRunTaskBadJSONDoesNotAbort(t *testing.T) {
 }
 
 func TestRunTaskNullSummaryFails(t *testing.T) {
+	t.Parallel()
 	nullJSON := `{"type":"result","subtype":"success","num_turns":2,"total_cost_usd":0.01,"result":null,"session_path":"/tmp/session.jsonl"}`
 	maxTurnsJSON := `{"type":"result","subtype":"error_max_turns","num_turns":2,"total_cost_usd":0.01,"result":"done","session_path":"/tmp/session.jsonl"}`
 
@@ -1065,6 +1087,7 @@ func TestRunTaskNullSummaryFails(t *testing.T) {
 // marked "(from last message, run hit max turns)". A session with no assistant
 // message and a run that did not hit max turns leave the summary empty.
 func TestRunTaskSummaryFallback(t *testing.T) {
+	t.Parallel()
 	// session is the jsonl of a run that stopped in the middle of the task: a
 	// user message, a usage line and two assistant messages, the last one being
 	// the text the summary falls back to.
@@ -1134,6 +1157,7 @@ func TestRunTaskSummaryFallback(t *testing.T) {
 }
 
 func TestRunTaskOptionValueDash(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	for _, tt := range []struct {
 		name string
@@ -1160,6 +1184,7 @@ func TestRunTaskOptionValueDash(t *testing.T) {
 // exit code with its reason. The cost keeps two decimals, or four below one
 // cent.
 func TestRunTaskRunLine(t *testing.T) {
+	t.Parallel()
 	// runLine returns the "run1: turns=..." line of a stderr, prefix included.
 	runLine := func(t *testing.T, stderr string) string {
 		t.Helper()
@@ -1235,6 +1260,7 @@ func TestRunTaskRunLine(t *testing.T) {
 // TestRunTaskRealLogPaths checks the logs: block of the report: the real files,
 // one per line, never a glob, and every path exists.
 func TestRunTaskRealLogPaths(t *testing.T) {
+	t.Parallel()
 	// logPaths returns the paths listed under "logs:" in the report of a task.
 	logPaths := func(t *testing.T, f *fixture, n int) []string {
 		t.Helper()
@@ -1306,6 +1332,7 @@ func TestRunTaskRealLogPaths(t *testing.T) {
 }
 
 func TestCloseTaskErrors(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 
 	t.Run("missing arguments", func(t *testing.T) {
@@ -1406,6 +1433,7 @@ func (f *fixture) waitCI(t *testing.T, extra ...string) (string, string, int) {
 }
 
 func TestWaitCIPrintsWhileWaiting(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	stdout, stderr, code := f.waitCI(t, "CI_POLL_SECONDS=0", "FAKE_GH_EMPTY=7")
 	if code != 0 {
@@ -1422,6 +1450,7 @@ func TestWaitCIPrintsWhileWaiting(t *testing.T) {
 }
 
 func TestWaitCINoRun(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	stdout, stderr, code := f.waitCI(t, "CI_POLL_SECONDS=0", "FAKE_GH_EMPTY=1000")
 	if code != 1 {
@@ -1436,6 +1465,7 @@ func TestWaitCINoRun(t *testing.T) {
 }
 
 func TestScriptsShareLib(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"run-task.sh", "close-task.sh"} {
 		data, err := os.ReadFile(name)
 		if err != nil {
@@ -1452,6 +1482,7 @@ func TestScriptsShareLib(t *testing.T) {
 }
 
 func TestCloseTaskHelpAnywhere(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	wt := filepath.Join(f.base, "torno-t1")
 	for _, args := range [][]string{
@@ -1475,6 +1506,7 @@ func TestCloseTaskHelpAnywhere(t *testing.T) {
 }
 
 func TestCloseTaskRefusesRebaseInProgress(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	wt, _ := divergedWorktree(t, f)
 	// Leave a conflicting rebase in progress in the worktree.
@@ -1493,6 +1525,7 @@ func TestCloseTaskRefusesRebaseInProgress(t *testing.T) {
 }
 
 func TestCloseTaskAbortsOnConflict(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	wt, branchSHA := divergedWorktree(t, f)
 
@@ -1520,6 +1553,7 @@ func TestCloseTaskAbortsOnConflict(t *testing.T) {
 // reported but never fails the close, and an unrelated commit skips the
 // rebuild.
 func TestCloseRebuildsStable(t *testing.T) {
+	t.Parallel()
 	// closeBranch adds t1-y on top of main with one commit touching path, pushes
 	// it and returns its worktree and head.
 	closeBranch := func(t *testing.T, f *fixture, path string) (string, string) {
@@ -1659,6 +1693,7 @@ esac
 // head and the merge is retried. Main that keeps moving stops the close after
 // two rebases with one clear line.
 func TestCloseRebasesWhenMainMovesDuringCI(t *testing.T) {
+	t.Parallel()
 	// closeBranch adds t1-y on top of main with one commit touching branch.txt,
 	// pushes it and returns its worktree.
 	closeBranch := func(t *testing.T, f *fixture) string {

@@ -328,7 +328,7 @@ run_torno() {
 
 $prompt"
 	local start=$SECONDS
-	local next session_file run_elapsed
+	local next session_file run_elapsed pid
 	session_file=
 	run_elapsed=
 	phase "$label${note:+ ($note)}: $run_model, max $max turns, in $wt"
@@ -343,21 +343,26 @@ $prompt"
 		"$torno" -p "$prompt" --model "$run_model" "${common[@]}" </dev/null >"$out"
 		echo $? >"$code"
 	) &
-	local pid=$!
-	next=$((start + 30))
-	while [ ! -s "$code" ]; do
-		if [ "$verbose" -eq 0 ] && [ -z "$session_file" ]; then
-			session_file=$(find_session "$marker")
-			if [ -n "$session_file" ]; then
-				announce_session "$session_file"
+	pid=$!
+	# Verbose mode prints nothing while the run lasts, so there is nothing to
+	# poll for: waiting on the child avoids the up-to-one-second latency of a
+	# poll step. Quiet mode polls to announce the session log and the heartbeat.
+	if [ "$verbose" -eq 0 ]; then
+		next=$((start + 30))
+		while [ ! -s "$code" ]; do
+			if [ -z "$session_file" ]; then
+				session_file=$(find_session "$marker")
+				if [ -n "$session_file" ]; then
+					announce_session "$session_file"
+				fi
 			fi
-		fi
-		if [ "$verbose" -eq 0 ] && [ "$SECONDS" -ge "$next" ]; then
-			heartbeat "$((SECONDS - start))" "$session_file"
-			next=$((next + 30))
-		fi
-		sleep 1
-	done
+			if [ "$SECONDS" -ge "$next" ]; then
+				heartbeat "$((SECONDS - start))" "$session_file"
+				next=$((next + 30))
+			fi
+			sleep 1
+		done
+	fi
 	wait "$pid" || true
 	run_code=$(<"$code")
 	run_elapsed=$((SECONDS - start))
