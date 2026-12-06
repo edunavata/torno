@@ -634,11 +634,12 @@ func TestRunTaskQuiet(t *testing.T) {
 	}
 }
 
+// preamble is the text every prompt starts with.
+const preamble = "This is a real task in a real repository, not a benchmark: there is no hidden solution, commit or grader to find. `paths:` lists the only files you may change. `tests:` lists tests you must write and make pass. You cannot use git that writes, the network or files outside this directory; do not try. When done, make sure `make check` passes and summarize in short dry bullets: what changed, what was verified, what is left. No first person, no markdown emphasis. End the summary with one line `commit: <conventional commit message> (TN)`, replacing TN with the task id."
+
 // TestRunTaskPromptPreamble checks that every run gets the preamble before the
 // spec text: run 1 with the spec alone, run 2 with the fresh-session text.
 func TestRunTaskPromptPreamble(t *testing.T) {
-	const preamble = "This is a real task in a real repository, not a benchmark: there is no hidden solution, commit or grader to find. `paths:` lists the only files you may change. `tests:` lists tests you must write and make pass. You cannot use git that writes, the network or files outside this directory; do not try. When done, make sure `make check` passes and summarize in short dry bullets: what changed, what was verified, what is left. No first person, no markdown emphasis. End the summary with one line `commit: <conventional commit message> (TN)`, replacing TN with the task id."
-
 	for _, tt := range []struct {
 		name  string
 		run   int
@@ -673,6 +674,43 @@ func TestRunTaskPromptPreamble(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestRunTaskSecondSessionPrompt checks the prompt of the fresh session that
+// follows a run out of turns: preamble first, then the instruction to read the
+// uncommitted changes of the previous session instead of searching for a hidden
+// solution, then the spec text.
+func TestRunTaskSecondSessionPrompt(t *testing.T) {
+	f := newFixture(t)
+	prompts := filepath.Join(f.base, "prompts")
+	// Run 1 hits max turns, run 2 finishes: the second prompt is the one checked.
+	_, stderr, code := f.runTask(t, runRequest{task: 96, slug: "second-session"}, "",
+		"FAKE_TORNO_PROMPTS="+prompts, "FAKE_TORNO_EXITS=2 0")
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
+	}
+	if n := f.invocations(t); n != 2 {
+		t.Fatalf("torno ran %d times, want 2:\n%s", n, f.argLog(t))
+	}
+	data, err := os.ReadFile(filepath.Join(prompts, "2"))
+	if err != nil {
+		t.Fatalf("no prompt recorded for run 2: %v\n%s", err, stderr)
+	}
+	prompt := string(data)
+	if !strings.HasPrefix(prompt, preamble) {
+		t.Errorf("the prompt of run 2 does not start with the preamble:\n%s", prompt)
+	}
+	for _, want := range []string{
+		"no hidden solution",
+		"git diff",
+		"There is no hidden solution, other branch, stash or reflog entry to find",
+		"Do the task.",
+		"paths: *",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("the prompt of run 2 does not contain %q:\n%s", want, prompt)
+		}
 	}
 }
 

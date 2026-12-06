@@ -160,8 +160,11 @@ scripts/run-task.sh 55 run-task-script spec.md [--model M] [--max-turns T]
   `$0.01`; the budget reads `/unlimited` when the run had no `--max-cost`. The
   exit reason is `done`, `max turns`, `max cost`, `loop detected`, `denied
   streak`, `usage error`, `cancelled` or `error`.
-- A run that ends on max turns gets ONE fresh session, told to inspect the diff,
-  re-read the spec and finish. `--continue` is never used.
+- A run that ends on max turns gets ONE fresh session, told to read the uncommitted
+  changes of the previous session (`git diff --stat` and `git diff`), compare them
+  with the spec below and, when every item is covered and `make check` passes,
+  write the summary and stop instead of searching for a hidden solution; `--continue`
+  is never used.
 - `make check` then runs outside torno. A report of at most 60 lines (task, model,
   turns, cost and exit reason per run — `(no json)` when the run json cannot be
   read — the changed files, the check result and the last summary) goes to

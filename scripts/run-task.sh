@@ -742,9 +742,13 @@ hit_max_turns() {
 # 3. On max turns, ONE fresh session: never --continue.
 if hit_max_turns "$code1" "$run1"; then
 	phase "max turns reached, one fresh session"
-	fresh="Task partially done by a previous session. Inspect git diff, re-read the spec below, complete what is missing, make check green, end with summary and Conventional Commits message.
+	# fresh leads a session that continues an unfinished task: it reads the
+	# uncommitted changes of the previous session instead of hunting for a hidden
+	# solution (the preamble says the same in one line, this one is not subtle).
+	# shellcheck disable=SC2016 # the backticks in the prompt are literal
+	fresh='A previous session already worked on this task in this directory and ran out of turns. Its changes are uncommitted here: run `git diff --stat` and `git diff`, compare them with the spec, then run `make check`. If every spec item is covered and the checks pass, write the summary and stop. Otherwise finish only what is missing. There is no hidden solution, other branch, stash or reflog entry to find.
 
-$spec_text"
+'"$spec_text"
 	run_torno "$fresh" "$run2" 'run 2' "$model" 'fresh session'
 	code2=$run_code
 	last_json=$run2
