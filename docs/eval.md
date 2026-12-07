@@ -218,7 +218,11 @@ from `make check`. While a run is going, `scripts/eval-status.sh -f LOG` summari
 `turns_after_green` is how many assistant messages a run spent after its work
 was already verified: the harness reads the run's session file, finds the first
 `bash` call whose command contains `make check` or `go test` and whose result is
-not an error, and counts the assistant messages after that result. A run that
+green (not an error, and not a vacuous result: no test files, a test failure
+whose exit status a pipe or `; true` masked, or a build or setup error), and
+counts the assistant messages after that result. Results recorded before T165
+used the looser rule of the first result that was not an error, so their
+`turns_after_green` over-counts. A run that
 never made such a call, or whose session file cannot be read, gets `-1`, so
 "never checked" is not mistaken for "checked and stopped". The field is in every
 JSONL row, next to `turns`, and is not a column of the summary table. The

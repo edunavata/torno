@@ -50,7 +50,13 @@ func bashCall(id, command string) llm.Message {
 
 // bashResult is the tool message that answers a bash call.
 func bashResult(id string, isError bool) llm.Message {
-	return llm.Message{Role: llm.RoleTool, ToolCallID: id, Content: "output", IsError: isError}
+	return bashResultOutput(id, "output", isError)
+}
+
+// bashResultOutput is a bash result with explicit content, for the cases where
+// the output decides whether the result is green.
+func bashResultOutput(id, content string, isError bool) llm.Message {
+	return llm.Message{Role: llm.RoleTool, ToolCallID: id, Content: content, IsError: isError}
 }
 
 // answer is an assistant message with no tool call.
@@ -135,6 +141,36 @@ func TestTurnsAfterGreen(t *testing.T) {
 			want: -1,
 		},
 		{
+			name: "a real green after a vacuous one wins",
+			records: []any{
+				bashCall("c1", "go test ./..."),
+				bashResultOutput("c1", "?   \tpkg\t[no test files]", false),
+				answer("nothing to verify"),
+				bashCall("c2", "go test ./..."),
+				bashResultOutput("c2", "ok  \tpkg\t0.1s", false),
+				answer("done"), answer("done for real"),
+			},
+			want: 2,
+		},
+		{
+			name: "only vacuous greens is not green",
+			records: []any{
+				bashCall("c1", "go test ./..."),
+				bashResultOutput("c1", "?   \tpkg\t[no test files]", false),
+				answer("done"),
+			},
+			want: -1,
+		},
+		{
+			name: "a masked failure is not green",
+			records: []any{
+				bashCall("c1", "go test ./... | tee out"),
+				bashResultOutput("c1", "--- FAIL: TestThing\nFAIL\nexit status 1", false),
+				answer("done"),
+			},
+			want: -1,
+		},
+		{
 			name: "a compaction line does not hide the green call",
 			records: []any{
 				bashCall("c1", "make check"),
@@ -150,6 +186,38 @@ func TestTurnsAfterGreen(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := turnsAfterGreen(writeSession(t, tt.records...)); got != tt.want {
 				t.Errorf("turnsAfterGreen = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestGreenOutput checks the rule that decides whether the output of a bash
+// result proves the work was verified (T165).
+func TestGreenOutput(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+		want    bool
+	}{
+		{"real green", "ok  \tpkg\t0.1s", true},
+		{"ok with a tab separator", "ok\tpkg\t0.1s", true},
+		{"no test files", "?   \tpkg\t[no test files]", false},
+		{"no test files next to an ok package", "?   \tother\t[no test files]\nok  \tpkg\t0.1s", true},
+		{"only no test files packages", "?   \tpkg\t[no test files]\n?   \tother\t[no test files]", false},
+		{"test failure", "--- FAIL: TestThing (0.00s)", false},
+		{"FAIL line with a tab", "FAIL\tpkg\t0.1s", false},
+		{"FAIL line with a space", "FAIL pkg", false},
+		{"FAIL line alone", "some output\nFAIL\n", false},
+		{"build failed", "[build failed]", false},
+		{"setup failed", "[setup failed]", false},
+		{"build error header", "# pkg\n./x.go:1:2: undefined: y", false},
+		{"hash without a space is fine", "#hashtag", true},
+		{"a word containing FAIL is fine", "FAILURE is not a line", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := greenOutput(tt.content); got != tt.want {
+				t.Errorf("greenOutput(%q) = %v, want %v", tt.content, got, tt.want)
 			}
 		})
 	}
