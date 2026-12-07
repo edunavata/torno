@@ -114,9 +114,44 @@ The hidden checks are `TestHidden...` tests written at verify time.
 
 ### Baseline
 
-Pending: coder and glm-flash × 5 runs each (pass rate, median turns, input
-tokens, `outline` and `symbol` calls, whole-file reads). The runs need the live
-API and are made by Edu/Sonnet; T137 compares against this table.
+Baseline, 2026-12-07, torno at main 1022776, 5 runs per model and scenario,
+`--max-turns 40`, `--max-cost 0.30`:
+
+| model | scenario | pass | median turns | median input tokens | cost (5 runs) |
+| --- | --- | --- | --- | --- | --- |
+| coder | large-eval-shorten | 5/5 | 8 | 23346 | $0.0056 |
+| coder | large-models-search | 5/5 | 9 | 83820 | $0.0200 |
+| coder | large-verify-reason | 5/5 | 8 | 103672 | $0.0275 |
+| coder | all | 15/15 | 8 | 44968 | $0.0532 |
+| glm-flash | large-eval-shorten | 5/5 | 5 | 11368 | $0.0046 |
+| glm-flash | large-models-search | 5/5 | 5 | 40137 | $0.0176 |
+| glm-flash | large-verify-reason | 5/5 | 6 | 54413 | $0.0212 |
+| glm-flash | all | 15/15 | 5 | 33413 | $0.0434 |
+
+Tool calls over the 30 baseline runs: read whole file 19, read with
+offset/limit 21, read by symbol 0, outline 0, grep 17, glob 4. Median
+`turns_after_green`: 1 for both models.
+
+### A/B: truncated unguided reads (T137)
+
+A/B with T137 (an unguided read of a file over 200 lines returns 200 lines and a
+hint naming `outline`, `symbol` and offset/limit), same scenarios, models and
+limits:
+
+| model | pass | median turns | median input tokens | cost (15 runs) |
+| --- | --- | --- | --- | --- |
+| coder | 15/15 (was 15/15) | 10 (was 8) | 70185 (was 44968) | $0.0611 (was $0.0532) |
+| glm-flash | 15/15 (was 15/15) | 6 (was 5) | 29420 (was 33413) | $0.0283 (was $0.0434) |
+
+Tool calls over the 30 A/B runs: read whole file 20, read with offset/limit 46,
+read by symbol 3, outline 12, grep 36, glob 1.
+
+Decision: the hint makes models use `outline` and `symbol` (0 to 12 and 0 to 3
+calls), and it lowers glm-flash's input tokens and cost, but coder spends more
+turns and more input tokens. D-036 merges a reading change only when input
+tokens fall with an equal or better pass rate, so T137 is not merged; the branch
+`t137-read-hint` stays on origin. With 5 runs per cell the difference is
+indicative, not significant.
 
 ## Scenarios from real torno commits (T140, D-037)
 
@@ -178,5 +213,6 @@ not an error, and counts the assistant messages after that result. A run that
 never made such a call, or whose session file cannot be read, gets `-1`, so
 "never checked" is not mistaken for "checked and stopped". The field is in every
 JSONL row, next to `turns`, and is not a column of the summary table. The
-baseline is pending: Edu runs the models with the live API and records the
-numbers here (D-046).
+baseline above has a median of 1 turn after green for both models, so the eval
+scenarios show no over-verification; the waste seen in run-task tasks was
+addressed by T149's preamble.

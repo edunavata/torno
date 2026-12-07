@@ -225,14 +225,14 @@ Wave 2, permission model v2 (D-030):
 * [x] T135 docs: profiles everywhere (after T134). N0, torno.
 
 Wave 3, reading tools, each gated by an A/B eval (D-036):
-* [ ] T136 eval: three large-file scenarios and a baseline (scenarios on main; baseline pending, Edu runs it). N0, torno.
-* [ ] T137 builtin read: truncate unguided large reads with an outline/symbol hint (after T136). N1, torno.
+* [x] T136 eval: three large-file scenarios and a baseline (docs/eval.md). N0, torno.
+* [x] T137 builtin read: truncate unguided large reads with an outline/symbol hint (after T136). N1, torno. A/B failed for coder: not merged (docs/eval.md, branch t137-read-hint).
 * [ ] T138 builtin: outline, symbol and bash descriptions v2 (after T137). N1, torno.
 * [ ] T139 agent prompt and run-task preamble aligned (after T138). N1, torno.
-* [ ] T150 eval+agent: measure turns after the first green make check (measurement on main, `turns_after_green`); fix in the prompt or the loop (D-046, after T149). N1, torno.
+* [x] T150 eval+agent: measure turns after the first green make check (measurement on main, `turns_after_green`; median 1 in the baseline, no fix needed); fix in the prompt or the loop (D-046, after T149). N1, torno.
 
 Wave 4, eval that separates models (D-037):
-* [ ] T140 eval: four scenarios from real torno commits. N0, Sonnet.
+* [x] T140 eval: four scenarios from real torno commits. N0, Sonnet.
 * [ ] T141 study: Exercism Go through Aider polyglot, decision entry only. N0, Sonnet.
 * [ ] T142 full re-eval on the tree's binary (after waves 2–3, T140). N0, Edu/Sonnet.
 
