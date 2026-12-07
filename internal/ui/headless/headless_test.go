@@ -505,6 +505,9 @@ func TestRunDeniesPermissionRequests(t *testing.T) {
 	if !d.Deny || !strings.Contains(d.Reason, "-p mode") {
 		t.Errorf("reply = %+v", d)
 	}
+	if !strings.Contains(d.Reason, "requires approval") || !strings.Contains(d.Reason, "do not retry") {
+		t.Errorf("reason = %q, want the fallback and the hint", d.Reason)
+	}
 }
 
 func TestRunDenialForwardsReason(t *testing.T) {
@@ -516,8 +519,41 @@ func TestRunDenialForwardsReason(t *testing.T) {
 	if code := Run(context.Background(), &out, nil, FormatText, nil, run, "p", "m", "s", "sp"); code != ExitOK {
 		t.Fatalf("exit = %d", code)
 	}
-	if d := <-reply; !d.Deny || d.Reason != why {
-		t.Errorf("reply = %+v, want a denial with reason %q", d, why)
+	if d := <-reply; !d.Deny || !strings.HasPrefix(d.Reason, why) {
+		t.Errorf("reply = %+v, want a denial with a reason starting with %q", d, why)
+	} else if rest := strings.TrimPrefix(d.Reason, why); !strings.Contains(rest, "do not retry") {
+		t.Errorf("reason = %q, want the hint after %q", d.Reason, why)
+	}
+}
+
+func TestRunDenialHintNamesTheAlternative(t *testing.T) {
+	tests := []struct {
+		name   string
+		reason string
+	}{
+		{name: "no reason"},
+		{name: "reason from the engine", reason: "plan mode is read-only"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			reply := make(chan agent.Decision, 1)
+			run := events(agent.PermissionRequest{Call: llm.ToolCall{Name: "bash"}, Reason: tt.reason, Reply: reply},
+				agent.TurnEnd{Reason: "stop"})
+			var out bytes.Buffer
+			if code := Run(context.Background(), &out, nil, FormatText, nil, run, "p", "m", "s", "sp"); code != ExitOK {
+				t.Fatalf("exit = %d", code)
+			}
+			d := <-reply
+			if !d.Deny {
+				t.Fatalf("reply = %+v, want a denial", d)
+			}
+			if !strings.Contains(d.Reason, "read, glob and grep") || !strings.Contains(d.Reason, "edit and write") {
+				t.Errorf("reason = %q, want the alternative tools", d.Reason)
+			}
+			if n := strings.Count(d.Reason, "do not retry"); n != 1 {
+				t.Errorf("reason = %q, hint appears %d times, want 1", d.Reason, n)
+			}
+		})
 	}
 }
 

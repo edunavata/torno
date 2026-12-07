@@ -51,6 +51,11 @@ const (
 	subCancelled    = "cancelled"
 )
 
+// denialHint is appended to the reason of every denial in -p mode. Without it
+// the model reads the bare refusal and retries the same intent with another
+// command, so the hint names the tools that work without approval.
+const denialHint = " Nobody can approve this call (-p mode): do not retry it or an equivalent bash command; use the read, glob and grep tools to look at files and the edit and write tools to change them."
+
 // RunFunc starts one agent run; *agent.Agent.Run fits.
 type RunFunc func(ctx context.Context, input string) (<-chan agent.Event, error)
 
@@ -130,7 +135,7 @@ func Run(ctx context.Context, w, summary io.Writer, format string, verbose *Verb
 				reason = "requires approval, which is not available in -p mode"
 			}
 			slog.Info("permission denied in -p mode", "tool", e.Call.Name, "reason", reason)
-			e.Reply <- agent.Decision{Deny: true, Reason: reason}
+			e.Reply <- agent.Decision{Deny: true, Reason: reason + denialHint}
 			denials++
 		case agent.Retry:
 			if e.Discarded {
