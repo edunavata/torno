@@ -93,7 +93,7 @@ func TestHelpListsAddDir(t *testing.T) {
 	if got := run([]string{"-h"}, &stdout, &stderr); got != headless.ExitOK {
 		t.Fatalf("run(-h) = %d, want 0", got)
 	}
-	want := "--add-dir DIR          also let read, glob, grep and read-only bash commands read DIR (repeatable)"
+	want := "--add-dir DIR           also let read, glob, grep and read-only bash commands read DIR (repeatable)"
 	if !strings.Contains(stdout.String(), want) {
 		t.Errorf("help does not contain %q:\n%s", want, stdout.String())
 	}

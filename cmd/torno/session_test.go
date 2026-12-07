@@ -385,6 +385,52 @@ func TestMaxCostFlag(t *testing.T) {
 	}
 }
 
+// TestStateDirNotWritable checks the setup failure when the state directory
+// cannot be created: the error names the directory that could not be made and
+// the variable that moves the state directory, for the sessions and the logs
+// alike.
+func TestStateDirNotWritable(t *testing.T) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked := filepath.Join(t.TempDir(), "blocked")
+	writeTestFile(t, blocked, "x") // a file where the state directory should be
+	state := t.TempDir()
+	writeTestFile(t, filepath.Join(state, "torno", "logs"), "x") // a file where the log directory should be
+
+	tests := []struct {
+		name, stateHome, wantDir string
+	}{
+		{"sessions", blocked, session.Dir(filepath.Join(blocked, "torno", "sessions"), cwd)},
+		{"logs", state, filepath.Join(state, "torno", "logs")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setHome(t, t.TempDir())
+			t.Setenv("XDG_STATE_HOME", tt.stateHome)
+			t.Setenv("OPENROUTER_API_KEY", "")
+			var stdout, stderr strings.Builder
+			args := []string{"-p", "task", "--output-format", headless.FormatJSON}
+			if got := run(args, &stdout, &stderr); got != headless.ExitError {
+				t.Fatalf("run(%q) = %d, want %d; stderr: %s", args, got, headless.ExitError, stderr.String())
+			}
+			var res struct {
+				Error string `json:"error"`
+			}
+			if err := json.Unmarshal([]byte(stdout.String()), &res); err != nil {
+				t.Fatalf("stdout is not a result object: %v; stdout: %q", err, stdout.String())
+			}
+			if !strings.Contains(res.Error, tt.wantDir) {
+				t.Errorf("error = %q, want it to name %q", res.Error, tt.wantDir)
+			}
+			if !strings.Contains(res.Error, "XDG_STATE_HOME") {
+				t.Errorf("error = %q, want it to mention XDG_STATE_HOME", res.Error)
+			}
+		})
+	}
+}
+
 func TestCheckProjectDefault(t *testing.T) {
 	price := func(p float64) agent.ModelRef {
 		return agent.ModelRef{ID: "v/m", Info: catalog.Model{CompletionPrice: p}}

@@ -31,6 +31,16 @@ func stateDir() (string, error) {
 	return filepath.Join(dir, "torno"), nil
 }
 
+// mkdirState creates one of the state directory's subdirectories (sessions,
+// logs). A failure names the directory, the reason, and the variable that moves
+// the whole state directory: nothing else under $HOME may be writable.
+func mkdirState(dir string, mode os.FileMode) error {
+	if err := os.MkdirAll(dir, mode); err != nil {
+		return fmt.Errorf("state dir %s: %w (set XDG_STATE_HOME to move the state directory)", dir, err)
+	}
+	return nil
+}
+
 // sessionMeta returns the meta line of a session's lines.
 func sessionMeta(lines []session.Line) (session.Meta, error) {
 	var m session.Meta

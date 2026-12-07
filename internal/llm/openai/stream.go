@@ -74,19 +74,23 @@ type stream struct {
 	ctx  context.Context
 	body io.ReadCloser
 	r    *bufio.Reader
+	// contentType is the Content-Type of the 200 response, named in the error of
+	// a body that turns out not to be an event stream.
+	contentType string
 
 	queue     []llm.Chunk
 	calls     map[int]*partialCall
 	hadCalls  bool
 	finish    string
 	sawFinish bool
+	sawLine   bool // a non-empty line was read, so the first one was checked
 	usage     *llm.Usage
 	done      bool
 	err       error
 }
 
-func newStream(ctx context.Context, body io.ReadCloser) *stream {
-	return &stream{ctx: ctx, body: body, r: bufio.NewReader(body), calls: map[int]*partialCall{}}
+func newStream(ctx context.Context, body io.ReadCloser, contentType string) *stream {
+	return &stream{ctx: ctx, body: body, r: bufio.NewReader(body), contentType: contentType, calls: map[int]*partialCall{}}
 }
 
 func (s *stream) Close() error { return s.body.Close() }
@@ -128,8 +132,21 @@ func (s *stream) advance() {
 }
 
 func (s *stream) handleLine(line string) {
+	if line == "" { // blank lines separate events
+		return
+	}
+	if !s.sawLine { // the first line tells an event stream from a plain body
+		s.sawLine = true
+		// Only a response that does not declare an event stream is judged by its
+		// first line: a declared one is parsed as an event stream, whatever it
+		// starts with.
+		if s.contentType != "" && !isSSEContentType(s.contentType) && !isSSELine(line) {
+			s.err = s.notSSE()
+			return
+		}
+	}
 	data, ok := strings.CutPrefix(line, "data:")
-	if !ok { // blank lines, ":" keep-alives, event:/id: fields
+	if !ok { // ":" keep-alives, event:/id: fields
 		return
 	}
 	data = strings.TrimSpace(data)
@@ -222,7 +239,7 @@ func (s *stream) flushCalls() {
 // end finishes the stream. A stream that never reported a finish reason was cut short.
 func (s *stream) end() {
 	if !s.sawFinish {
-		s.err = &llm.StreamError{Retryable: true, Err: io.ErrUnexpectedEOF}
+		s.err = s.truncated()
 		return
 	}
 	s.flushCalls() // calls that arrived after finish_reason
@@ -231,6 +248,49 @@ func (s *stream) end() {
 	}
 	s.queue = append(s.queue, llm.Chunk{FinishReason: s.finish, Usage: s.usage})
 	s.done = true
+}
+
+// truncated is the error of a stream that ended without a finish reason. A 200
+// body that carried no line at all and is not declared as an event stream is not
+// a cut-short stream but another kind of answer: the provider ignored
+// stream = true, or a proxy replaced the response.
+func (s *stream) truncated() error {
+	if !s.sawLine && s.contentType != "" && !isSSEContentType(s.contentType) {
+		return s.notSSE()
+	}
+	return &llm.StreamError{Retryable: true, Err: io.ErrUnexpectedEOF}
+}
+
+// notSSE is the failure of a 200 response whose body is not an event stream.
+// Retryable, like the truncated stream it used to look like.
+func (s *stream) notSSE() error {
+	msg := "expected an SSE stream"
+	if s.contentType != "" {
+		msg = fmt.Sprintf("%s, got Content-Type %q", msg, s.contentType)
+	}
+	return &llm.StreamError{Retryable: true, Err: fmt.Errorf("%s: %w", msg, io.ErrUnexpectedEOF)}
+}
+
+// isSSELine reports whether a line can start an event stream: a data, event, id
+// or retry field (with or without a colon, which the spec allows) or a comment,
+// the ":" keep-alive.
+func isSSELine(line string) bool {
+	if strings.HasPrefix(line, ":") {
+		return true
+	}
+	name, _, _ := strings.Cut(line, ":")
+	switch strings.TrimSpace(name) {
+	case "data", "event", "id", "retry":
+		return true
+	}
+	return false
+}
+
+// isSSEContentType reports whether ct declares an event stream. A charset or
+// other parameter is ignored.
+func isSSEContentType(ct string) bool {
+	ct, _, _ = strings.Cut(ct, ";")
+	return strings.EqualFold(strings.TrimSpace(ct), "text/event-stream")
 }
 
 func (s *stream) normalize(r string) string {

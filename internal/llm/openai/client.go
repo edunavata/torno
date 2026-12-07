@@ -64,7 +64,7 @@ func (c *Client) Stream(ctx context.Context, req llm.Request) (llm.Stream, error
 	if resp.StatusCode != http.StatusOK {
 		return nil, c.readAPIError(resp)
 	}
-	return newStream(ctx, newIdleBody(resp.Body, c.idleTimeout)), nil
+	return newStream(ctx, newIdleBody(resp.Body, c.idleTimeout), resp.Header.Get("Content-Type")), nil
 }
 
 func (c *Client) post(ctx context.Context, body []byte) (*http.Response, error) {

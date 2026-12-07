@@ -73,6 +73,53 @@ func TestStreamHTTPStatus(t *testing.T) {
 	}
 }
 
+// TestStreamExpectsSSE checks a 200 whose body is not an event stream: the error
+// says an SSE stream was expected and names the Content-Type, instead of a bare
+// "unexpected EOF". It stays a retryable *llm.StreamError, like the truncated
+// stream it used to look like.
+func TestStreamExpectsSSE(t *testing.T) {
+	body, err := os.ReadFile("testdata/error_402.json") // a recorded plain-JSON body
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name, contentType, wantCT string
+		body                      []byte
+	}{
+		{"JSON body", "application/json", "application/json", body},
+		{"JSON body without a declared type", "", "", body},
+		{"empty body with a JSON content type", "application/json", "application/json", nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var hdr http.Header
+			if tt.contentType != "" {
+				hdr = http.Header{"Content-Type": {tt.contentType}}
+			}
+			srv, calls := serveStatus(t, http.StatusOK, hdr, tt.body)
+			s, err := New(srv.URL, "k").Stream(context.Background(), llm.Request{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			ch, err := s.Next()
+			var se *llm.StreamError
+			if !errors.As(err, &se) || !se.Retryable {
+				t.Fatalf("Next = %+v, %v; want a retryable *llm.StreamError", ch, err)
+			}
+			if !strings.Contains(err.Error(), "expected an SSE stream") {
+				t.Errorf("err = %q, want it to say an SSE stream was expected", err)
+			}
+			if tt.wantCT != "" && !strings.Contains(err.Error(), tt.wantCT) {
+				t.Errorf("err = %q, want it to name the Content-Type %q", err, tt.wantCT)
+			}
+			if calls.Load() != 1 {
+				t.Errorf("calls = %d, want 1", calls.Load())
+			}
+		})
+	}
+}
+
 func TestClientStreamOK(t *testing.T) {
 	sse, err := os.ReadFile("testdata/text.sse")
 	if err != nil {

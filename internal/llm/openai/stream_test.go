@@ -1,6 +1,7 @@
 package openai
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -12,13 +13,11 @@ import (
 	"github.com/edunavata/torno/internal/llm"
 )
 
-func drain(t *testing.T, file string) ([]llm.Chunk, error) {
+// drainStream reads the chunks of body. contentType is the one of the response,
+// named in the error of a body that is not an event stream.
+func drainStream(t *testing.T, body io.ReadCloser, contentType string) ([]llm.Chunk, error) {
 	t.Helper()
-	f, err := os.Open("testdata/" + file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := newStream(context.Background(), f)
+	s := newStream(context.Background(), body, contentType)
 	defer s.Close()
 	var out []llm.Chunk
 	for {
@@ -31,6 +30,15 @@ func drain(t *testing.T, file string) ([]llm.Chunk, error) {
 		}
 		out = append(out, c)
 	}
+}
+
+func drain(t *testing.T, file string) ([]llm.Chunk, error) {
+	t.Helper()
+	f, err := os.Open("testdata/" + file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return drainStream(t, f, "")
 }
 
 func TestStreamOK(t *testing.T) {
@@ -125,5 +133,47 @@ func TestStreamContentFilterNotRetryable(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "content filter") || len(got) != 1 {
 		t.Errorf("err = %v, chunks = %+v", err, got)
+	}
+}
+
+// TestStreamSSEFirstLine checks that a body declared as an event stream is
+// parsed whatever its first line is: every SSE field starts a stream, not only
+// "data:".
+func TestStreamSSEFirstLine(t *testing.T) {
+	const chunk = `data: {"choices":[{"delta":{"content":"hi"},"finish_reason":"stop"}]}`
+	tests := []struct{ name, body string }{
+		{"retry field", "retry: 3000\n\n" + chunk + "\n\n"},
+		{"id field", "id: 1\n" + chunk + "\n\n"},
+		{"retry field without a colon", "retry\n\n" + chunk + "\n\n"},
+		{"comment keep-alive", ": keep-alive\n\n" + chunk + "\n\n"},
+	}
+	want := []llm.Chunk{{Text: "hi"}, {FinishReason: llm.FinishStop}}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := drainStream(t, io.NopCloser(strings.NewReader(tt.body)), "text/event-stream")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("got %+v\nwant %+v", got, want)
+			}
+		})
+	}
+}
+
+// TestStreamJSONBodyNotSSE checks that a body that is not an event stream still
+// fails with the same error, whatever the first line looks like.
+func TestStreamJSONBodyNotSSE(t *testing.T) {
+	body, err := os.ReadFile("testdata/error_402.json") // a recorded plain-JSON body
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = drainStream(t, io.NopCloser(bytes.NewReader(body)), "application/json")
+	var se *llm.StreamError
+	if !errors.As(err, &se) || !se.Retryable {
+		t.Fatalf("err = %v, want a retryable *llm.StreamError", err)
+	}
+	if !strings.Contains(err.Error(), "expected an SSE stream") || !strings.Contains(err.Error(), "application/json") {
+		t.Errorf("err = %v, want the SSE error naming the Content-Type", err)
 	}
 }

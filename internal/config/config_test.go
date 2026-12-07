@@ -107,6 +107,35 @@ func TestInvalid(t *testing.T) {
 	}
 }
 
+// TestMaxRetriesRequired checks that a provider without max_retries is
+// reported as missing the required field, not as a negative value: the field
+// has no default, so a new provider must state it.
+func TestMaxRetriesRequired(t *testing.T) {
+	const provider = "[providers.mine]\nbase_url = \"http://x\"\napi_key_env = \"K\"\n"
+	tests := []struct {
+		name, body, wantErr string
+	}{
+		{"missing", provider, `config: provider "mine": max_retries is required (0 or more)`},
+		{"negative", provider + "max_retries = -1\n", `config: provider "mine": max_retries must be >= 0`},
+		{"zero allowed", provider + "max_retries = 0\n", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := write(t, t.TempDir(), "c.toml", tt.body)
+			_, err := load(p, noProject)
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("err = %v, want none", err)
+				}
+				return
+			}
+			if err == nil || err.Error() != tt.wantErr {
+				t.Fatalf("err = %v, want %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
 func TestAPIKey(t *testing.T) {
 	p := Provider{APIKeyEnv: "TORNO_TEST_KEY"}
 	t.Setenv("TORNO_TEST_KEY", "")

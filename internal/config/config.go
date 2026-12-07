@@ -373,7 +373,10 @@ func (c *Config) validate() error {
 		if p.BaseURL == "" || p.APIKeyEnv == "" {
 			return fmt.Errorf("config: provider %q needs base_url and api_key_env", name)
 		}
-		if p.MaxRetries == nil || *p.MaxRetries < 0 {
+		if p.MaxRetries == nil {
+			return fmt.Errorf("config: provider %q: max_retries is required (0 or more)", name)
+		}
+		if *p.MaxRetries < 0 {
 			return fmt.Errorf("config: provider %q: max_retries must be >= 0", name)
 		}
 	}

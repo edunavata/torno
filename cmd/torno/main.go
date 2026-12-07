@@ -109,6 +109,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return setupFail(ctx, stdout, f.format, f.prompt, init, fmt.Errorf("state dir: %w", err))
 	}
 	sessDir := session.Dir(filepath.Join(state, "sessions"), cwd)
+	if err := mkdirState(sessDir, 0o700); err != nil {
+		return setupFail(ctx, stdout, f.format, f.prompt, init, err)
+	}
 	sessionID, err := findSession(sessDir, cwd, f.resume, f.cont)
 	if err != nil {
 		return setupFail(ctx, stdout, f.format, f.prompt, init, err)
@@ -216,8 +219,8 @@ func parseArgs(args []string) (options, error) {
 	return o, nil
 }
 
-// helpText is the usage of torno. Its two %s are the default model and the
-// user config path.
+// helpText is the usage of torno. Its three %s are the default model, the user
+// config path and the state directory.
 const helpText = `torno: a coding agent.
 
 usage:
@@ -236,7 +239,7 @@ Task and session:
 Safety and budget:
   --permission-mode MODE  plan, ask or edit (default: from config)
   --allow RULE            allow RULE without asking, e.g. "Bash(go test *)" (repeatable)
-  --add-dir DIR          also let read, glob, grep and read-only bash commands read DIR (repeatable)
+  --add-dir DIR           also let read, glob, grep and read-only bash commands read DIR (repeatable)
   --max-turns N           model calls per run (default: max_turns from config)
   --max-cost USD          dollar budget per run (default: max_cost from config, else unlimited)
 
@@ -258,7 +261,8 @@ Exit codes:
   64   usage error
   130  cancelled (SIGINT, SIGTERM)
 
-User config: %s
+User config: %s ($XDG_CONFIG_HOME/torno/config.toml)
+State: %s ($XDG_STATE_HOME/torno: sessions and logs)
 `
 
 // printHelp writes the usage of torno to w.
@@ -268,7 +272,11 @@ func printHelp(w io.Writer) {
 	if user == "" {
 		user = "~/.config/torno/config.toml"
 	}
-	fmt.Fprintf(w, helpText, defaultModelText(cwd), user)
+	state, err := stateDir()
+	if err != nil {
+		state = "~/.local/state/torno"
+	}
+	fmt.Fprintf(w, helpText, defaultModelText(cwd), user, state)
 }
 
 // defaultModelText describes the model used without --model: the alias and its
@@ -687,8 +695,8 @@ func setupLogging(sessionID string, debug bool) (func(), error) {
 		return func() {}, nil // no home: stderr only
 	}
 	dir = filepath.Join(dir, "logs")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return nil, fmt.Errorf("log dir: %w", err)
+	if err := mkdirState(dir, 0o755); err != nil {
+		return nil, err
 	}
 	f, err := os.OpenFile(filepath.Join(dir, sessionID+".jsonl"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {

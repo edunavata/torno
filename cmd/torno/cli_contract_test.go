@@ -87,6 +87,43 @@ func TestHelpListsAllExitCodes(t *testing.T) {
 	}
 }
 
+// TestHelpNamesConfigAndStateEnv checks that --help says where the user config
+// and the state live, naming the variable that moves each of them, and that the
+// --add-dir description starts where the other descriptions of its block do.
+func TestHelpNamesConfigAndStateEnv(t *testing.T) {
+	home, state := t.TempDir(), t.TempDir()
+	setHome(t, home)
+	t.Setenv("XDG_STATE_HOME", state)
+	var out strings.Builder
+	printHelp(&out)
+	help := out.String()
+	for _, want := range []string{
+		"XDG_CONFIG_HOME", home + "/.config/torno/config.toml",
+		"XDG_STATE_HOME", filepath.Join(state, "torno"),
+	} {
+		if !strings.Contains(help, want) {
+			t.Errorf("help does not contain %q:\n%s", want, help)
+		}
+	}
+
+	// column is where the description of the line starting with prefix begins.
+	column := func(prefix string) int {
+		i := strings.Index(help, prefix)
+		if i < 0 {
+			t.Fatalf("help does not list %q", prefix)
+		}
+		line, _, _ := strings.Cut(help[i:], "\n")
+		rest := strings.TrimLeft(line[len(prefix):], " ")
+		return len(line) - len(rest)
+	}
+	want := column("  --permission-mode MODE")
+	for _, prefix := range []string{"  --max-turns N", "  --max-cost USD", "  --add-dir DIR"} {
+		if got := column(prefix); got != want {
+			t.Errorf("%q description at column %d, other flags at %d:\n%s", prefix, got, want, help)
+		}
+	}
+}
+
 // TestSetupErrorPrintsResultObject checks that a failure after flag parsing is
 // reported like the end of a run: the machine-readable formats print the result
 // object and the exit code is 1.
