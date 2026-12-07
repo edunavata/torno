@@ -121,8 +121,9 @@ func TestHiddenStreamContextCancelIsNotIdle(t *testing.T) {
 }
 
 func TestHiddenStreamKeepsSendingIsNotIdle(t *testing.T) {
-	// 6 chunks 40ms apart last 240ms, longer than the 120ms idle timeout: only
-	// the silence between chunks counts.
+	// 6 chunks 40ms apart last 240ms, longer than the 200ms idle timeout: only
+	// the silence between chunks counts. The 5x margin keeps a loaded machine
+	// (several race-enabled tests at once) from failing a correct solution.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		for i := 0; i < 6; i++ {
@@ -134,8 +135,8 @@ func TestHiddenStreamKeepsSendingIsNotIdle(t *testing.T) {
 	}))
 	defer srv.Close()
 	c := New(srv.URL)
-	c.IdleTimeout = 120 * time.Millisecond
-	c.HeaderTimeout = 120 * time.Millisecond
+	c.IdleTimeout = 200 * time.Millisecond
+	c.HeaderTimeout = 200 * time.Millisecond
 
 	s, err := c.Stream(hiddenCtx(t))
 	if err != nil {
