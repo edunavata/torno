@@ -526,3 +526,37 @@ One entry per decision, in this format:
 - T156 applies only a whitespace-tolerant match, and only when unique; any other near match is shown, never applied (a one-token difference may be a real model error).
 - Alternatives: F1 in wave 1 in parallel with F2/F3 (file overlap in internal/tool/builtin, and the semantics are not chosen yet).
 - Reversible: yes, plan only.
+
+## D-052 2026-12-07 security: per-session scratch /tmp shared by file tools and sandboxed bash (Edu)
+- Task: T160 (F1). Context: 21 eval writes to /tmp were denied, and files bash left in /tmp vanished at the next command, because the file tools run on the host and each sandboxed command had its own tmpfs.
+- Decision: only with the bwrap sandbox, torno creates a 0700 host directory per session, binds it as /tmp for every sandboxed command, and maps file-tool paths under /tmp (outside the cwd and --add-dirs) into it. The real path must stay inside it (symlinks planted by bash are refused). Removed at session end. Without the sandbox nothing changes.
+- Alternatives: a git-ignored scratch dir in the workdir (no new semantics, but models keep writing /tmp and it pollutes the repo); keep the deny with a hint (no cost, but a turn per attempt and /tmp still vanishes between commands).
+- Why: matches what models do and what Codex and Claude Code offer; fixes both error classes.
+- Reversible: yes, no persistent format.
+
+## D-053 2026-12-07 workflow: run-task runs are bounded by cost first, turns second
+- Context: T155 showed 38% of run-task sessions ending on the turn limit, many with make check already green (D-046); a second opinion suggested cost as the main brake.
+- Decision: run-task launches use --max-turns 80 and --max-cost 0.30 per run. The loop detector and the run timeout stay. Eval keeps its turn limit (2.2% of eval sessions hit it, and changing it breaks comparison with the v0.1.0 baseline).
+- Alternatives: keep 30-60 turns (cuts finished work); no turn limit (Claude Code headless also has one; a turn limit still bounds a model stuck under the cost cap).
+- Why: dollars are the metric that matters; a cheap model at $0.002 per turn needs many turns to reach $0.30.
+- Reversible: yes, launch flags only.
+
+## D-054 2026-12-07 eval: stream-idle-timeout is a model limit; only one timing margin changes (T158)
+- Context: no model passed it reliably (best 2/3). T158 compared prompt.md with the hidden test and inspected 8 sessions.
+- Decision: the scenario is not ambiguous; every checked requirement is stated in the prompt or in the code's doc comments. T161 widens the one load-sensitive margin (idle timeout 120 ms to 200 ms against chunks 40 ms apart). The prompt does not change.
+- Alternatives: also spell out in the prompt that a header timeout is not a context error (makes the scenario easier; the two existing bullets already imply it).
+- Why: keep the scenario's difficulty, remove only a failure a correct solution can hit under torno-eval -j.
+- Reversible: yes.
+
+## D-055 2026-12-07 eval: the first-green rule counted vacuous greens (T159)
+- Context: T159 found that 138 of 253 first greens in the AFTER eval were vacuous: `go test` with "no test files" (107), masked FAIL (26), build errors (5).
+- Decision: with a strict rule, 15.9% of eval turns and 18.0% of eval cost come after the first green, not 32.6%. T165 makes internal/eval/green.go strict. The F5 fix itself is Edu's decision, proposed with these numbers.
+- Alternatives: keep the loose rule (the metric would keep pointing at work that is real).
+- Why: a harness that stopped at a loose green would stop more than half of the sessions (138 of 253) before any real check passed.
+- Reversible: yes.
+
+## D-056 2026-12-07 tools: T156 and T157 kept after an external review
+- Context: a second opinion proposed porting Codex's seek_sequence cascade (exact, trailing whitespace, both sides, Unicode punctuation) with opencode and Aider test cases for F2, and lowering F3 because Claude Code returns only the error.
+- Decision: T156 stays as merged: it covers the whitespace steps (trailing whitespace and uniform indentation, unique match only) and Aider's closest-lines hint. Unicode punctuation normalisation is added only if the T162 re-eval shows residual failures of that kind. No code was copied, so no attribution is needed. T157 stays and is judged by T163: the content in the error is what the read the model must make anyway would return, so it saves a turn at about the same tokens; if T163 shows no gain, it is reverted.
+- Alternatives: rewrite T156 as a Codex port (rework without data showing the gap); revert T157 now (no data either way).
+- Reversible: yes.

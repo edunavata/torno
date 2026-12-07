@@ -248,14 +248,15 @@ Later:
 ## F. Friction (docs/plan-friction.md)
 
 Wave 1 (parallel):
-* [ ] T156 edit: on old_string not found, return the closest lines; tolerant match only for whitespace and only if unique (F2). N1, torno.
-* [ ] T157 builtin: read-before-write error carries the file content and marks it read (F3). N1, torno.
-* [ ] T158 study: is the stream-idle-timeout scenario ambiguous? (F6). N0, torno.
-* [ ] T159 measure: turns and cost after the first green check, per scenario and model (F5; the fix is Edu's decision). N0, torno.
+* [x] T156 edit: on old_string not found, return the closest lines; tolerant match only for whitespace and only if unique (F2). N1, torno.
+* [x] T157 builtin: read-before-write error carries the file content and marks it read (F3). N1, torno.
+* [x] T158 study: is the stream-idle-timeout scenario ambiguous? (F6). N0, torno.
+* [x] T159 measure: turns and cost after the first green check, per scenario and model (F5; the fix is Edu's decision). N0, torno.
 
 Wave 1b:
 * [ ] T160 scratch /tmp for file tools and sandboxed bash, semantics chosen by Edu (F1, after T156, T157). N2, Sonnet.
-* [ ] T161 eval: fix stream-idle-timeout, only if T158 finds it ambiguous (F6). N0, torno.
+* [x] T161 eval: stream-idle-timeout: widen the one load-sensitive timing margin (T158 verdict: model limit, not ambiguous) (F6). N0, torno.
+* [x] T165 eval: turns_after_green ignores vacuous greens (no test files, masked FAIL, build errors). N1, torno.
 
 Wave 2:
 * [ ] T120 shell: seccomp filter inside bwrap: AF_UNIX, io_uring, namespaces, mount (F4, D-031, after T160). N2, Sonnet.

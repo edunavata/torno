@@ -95,6 +95,31 @@ sequenceDiagram
 - **End record:** `agent/agent.go` `endRecord` and `session/session.go` `End` hold the same JSON: reason, turns, the model that answered, `cost_usd`, input/output/cached token totals, `denials`, `tool_errors` and `compactions`. Denials are a subset of the tool errors.
 - **Setup and exit codes:** a setup error after flag parsing goes through `headless.Fail` (`cmd/torno/main.go` `setupFail`): the result object of the format in `json` and `stream-json`, exit 1. A bad `--resume`/`--continue` is decided before anything is read (`checkResumeFlags`) and exits 64; a signal that lands before the agent is built is reported as a cancelled run, exit 130.
 
+### Edit and write failures (milestone F)
+
+```mermaid
+flowchart TD
+    edit["edit: path, old_string, new_string"] --> read["read the file (real path)"]
+    read --> verify{"session read it and it is unchanged?"}
+    verify -->|no| verr["error: reason + current content, formatted like read; file marked as read"]
+    verify -->|yes| count{"exact match count"}
+    count -->|1| apply["replace and write"]
+    count -->|"more than 1, replace_all"| apply
+    count -->|"more than 1, no replace_all"| multi["error: N matches, add context or replace_all"]
+    count -->|0| style{"matches after retrying in the file's line-ending style?"}
+    style -->|"yes: 1 match, or replace_all"| apply
+    style -->|"yes: more than 1, no replace_all"| multi
+    style -->|no| tolerant{"exactly one whitespace-tolerant region?"}
+    tolerant -->|yes| applyT["replace; the file's indentation is kept"]
+    tolerant -->|no| nf["error: not found + note if new_string already occurs + closest lines (ratio >= 0.6)"]
+```
+
+- The check is `FileState.verify` (`filestate.go`): it holds a SHA-256 of every file the session read, and refuses a change to a file never read or changed since. The failure carries the current content in the read format and records the new hash, so the model can retry without another read.
+- Exact matching preserves the file's line endings: when `old_string` is not found as sent, it is retried in the file's dominant style (CRLF or LF; `edit.go`, `isCRLF`/`toStyle`).
+- A whitespace-tolerant match (`similar.go` `findTolerant`) ignores trailing whitespace and one uniform indentation difference, and is applied only when exactly one region matches; the replacement is re-indented to the file.
+- Otherwise `editNotFound` (`similar.go`) returns an error that says whether `new_string` already appears and shows the window closest to `old_string`, with a similarity of at least 0.6, bounded by file and `old_string` size and by the number of windows scored.
+- write shares the read-before-write check and the line-ending style; a file that does not exist skips the check and is created, with its parent directories.
+
 ## Permissions and sandbox (today)
 
 ```mermaid
