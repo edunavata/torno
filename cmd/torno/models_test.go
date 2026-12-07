@@ -362,7 +362,7 @@ func TestModelsBadFlagPrintsOnce(t *testing.T) {
 func TestModelsConfigLayers(t *testing.T) {
 	home := t.TempDir()
 	project := t.TempDir()
-	t.Setenv("HOME", home)
+	setHome(t, home)
 	writeTestFile(t, filepath.Join(home, ".config", "torno", "config.toml"),
 		"[models.from-user]\nprovider = \"openrouter\"\nid = \"a/b\"\n")
 	writeTestFile(t, filepath.Join(project, ".torno", "config.toml"),
@@ -393,7 +393,7 @@ func TestModelsConfigLayers(t *testing.T) {
 // alias of the config shows up in the row of the model it points to.
 func TestModelsUsesCache(t *testing.T) {
 	home, cache := t.TempDir(), t.TempDir()
-	t.Setenv("HOME", home)
+	setHome(t, home)
 	t.Setenv("XDG_CACHE_HOME", cache)
 	writeTestFile(t, filepath.Join(home, ".config", "torno", "config.toml"),
 		"[models.mine]\nprovider = \"openrouter\"\nid = \"acme/only-mine\"\n")
@@ -433,6 +433,14 @@ func TestModelsUsesCache(t *testing.T) {
 	if layers["mine"] != layerUser || layers["coder"] != layerDefault || layers["gemma-free"] != layerDefault {
 		t.Errorf("layers = %v", layers)
 	}
+}
+
+// setHome points HOME at home and clears XDG_CONFIG_HOME, so the user config is
+// read from home/.config whatever the environment of the test run.
+func setHome(t *testing.T, home string) {
+	t.Helper()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", "")
 }
 
 // writeTestFile writes a file, creating its directory.

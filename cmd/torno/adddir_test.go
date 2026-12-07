@@ -21,7 +21,7 @@ import (
 // the resolved directories kept in buildOpts for build to hand over.
 func TestAddDirFlag(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setHome(t, home)
 	refs := filepath.Join(home, "refs")
 	abs := t.TempDir()
 	if err := os.MkdirAll(refs, 0o755); err != nil {
@@ -55,7 +55,7 @@ func TestAddDirFlag(t *testing.T) {
 // value, exit 64, and no session directory created.
 func TestAddDirUsageErrors(t *testing.T) {
 	home, state := t.TempDir(), t.TempDir()
-	t.Setenv("HOME", home)
+	setHome(t, home)
 	t.Setenv("XDG_STATE_HOME", state)
 	t.Setenv("OPENROUTER_API_KEY", "")
 	file := filepath.Join(t.TempDir(), "file")
@@ -88,7 +88,7 @@ func TestAddDirUsageErrors(t *testing.T) {
 }
 
 func TestHelpListsAddDir(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	setHome(t, t.TempDir())
 	var stdout, stderr strings.Builder
 	if got := run([]string{"-h"}, &stdout, &stderr); got != headless.ExitOK {
 		t.Fatalf("run(-h) = %d, want 0", got)

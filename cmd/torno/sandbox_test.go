@@ -30,7 +30,7 @@ func needBwrap(t *testing.T) {
 // defaults and not the config of the user running them.
 func sandboxHome(t *testing.T) {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir())
+	setHome(t, t.TempDir())
 }
 
 // sandboxRun runs `torno sandbox -- argv...` and returns the exit code, stdout
@@ -94,7 +94,7 @@ func TestSandboxNoNetwork(t *testing.T) {
 
 func TestSandboxOffRefuses(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setHome(t, home)
 	path := filepath.Join(home, ".config", "torno", "config.toml")
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)

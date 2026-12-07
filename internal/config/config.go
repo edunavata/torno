@@ -115,17 +115,17 @@ func (p Provider) APIKey() (string, error) {
 // The project file is untrusted: see checkProject for what it may set.
 func Load(projectDir string) (*Config, error) {
 	var paths []string
-	if p := userConfigPath(); p != "" {
+	if p := UserPath(); p != "" {
 		paths = append(paths, p)
 	}
 	paths = append(paths, filepath.Join(projectDir, ".torno", "config.toml"))
 	return load(paths...)
 }
 
-// userConfigPath is $XDG_CONFIG_HOME/torno/config.toml, or
+// UserPath is the user config file: $XDG_CONFIG_HOME/torno/config.toml, or
 // ~/.config/torno/config.toml when XDG_CONFIG_HOME is unset. It returns "" when
 // neither is set.
-func userConfigPath() string {
+func UserPath() string {
 	if dir := os.Getenv("XDG_CONFIG_HOME"); dir != "" {
 		return filepath.Join(dir, "torno", "config.toml")
 	}

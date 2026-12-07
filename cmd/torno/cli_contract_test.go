@@ -10,7 +10,7 @@ import (
 
 func TestVersionFlag(t *testing.T) {
 	// No config and no credentials: point HOME at an empty dir and unset the key.
-	t.Setenv("HOME", t.TempDir())
+	setHome(t, t.TempDir())
 	t.Setenv("OPENROUTER_API_KEY", "")
 	for _, args := range [][]string{{"--version"}, {"-V"}} {
 		var stdout, stderr strings.Builder
@@ -50,7 +50,7 @@ func TestVersionFlag(t *testing.T) {
 
 func TestHelpListsAllExitCodes(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setHome(t, home)
 	var stdout, stderr strings.Builder
 	if got := run([]string{"-h"}, &stdout, &stderr); got != headless.ExitOK {
 		t.Fatalf("run(-h) = %d, want 0", got)
@@ -84,7 +84,7 @@ func TestHelpListsAllExitCodes(t *testing.T) {
 // non-flag word, so `torno -p "task" extra` would silently ignore "extra").
 // Both are usage errors naming the argument, and neither touches the model.
 func TestStrayArgumentAfterPromptIsUsageError(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	setHome(t, t.TempDir())
 	t.Setenv("OPENROUTER_API_KEY", "")
 	tests := []struct {
 		name string

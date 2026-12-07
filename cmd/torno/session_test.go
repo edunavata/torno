@@ -214,7 +214,7 @@ func TestPickShell(t *testing.T) {
 
 func TestCompactThresholdReachesAgent(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setHome(t, home)
 	path := filepath.Join(home, ".config", "torno", "config.toml")
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
@@ -250,7 +250,7 @@ func TestCompactThresholdReachesAgent(t *testing.T) {
 
 func TestMaxTurnsFlagOverrides(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setHome(t, home)
 	path := filepath.Join(home, ".config", "torno", "config.toml")
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
@@ -278,7 +278,7 @@ func TestMaxTurnsFlagOverrides(t *testing.T) {
 
 func TestMaxCostFlag(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setHome(t, home)
 	path := filepath.Join(home, ".config", "torno", "config.toml")
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)

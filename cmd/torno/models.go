@@ -224,11 +224,7 @@ func catalogList(cfg *config.Config) (func(context.Context, bool) ([]catalog.Ent
 // configPaths returns the user and the project config file, the same two that
 // config.Load merges.
 func configPaths(cwd string) (user, project string) {
-	project = filepath.Join(cwd, ".torno", "config.toml")
-	if home, err := os.UserHomeDir(); err == nil {
-		user = filepath.Join(home, ".config", "torno", "config.toml")
-	}
-	return user, project
+	return config.UserPath(), filepath.Join(cwd, ".torno", "config.toml")
 }
 
 // configLayers reports the layer that defined each model alias: the project file

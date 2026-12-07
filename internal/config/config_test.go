@@ -446,8 +446,8 @@ func TestUserConfigPath(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv("XDG_CONFIG_HOME", tt.xdg)
 			t.Setenv("HOME", tt.home)
-			if got := userConfigPath(); got != tt.want {
-				t.Errorf("userConfigPath() = %q, want %q", got, tt.want)
+			if got := UserPath(); got != tt.want {
+				t.Errorf("UserPath() = %q, want %q", got, tt.want)
 			}
 		})
 	}
