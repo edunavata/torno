@@ -226,7 +226,7 @@ func TestReasoningEffort(t *testing.T) {
 
 func TestPermissionsLayers(t *testing.T) {
 	dir := t.TempDir()
-	user := write(t, dir, "user.toml", "[permissions]\nmode = \"acceptEdits\"\nallow = [\"Bash(git push *)\"]\n")
+	user := write(t, dir, "user.toml", "[permissions]\nmode = \"edit\"\nallow = [\"Bash(git push *)\"]\n")
 	proj := write(t, dir, "proj.toml", "[permissions]\nmode = \"plan\"\ndeny = [\"Bash(git push *)\"]\nask = [\"Edit\"]\n")
 	tests := []struct {
 		name     string
@@ -236,8 +236,8 @@ func TestPermissionsLayers(t *testing.T) {
 		ask      int
 		deny     int
 	}{
-		{"defaults", nil, "default", 0, 0, 0},
-		{"user", []string{user, noProject}, "acceptEdits", 1, 0, 0},
+		{"defaults", nil, "ask", 0, 0, 0},
+		{"user", []string{user, noProject}, "edit", 1, 0, 0},
 		{"lists concatenate, last mode wins", []string{user, proj}, "plan", 1, 1, 1},
 	}
 	for _, tc := range tests {
@@ -275,8 +275,8 @@ func TestProjectLayer(t *testing.T) {
 		{"sandbox", "sandbox = \"off\"\n", "may not set sandbox"},
 		{"sandbox_network", "sandbox_network = true\n", "may not set sandbox_network"},
 		{"permissions allow", "[permissions]\nallow = [\"Bash(*)\"]\n", "permissions.allow"},
+		{"mode edit", "[permissions]\nmode = \"edit\"\n", "permissions.mode"},
 		{"mode bypass", "[permissions]\nmode = \"bypass\"\n", "permissions.mode"},
-		{"mode acceptEdits", "[permissions]\nmode = \"acceptEdits\"\n", "permissions.mode"},
 		{"redefined default alias", "[models.glm-flash]\nprovider = \"openrouter\"\nid = \"x/y\"\n", "models.glm-flash"},
 		{"redefined user alias", "[models.mine-x]\nprovider = \"mine\"\nid = \"x/y\"\n", "models.mine-x"},
 		{"reasoning_effort", "[models.new]\nprovider = \"openrouter\"\nid = \"x/y\"\nreasoning_effort = \"high\"\n", "models.new.reasoning_effort"},

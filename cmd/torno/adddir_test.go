@@ -117,7 +117,7 @@ func TestNewCheckerAddDir(t *testing.T) {
 		in, _ := json.Marshal(map[string]string{"command": cmd})
 		return llm.ToolCall{ID: "1", Name: "bash", Input: in}
 	}
-	c, err := newChecker(reg, cwd, config.Permissions{}, "", nil, []string{add})
+	c, err := newChecker(reg, cwd, config.Permissions{}, permission.ModeAsk, false, nil, []string{add})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +127,7 @@ func TestNewCheckerAddDir(t *testing.T) {
 	if got := c.Check(call("cat " + filepath.Join(other, "f"))).Kind; got != permission.Ask {
 		t.Errorf("cat outside --add-dir = %v, want Ask", got)
 	}
-	if _, err := newChecker(reg, cwd, config.Permissions{}, "", nil,
+	if _, err := newChecker(reg, cwd, config.Permissions{}, permission.ModeAsk, false, nil,
 		[]string{filepath.Join(add, "nope")}); err == nil {
 		t.Error("a missing --add-dir directory was accepted")
 	}

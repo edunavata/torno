@@ -834,33 +834,17 @@ func TestRunPassesDefaultTornoArgs(t *testing.T) {
 	}
 }
 
-// TestDefaultTornoArgsAllowAskScript checks that the eval defaults let the
-// stdin-prompt scenario run the script it just wrote, and that the rule stays
-// as narrow as ask.sh (D-029).
-func TestDefaultTornoArgsAllowAskScript(t *testing.T) {
-	tests := []struct {
-		name string
-		args []string
-		want bool
-	}{
-		{"allow ask.sh", []string{"--allow", "Bash(bash ask.sh *)"}, true},
-		{"acceptEdits", []string{"--permission-mode", "acceptEdits"}, true},
-		{"no Bash(bash *)", []string{"Bash(bash *)"}, false},
-		{"no Bash(*)", []string{"Bash(*)"}, false},
+// TestDefaultTornoArgsEdit checks that the eval defaults run the edit profile
+// and pass no --allow rule: the sandbox bounds bash and D-029's allow list is
+// gone (D-030).
+func TestDefaultTornoArgsEdit(t *testing.T) {
+	if !consecutive(defaultTornoArgs, []string{"--permission-mode", "edit"}) {
+		t.Errorf("defaultTornoArgs = %q, want the pair --permission-mode edit", defaultTornoArgs)
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := consecutive(defaultTornoArgs, tt.args)
-			if tt.want {
-				if !got {
-					t.Errorf("defaultTornoArgs = %q, want it to contain the pair %q", defaultTornoArgs, tt.args)
-				}
-				return
-			}
-			if got {
-				t.Errorf("defaultTornoArgs = %q, want it to contain no entry %q", defaultTornoArgs, tt.args[0])
-			}
-		})
+	for _, arg := range defaultTornoArgs {
+		if arg == "--allow" || strings.HasPrefix(arg, "--allow=") {
+			t.Errorf("defaultTornoArgs = %q, want no --allow rule", defaultTornoArgs)
+		}
 	}
 }
 

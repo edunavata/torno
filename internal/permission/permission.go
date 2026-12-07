@@ -29,16 +29,28 @@ const (
 	ModeEdit Mode = "edit" // edits run inside the working directory
 )
 
-// ParseMode validates a mode name; the empty string means default. The three
-// profile names are accepted next to the old mode names, which still work.
+// ParseMode validates a profile name: plan, ask or edit. The empty string
+// means ask. The old mode names (default, acceptEdits, bypass) are an error
+// naming the profiles (D-033).
 func ParseMode(s string) (Mode, error) {
 	switch m := Mode(s); m {
 	case "":
-		return ModeDefault, nil
-	case ModeDefault, ModeAcceptEdits, ModePlan, ModeBypass, ModeAsk, ModeEdit:
+		return ModeAsk, nil
+	case ModePlan, ModeAsk, ModeEdit:
 		return m, nil
 	}
-	return "", fmt.Errorf("unknown permission mode %q", s)
+	return "", fmt.Errorf("unknown permission mode %q: use plan, ask or edit", s)
+}
+
+// validMode reports whether mode is one New understands: the three profiles of
+// the permission model v2 plus the old modes, which still run unchanged until
+// T134 deletes them. ParseMode is the user-facing check and rejects those.
+func validMode(mode Mode) bool {
+	switch mode {
+	case "", ModeDefault, ModeAcceptEdits, ModeBypass, ModePlan, ModeAsk, ModeEdit:
+		return true
+	}
+	return false
 }
 
 // Kind is the answer of a check.
@@ -203,8 +215,8 @@ type Checker struct {
 // an error. sandboxed says a bash command runs in a sandbox whose network is
 // off, where the sandbox and not the parser is the boundary.
 func New(mode Mode, sandboxed bool, tools *tool.Registry, root string, layers ...Rules) (*Checker, error) {
-	if _, err := ParseMode(string(mode)); err != nil {
-		return nil, err
+	if !validMode(mode) {
+		return nil, fmt.Errorf("unknown permission mode %q", mode)
 	}
 	c := &Checker{mode: mode, sandboxed: sandboxed, tools: tools, root: root, realRoot: realPath(root, 0)}
 	for _, l := range layers {

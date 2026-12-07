@@ -3,6 +3,7 @@ package permission
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/edunavata/torno/internal/llm"
@@ -114,13 +115,33 @@ func TestNewErrors(t *testing.T) {
 }
 
 func TestParseMode(t *testing.T) {
-	for in, want := range map[string]Mode{"": ModeDefault, "plan": ModePlan, "acceptEdits": ModeAcceptEdits, "bypass": ModeBypass, "ask": ModeAsk, "edit": ModeEdit} {
+	for in, want := range map[string]Mode{"": ModeAsk, "plan": ModePlan, "ask": ModeAsk, "edit": ModeEdit} {
 		if got, err := ParseMode(in); err != nil || got != want {
 			t.Errorf("ParseMode(%q) = %q, %v", in, got, err)
 		}
 	}
-	if _, err := ParseMode("x"); err == nil {
-		t.Error("want error")
+	// The old names are gone (D-033) and the error says which profiles to use.
+	for _, old := range []string{"default", "acceptEdits", "bypass", "x"} {
+		_, err := ParseMode(old)
+		if err == nil {
+			t.Errorf("ParseMode(%q) accepted an old mode name", old)
+			continue
+		}
+		for _, want := range []string{old, "plan", "ask", "edit"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("ParseMode(%q) error %q does not name %q", old, err, want)
+			}
+		}
+	}
+}
+
+// TestNewAcceptsOldModes pins the boundary of T134: New still takes the old
+// modes, which callers and tests build directly, while ParseMode rejects them.
+func TestNewAcceptsOldModes(t *testing.T) {
+	for _, mode := range []Mode{ModeDefault, ModeAcceptEdits, ModeBypass, ModePlan, ModeAsk, ModeEdit} {
+		if _, err := New(mode, false, registry(t), root); err != nil {
+			t.Errorf("New(%q) = %v, want the mode accepted", mode, err)
+		}
 	}
 }
 

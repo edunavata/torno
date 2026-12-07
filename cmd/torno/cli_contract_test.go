@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -281,6 +282,28 @@ func TestStrayArgumentAfterPromptIsUsageError(t *testing.T) {
 				t.Errorf("stdout = %q, want empty", stdout.String())
 			}
 		})
+	}
+}
+
+// TestPermissionModeUsageError checks that a --permission-mode that is not a
+// profile is refused before anything else runs: exit 64, one error line naming
+// the profiles (D-033), and nothing on stdout.
+func TestPermissionModeUsageError(t *testing.T) {
+	setHome(t, t.TempDir())
+	t.Setenv("OPENROUTER_API_KEY", "")
+	for _, mode := range []string{"default", "acceptEdits", "bypass", "x"} {
+		var stdout, stderr strings.Builder
+		args := []string{"-p", "task", "--permission-mode", mode}
+		if got := run(args, &stdout, &stderr); got != headless.ExitUsage {
+			t.Errorf("run(%q) = %d, want 64; stderr: %s", args, got, stderr.String())
+		}
+		want := fmt.Sprintf("torno: unknown permission mode %q: use plan, ask or edit\nrun 'torno -h' for usage\n", mode)
+		if stderr.String() != want {
+			t.Errorf("run(%q) stderr = %q, want %q", args, stderr.String(), want)
+		}
+		if stdout.Len() != 0 {
+			t.Errorf("run(%q) stdout = %q, want empty", args, stdout.String())
+		}
 	}
 }
 

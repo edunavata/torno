@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime/debug"
 	"strings"
 	"testing"
@@ -171,7 +172,11 @@ func TestNewChecker(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			c, err := newChecker(reg, cwd, tt.perms, tt.mode, tt.allow, nil)
+			mode, err := permission.ParseMode(tt.mode)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c, err := newChecker(reg, cwd, tt.perms, mode, false, tt.allow, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -180,10 +185,7 @@ func TestNewChecker(t *testing.T) {
 			}
 		})
 	}
-	if _, err := newChecker(reg, cwd, config.Permissions{}, "nope", nil, nil); err == nil {
-		t.Error("invalid mode accepted")
-	}
-	if _, err := newChecker(reg, cwd, config.Permissions{}, "", []string{"Bash(("}, nil); err == nil {
+	if _, err := newChecker(reg, cwd, config.Permissions{}, permission.ModeAsk, false, []string{"Bash(("}, nil); err == nil {
 		t.Error("malformed --allow rule accepted")
 	}
 }
@@ -243,6 +245,49 @@ func TestPickShell(t *testing.T) {
 				if tt.want != "error" || err == nil || err.Error() != want {
 					t.Fatalf("got %v, %v", sh, err)
 				}
+			}
+		})
+	}
+}
+
+// TestWireSandbox checks the profile-to-shell wiring of a run: plan mounts a
+// bubblewrap root read-only, only a bubblewrap shell counts as sandboxed and
+// gets a SandboxInfo, and sandbox_network turns sandboxing off.
+func TestWireSandbox(t *testing.T) {
+	const root = "/w"
+	bwrap := shell.Bwrap{Root: root}
+	tests := []struct {
+		name          string
+		sh            shell.Shell
+		mode          permission.Mode
+		network       bool
+		wantReadOnly  bool
+		wantSandboxed bool
+		wantInfo      *builtin.SandboxInfo
+	}{
+		{"plan with bwrap", bwrap, permission.ModePlan, false, true, true,
+			&builtin.SandboxInfo{Profile: "plan"}},
+		{"ask with bwrap", bwrap, permission.ModeAsk, false, false, true,
+			&builtin.SandboxInfo{Profile: "ask", Writable: []string{root}}},
+		{"edit with bwrap", bwrap, permission.ModeEdit, false, false, true,
+			&builtin.SandboxInfo{Profile: "edit", Writable: []string{root}}},
+		{"plan with network", bwrap, permission.ModePlan, true, true, false,
+			&builtin.SandboxInfo{Profile: "plan", Network: true}},
+		{"edit with network", bwrap, permission.ModeEdit, true, false, false,
+			&builtin.SandboxInfo{Profile: "edit", Writable: []string{root}, Network: true}},
+		{"local shell", shell.Local{}, permission.ModeEdit, false, false, false, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sh, sandboxed, info := wireSandbox(tt.sh, tt.mode, root, tt.network)
+			if got, _ := sh.(shell.Bwrap); got.ReadOnlyRoot != tt.wantReadOnly {
+				t.Errorf("ReadOnlyRoot = %v, want %v", got.ReadOnlyRoot, tt.wantReadOnly)
+			}
+			if sandboxed != tt.wantSandboxed {
+				t.Errorf("sandboxed = %v, want %v", sandboxed, tt.wantSandboxed)
+			}
+			if !reflect.DeepEqual(info, tt.wantInfo) {
+				t.Errorf("info = %+v, want %+v", info, tt.wantInfo)
 			}
 		})
 	}

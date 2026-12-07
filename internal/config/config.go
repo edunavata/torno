@@ -215,7 +215,7 @@ func decode(data []byte, c *Config, name string, project bool) error {
 
 // checkProject rejects what an untrusted project file must not set. c holds the
 // layers below it. Allowed: permissions.deny, permissions.ask, permissions.mode
-// "default" or "plan", default_model, new model aliases on known providers, and
+// "plan" or "ask", default_model, new model aliases on known providers, and
 // lowering max_turns or max_cost.
 func (c *Config) checkProject(l Config, md toml.MetaData, name string) error {
 	var pk toml.Key // deepest providers key, to name the offending setting
@@ -242,8 +242,8 @@ func (c *Config) checkProject(l Config, md toml.MetaData, name string) error {
 	if md.IsDefined("compaction", "threshold") {
 		return fmt.Errorf("config %s: compaction.threshold: project config may not set it", name)
 	}
-	if m := l.Permissions.Mode; m != "" && m != "default" && m != "plan" {
-		return fmt.Errorf("config %s: permissions.mode %q not allowed in project config (only default or plan)", name, m)
+	if m := l.Permissions.Mode; m != "" && m != "plan" && m != "ask" {
+		return fmt.Errorf("config %s: permissions.mode %q not allowed in project config (only plan or ask)", name, m)
 	}
 	for _, n := range sortedKeys(l.Models) {
 		if md.IsDefined("models", n, "allow_paid_fallback") {

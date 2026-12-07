@@ -44,14 +44,11 @@ func sessionMeta(lines []session.Line) (session.Meta, error) {
 }
 
 // newChecker builds the permission Checker: config rules plus --allow rules as
-// a second layer, --permission-mode over the config's mode, and the resolved
-// --add-dir directories.
-func newChecker(reg *tool.Registry, cwd string, perms config.Permissions, modeFlag string, allow, readDirs []string) (*permission.Checker, error) {
-	mode, err := permission.ParseMode(permMode(modeFlag, perms.Mode))
-	if err != nil {
-		return nil, fmt.Errorf("config: %w", err)
-	}
-	c, err := permission.New(mode, false, reg, cwd,
+// a second layer, the profile resolved from --permission-mode and the config,
+// whether bash runs sandboxed without network, and the resolved --add-dir
+// directories.
+func newChecker(reg *tool.Registry, cwd string, perms config.Permissions, mode permission.Mode, sandboxed bool, allow, readDirs []string) (*permission.Checker, error) {
+	c, err := permission.New(mode, sandboxed, reg, cwd,
 		permission.Rules{Allow: perms.Allow, Ask: perms.Ask, Deny: perms.Deny},
 		permission.Rules{Allow: allow})
 	if err != nil {

@@ -918,13 +918,12 @@ func TestRunTaskVerboseDefault(t *testing.T) {
 	}
 }
 
-// TestRunTaskAllowsVerifyTools checks that the verification commands the task
-// workflow needs (gofmt, shellcheck, any make target) are passed as --allow
-// rules to every torno run, so a model does not lose turns on a denial.
-func TestRunTaskAllowsVerifyTools(t *testing.T) {
+// TestRunTaskEditProfile checks that a run gets the edit permission profile: the
+// sandbox is the barrier, so no --allow rule is passed (D-030).
+func TestRunTaskEditProfile(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	_, stderr, code := f.runTask(t, runRequest{task: 91, slug: "allow-verify"}, "")
+	_, stderr, code := f.runTask(t, runRequest{task: 91, slug: "edit-profile"}, "")
 	if code != 0 {
 		t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
 	}
@@ -932,65 +931,35 @@ func TestRunTaskAllowsVerifyTools(t *testing.T) {
 		t.Fatalf("torno ran %d times, want 1", n)
 	}
 	log := f.argLog(t)
-	for _, want := range []string{
-		"--allow Bash(make check)",
-		"--allow Bash(go test *)",
-		"--allow Bash(go build *)",
-		"--allow Bash(go vet *)",
-		"--allow Bash(go fmt *)",
-		"--allow Bash(go list *)",
-		"--allow Bash(go mod *)",
-		"--allow Bash(go doc *)",
-		"--allow Bash(go version *)",
-		"--allow Bash(gofmt *)",
-		"--allow Bash(shellcheck *)",
-		"--allow Bash(make *)",
-	} {
-		if !strings.Contains(log, want) {
-			t.Errorf("torno did not receive %q:\n%s", want, log)
-		}
+	if !strings.Contains(log, "--permission-mode edit") {
+		t.Errorf("torno did not receive --permission-mode edit:\n%s", log)
 	}
-	if strings.Contains(log, "--allow Bash(go *)") {
-		t.Errorf("torno still received the broad rule Bash(go *):\n%s", log)
+	if strings.Contains(log, "--allow") {
+		t.Errorf("torno received an --allow rule:\n%s", log)
 	}
 }
 
-// bashAllows returns every --allow Bash(...) rule of the argument log, as
-// "Bash(<command>)". The log is the arguments of every invocation, prompts
-// included, so the rules are cut out instead of searched for in the whole log.
-func bashAllows(log string) []string {
-	var rules []string
-	for _, chunk := range strings.Split(log, "--allow ") {
-		rule, _, ok := strings.Cut(chunk, ")")
-		if !ok || !strings.HasPrefix(rule, "Bash(") {
-			continue
-		}
-		rules = append(rules, rule+")")
-	}
-	return rules
-}
-
-// TestRunTaskNarrowGoAllows checks that the go rules of a run name only build and
-// inspection subcommands: a rule for go run, go generate or go tool would let an
-// unattended session execute uninspected code without a permission check.
-func TestRunTaskNarrowGoAllows(t *testing.T) {
+// TestRunTaskNoAllowRules checks every run of an escalated task, not only the
+// first: none of them carries an --allow rule, so no rule can widen what bash
+// runs inside the sandbox.
+func TestRunTaskNoAllowRules(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	_, stderr, code := f.runTask(t, runRequest{task: 96, slug: "narrow-go"}, "")
+	_, stderr, code := f.runTask(t,
+		runRequest{task: 96, slug: "no-allow", args: []string{"--escalate-model", "escalate/model"}},
+		"y\n", "FAKE_TORNO_EXITS=2 2 0")
 	if code != 0 {
 		t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
 	}
 	log := f.argLog(t)
-	rules := bashAllows(log)
-	for _, bad := range []string{"go run", "go generate", "go tool"} {
-		for _, rule := range rules {
-			if rule == "Bash("+bad+")" || strings.HasPrefix(rule, "Bash("+bad+" ") {
-				t.Errorf("a run got the rule %q, which allows %q:\n%s", rule, bad, log)
-			}
-		}
+	if n := f.invocations(t); n != 3 {
+		t.Fatalf("torno ran %d times, want 3:\n%s", n, log)
 	}
-	if !strings.Contains(log, "--allow Bash(go test *)") {
-		t.Errorf("a run did not get the rule Bash(go test *):\n%s", log)
+	if n := strings.Count(log, "--permission-mode edit"); n != 3 {
+		t.Errorf("--permission-mode edit appears %d times, want 3 (once per run):\n%s", n, log)
+	}
+	if strings.Contains(log, "--allow") {
+		t.Errorf("a run got an --allow rule:\n%s", log)
 	}
 }
 

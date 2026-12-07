@@ -85,6 +85,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if err := checkResumeFlags(f.resume, f.cont); err != nil {
 		return usageError(stderr, err)
 	}
+	if f.permMode != "" {
+		if _, err := permission.ParseMode(f.permMode); err != nil {
+			return usageError(stderr, err)
+		}
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -123,7 +128,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return setupFail(ctx, stdout, f.format, f.prompt, init, fmt.Errorf("load config: %w", err))
 	}
-	init.PermissionMode = permMode(f.permMode, cfg.Permissions.Mode)
+	profile, err := permission.ParseMode(permMode(f.permMode, cfg.Permissions.Mode))
+	if err != nil {
+		return setupFail(ctx, stdout, f.format, f.prompt, init, fmt.Errorf("config: %w", err))
+	}
+	init.PermissionMode = string(profile)
 	info, ok := debug.ReadBuildInfo()
 
 	a, modelID, closeSession, err := build(ctx, buildOpts{
@@ -181,7 +190,7 @@ func newFlagSet(o *options) *flag.FlagSet {
 	fs.BoolVar(&o.debug, "debug", false, "debug logging")
 	fs.BoolVar(&o.verbose, "v", false, "print one line per agent event to stderr")
 	fs.BoolVar(&o.quiet, "quiet", false, "do not print the usage line (text format)")
-	fs.StringVar(&o.permMode, "permission-mode", "", "permission mode: default, acceptEdits, plan or bypass (default: config)")
+	fs.StringVar(&o.permMode, "permission-mode", "", "permission profile: plan, ask or edit (default: config)")
 	fs.StringVar(&o.resume, "resume", "", "resume session `id`")
 	fs.BoolVar(&o.cont, "continue", false, "resume the newest session of this directory")
 	fs.BoolVar(&o.version, "version", false, "print the version and exit")
@@ -224,7 +233,7 @@ Task and session:
   --continue              resume the newest session of this directory
 
 Safety and budget:
-  --permission-mode MODE  default, acceptEdits, plan or bypass (default: from config)
+  --permission-mode MODE  plan, ask or edit (default: from config)
   --allow RULE            allow RULE without asking, e.g. "Bash(go test *)" (repeatable)
   --add-dir DIR          also let read, glob, grep and read-only bash commands read DIR (repeatable)
   --max-turns N           model calls per run (default: max_turns from config)
@@ -438,6 +447,11 @@ func build(ctx context.Context, o buildOpts) (*agent.Agent, string, func(), erro
 	if err != nil {
 		return nil, "", nil, err
 	}
+	mode, err := permission.ParseMode(permMode(o.permMode, cfg.Permissions.Mode))
+	if err != nil {
+		return nil, "", nil, fmt.Errorf("config: %w", err)
+	}
+	sh, sandboxed, sandbox := wireSandbox(sh, mode, cwd, cfg.SandboxNetwork)
 	fromProject := alias == "" && cfg.DefaultModelFromProject
 	if alias == "" {
 		alias = cfg.DefaultModel
@@ -483,17 +497,19 @@ func build(ctx context.Context, o buildOpts) (*agent.Agent, string, func(), erro
 	}()
 	reg := tool.NewRegistry()
 	files := builtin.NewFileState() // per agent, so reads never leak across sessions
+	bash := builtin.NewBash(cwd, sh)
+	bash.Sandbox = sandbox
 	for _, t := range []tool.Tool{
 		builtin.NewRead(cwd, files), builtin.NewGlob(cwd), builtin.NewGrep(cwd),
 		builtin.NewOutline(cwd),
 		builtin.NewEdit(cwd, files), builtin.NewWrite(cwd, files),
-		builtin.NewBash(cwd, sh),
+		bash,
 	} {
 		if err := reg.Register(t); err != nil {
 			return nil, "", nil, err
 		}
 	}
-	checker, err := newChecker(reg, cwd, cfg.Permissions, o.permMode, o.allow, o.addDirs)
+	checker, err := newChecker(reg, cwd, cfg.Permissions, mode, sandboxed, o.allow, o.addDirs)
 	if err != nil {
 		return nil, "", nil, err
 	}
@@ -586,6 +602,28 @@ func pickShell(ctx context.Context, cfg *config.Config, cwd string, readDirs []s
 		}
 	}
 	return b, nil
+}
+
+// wireSandbox applies the permission profile to the shell of a run and
+// describes the sandbox to the bash tool (D-030, D-033). In plan a bubblewrap
+// root is mounted read-only: without it plan would auto-allow bash that writes
+// in the working directory. bash counts as sandboxed only in a bubblewrap shell
+// whose network is off; the returned info is nil for a Local shell, which has no
+// sandbox to explain. The `torno sandbox` subcommand keeps a writable root and
+// does not use this.
+func wireSandbox(sh shell.Shell, mode permission.Mode, root string, sandboxNetwork bool) (shell.Shell, bool, *builtin.SandboxInfo) {
+	b, ok := sh.(shell.Bwrap)
+	if !ok {
+		return sh, false, nil
+	}
+	if mode == permission.ModePlan {
+		b.ReadOnlyRoot = true
+	}
+	info := &builtin.SandboxInfo{Profile: string(mode), Network: sandboxNetwork}
+	if mode != permission.ModePlan {
+		info.Writable = []string{root}
+	}
+	return b, !sandboxNetwork, info
 }
 
 // goRootSettable is implemented by the Linux bash sandbox: it takes the

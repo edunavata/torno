@@ -12,7 +12,7 @@
 
 - **Small and Go-native.** A custom agent loop with streaming, `context` cancellation and typed events — no agent framework. Two dependencies: `BurntSushi/toml` and `mvdan.cc/sh/v3` for parsing bash before deciding on it.
 - **OpenRouter.** One OpenAI-compatible client speaks Chat Completions to OpenRouter, with SSE streaming, classified errors (429, 5xx, mid-stream, context length), retries, and fallback chains between model aliases.
-- **Permissions *and* an OS sandbox.** Modes (`default`, `acceptEdits`, `plan`, `bypass`) plus `deny`/`ask`/`allow` rules decide what runs; bubblewrap is the boundary that actually contains bash.
+- **Permissions *and* an OS sandbox.** Profiles (`plan`, `ask`, `edit`) plus `deny`/`ask`/`allow` rules decide what runs; bubblewrap is the boundary that actually contains bash.
 - **Built for automation.** `-p` runs unattended with semantic exit codes and `text`, `json` or `stream-json` output — the format the evaluation harness consumes. Every run reports tokens and dollar cost.
 
 ## Quick start
@@ -31,7 +31,7 @@ The default alias is `glm-flash` (`z-ai/glm-5.3-flash`); `--model` takes a confi
 
 ```bash
 torno -p "fix the off-by-one in paging.go and run the tests" \
-  --permission-mode acceptEdits --allow 'Bash(go test *)' --max-turns 40 -v
+  --permission-mode edit --max-turns 40 -v
 ```
 
 From a clone, `make check` runs exactly what CI runs (gofmt, vet, build for Linux and Windows, `go test -race`). `make fmt` formats.
@@ -46,7 +46,7 @@ From a clone, `make check` runs exactly what CI runs (gofmt, vet, build for Linu
 | `--max-turns <n>` | Model calls per run (0: config `max_turns`). |
 | `--max-cost <usd>` | Dollar budget per run (0: config `max_cost`; unlimited if unset). Stops before the next model call; exit code 3. |
 | `--output-format <f>` | `text` (default), `json` or `stream-json`. |
-| `--permission-mode <m>` | `default`, `acceptEdits`, `plan` or `bypass` (default: config). Becomes `plan`, `ask` or `edit` in milestone P (D-030). |
+| `--permission-mode <m>` | `plan` (read-only, bash runs in a read-only sandbox), `ask` (default; edits and non-read-only bash ask) or `edit` (edits in the working directory and bash run without asking, inside the sandbox). D-030. |
 | `--allow <rule>` | Allow a rule without asking, e.g. `"Bash(go test *)"`. Repeatable. |
 | `--add-dir <dir>` | Also let the read tools and read-only bash read `dir` (never write). Repeatable. |
 | `--resume <id>` | Reopen a session. |
@@ -110,10 +110,10 @@ Permission model v2 (profiles `plan`/`ask`/`edit` over the sandbox, D-030) is pl
 > [!WARNING]
 > The bash permission parser is **deliberately narrow, not a security boundary**. It decides the words it is given; the shell decides what they mean. `sh -c`, scripts, `xargs` and other indirection can defeat `Bash` rules, and `Bash(go test *)` is equivalent to allowing arbitrary code execution in the workspace. The OS sandbox is the real barrier — the rules only reduce prompts. See `docs/design.md` §"Permissions in v0" for the full list of accepted limitations.
 
-- **Modes:** `default` (prompts before edits and non-read-only bash), `acceptEdits` (edits and simple file ops without prompting), `plan` (read-only), `bypass` (containers only; `deny` rules still apply).
+- **Profiles:** `plan` (read-only, bash runs in a read-only sandbox), `ask` (the default: edits and non-read-only bash ask) and `edit` (edits in the working directory and bash run without asking, inside the sandbox).
 - **Rules:** `allow`, `ask`, `deny` in config, written `Tool(pattern)` such as `Bash(go test *)` or `Edit(src/**)`. Evaluated deny → ask → allow, first match wins, and a `deny` from any config layer beats an `allow` from another.
 - **Compound bash:** parsed with `mvdan.cc/sh/v3`; every subcommand must be allowed, redirect targets are decided as reads or writes, and a built-in read-only list (`ls`, `cat`, `pwd`, `git status`…) avoids prompts.
-- **Protected paths:** `.git/`, `.torno/`, `AGENTS.md`, `CLAUDE.md`, `.envrc`, `.github/workflows`, `.vscode` and anything outside the working directory ask even in `bypass`.
+- **Protected paths:** `.git/`, `.torno/`, `AGENTS.md`, `CLAUDE.md`, `.envrc`, `.github/workflows`, `.vscode` and anything outside the working directory ask in every profile.
 - **In `-p` mode** nothing can answer a prompt: whatever would ask is denied, with the reason returned to the model as a tool error. Five denials in a row, with no allowed call between them, stop the run (exit code `5`, subtype `error_denied_streak`): the model cannot make progress that way, and the loop detector would miss it because the model tends to vary the command instead of repeating it.
 - **Sandbox:** bash runs under `bwrap --unshare-all`, writes only in the working directory and `/tmp`, protected paths read-only, network off unless `sandbox_network = true`. If bwrap is unusable, torno does not start and says how to install it or how to set `sandbox = "off"` explicitly. macOS Seatbelt is planned (D-018).
 
@@ -156,7 +156,7 @@ Runs go in parallel: `-j N` sets the runs in flight (default: one per model, so 
 torno-eval --models gemma-free,nemotron-free,coder --max-turns 30 --max-cost 1.00 --jsonl results.jsonl
 ```
 
-Other flags: `--tasks <dir>` (default `eval/tasks`), `--torno <path>` (default: `torno` from `PATH`), `--torno-arg <arg>` (repeatable; default `--permission-mode acceptEdits --allow 'Bash(go *)' --allow 'Bash(gofmt *)'`), `-j`, `--per-model`, `--timeout`, `-v`/`--verbose`, `-V`/`--version`, `-h`. The flags are spelled like those of `torno`; `torno-eval -h` lists them with their defaults. A bad command line exits 64 with one error line on stderr, and a missing `torno` binary is a setup error (exit 1) before any run starts.
+Other flags: `--tasks <dir>` (default `eval/tasks`), `--torno <path>` (default: `torno` from `PATH`), `--torno-arg <arg>` (repeatable; default `--permission-mode edit`), `-j`, `--per-model`, `--timeout`, `-v`/`--verbose`, `-V`/`--version`, `-h`. The flags are spelled like those of `torno`; `torno-eval -h` lists them with their defaults. A bad command line exits 64 with one error line on stderr, and a missing `torno` binary is a setup error (exit 1) before any run starts.
 
 Results go to `~/torno-results/eval-YYYYMMDD-HHMMSS.jsonl` when `--jsonl` is not given (the directory is created), to stdout with `--jsonl -`, or to the given file. The path is printed when the run starts and when it ends. The human-readable summary goes to stderr.
 
@@ -212,7 +212,7 @@ id               = "deepseek/deepseek-v4.1-flash"
 reasoning_effort = "high"
 
 [permissions]
-mode  = "default"                  # default, acceptEdits, plan, bypass
+mode  = "ask"                      # plan, ask, edit
 allow = ["Bash(go test *)"]
 deny  = ["Bash(git push *)"]
 

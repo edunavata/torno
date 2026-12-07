@@ -25,7 +25,7 @@ torno -h | --help              help to stdout, exit 0
 | `--max-turns` | int ≥ 1 | config (50) | model calls per run |
 | `--max-cost` | dollars ≥ 0 | config (0 = unlimited) | budget per run |
 | `--output-format` | `text` \| `json` \| `stream-json` | `text` | see Output |
-| `--permission-mode` | `plan` \| `ask` \| `edit` | config (`ask`) | profile (D-030) **(T128, T129)**; until then `default` \| `acceptEdits` \| `plan` \| `bypass` |
+| `--permission-mode` | `plan` \| `ask` \| `edit` | config (`ask`) | profile (D-030); an old name on the flag is a usage error (exit 64), in the config a setup error |
 | `--allow` | rule, repeatable | none | allow rule, e.g. `Bash(go test *)` |
 | `--add-dir` | dir, repeatable | none | extra read-only directory (D-027) |
 | `--resume` | session id | none | continue that session |

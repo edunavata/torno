@@ -83,9 +83,10 @@ id       = "anthropic/claude-sonnet-5.5"
 
 # Permissions. Rules look like Tool(pattern); order deny, ask, allow; lists of
 # every config layer are combined, so a deny anywhere wins.
-# Modes: default, acceptEdits, plan, bypass.
+# Modes: plan (read-only), ask (edits ask, the default) or edit (edits run in
+# the working directory). A project file may set only plan or ask.
 [permissions]
-mode = "default"
+mode = "ask"
 # allow = ["Bash(go test *)", "Bash(go build *)"]
 # ask   = ["Bash(git push *)"]
 # deny  = ["Bash(git push *)"]

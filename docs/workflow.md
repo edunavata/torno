@@ -38,10 +38,11 @@ push from machines that may not have it.
 - Prompt with `torno -p`, and for `internal/agent`:
 
   ```
-  torno -p "<task>" --permission-mode acceptEdits \
-    --allow 'Bash(make check)' --allow 'Bash(go *)' --max-turns 100
+  torno -p "<task>" --permission-mode edit --max-turns 100
   ```
 
+- No `--allow` rule is passed: bash is auto-allowed inside the sandbox, which
+  runs with the network off (D-030).
 - Protected files (e.g. AGENTS.md) and paths outside the root (e.g. `~/.cache/torno`)
   need an explicit `--allow`.
 
@@ -155,15 +156,14 @@ scripts/run-task.sh 55 run-task-script spec.md [--model M] [--max-turns T]
   trailing lowercase letter (`55`, `94b`), so the worktree is `../torno-tN` on
   branch `tN-<slug>`. The script fetches, then creates the worktree from
   `origin/main`, and stops if the directory or the branch already exists.
-- In the worktree it runs `torno -p <spec>` with `--permission-mode acceptEdits`,
-  `--max-turns T`, `--allow 'Bash(make check)'`, `--allow 'Bash(make *)'`,
-  `--allow 'Bash(gofmt *)'`, `--allow 'Bash(shellcheck *)'`, one `--allow` per
-  safe go subcommand (`go test`, `go build`, `go vet`, `go fmt`, `go list`,
-  `go mod`, `go doc`, `go version`), `--output-format json` and one
-  `--add-dir <dir>` per `read_paths:` word. Defaults: `deepseek/deepseek-v4.1-flash`
-  (`TORNO_TASK_MODEL`) and 100 turns; the binary is `TORNO_BIN` or `torno-stable`;
-  `--escalate-model M` defaults to `TORNO_TASK_ESCALATE_MODEL` and has no built-in
-  default. The json result of each run goes to `~/.cache/run-task/tN-runN.json`.
+- In the worktree it runs `torno -p <spec>` with `--permission-mode edit`,
+  `--max-turns T`, `--output-format json` and one `--add-dir <dir>` per
+  `read_paths:` word. It passes no `--allow` rule: bash is auto-allowed inside
+  the sandbox, which runs with the network off (D-030). Defaults:
+  `deepseek/deepseek-v4.1-flash` (`TORNO_TASK_MODEL`) and 100 turns; the binary
+  is `TORNO_BIN` or `torno-stable`; `--escalate-model M` defaults to
+  `TORNO_TASK_ESCALATE_MODEL` and has no built-in default. The json result of
+  each run goes to `~/.cache/run-task/tN-runN.json`.
 - Every prompt starts with a fixed preamble telling the model that this is a
   real task in a real repository with no hidden solution, commit or grader to
   find, that `paths:` lists the only files it may change and `tests:` the tests

@@ -219,13 +219,10 @@ state=${XDG_STATE_HOME:-"$HOME/.local/state"}
 session_dir="$state/torno/sessions/${wt//\//-}"
 
 # The flags every run gets. --model is passed per run, because the escalated
-# session runs another model.
-common=(--permission-mode acceptEdits --max-turns "$max" --output-format json
-	--allow 'Bash(make check)' --allow 'Bash(make *)'
-	--allow 'Bash(gofmt *)' --allow 'Bash(shellcheck *)'
-	--allow 'Bash(go test *)' --allow 'Bash(go build *)' --allow 'Bash(go vet *)'
-	--allow 'Bash(go fmt *)' --allow 'Bash(go list *)' --allow 'Bash(go mod *)'
-	--allow 'Bash(go doc *)' --allow 'Bash(go version *)')
+# session runs another model. The edit profile allows edits in the worktree and,
+# with the sandbox on, the verification commands; no --allow rule is needed
+# (D-030, supersedes D-029).
+common=(--permission-mode edit --max-turns "$max" --output-format json)
 if [ "$verbose" -eq 1 ]; then
 	common+=(-v)
 fi
