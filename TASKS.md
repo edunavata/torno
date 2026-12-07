@@ -268,13 +268,28 @@ Close:
 * [x] T163 docs: polish-impact before and after (after T162). N0, torno.
 * [x] T164 release: CHANGELOG for v0.2.0; Edu tags (D-033, D-041). N1, torno.
 
+## N. Network egress through a proxy (docs/ideas/network-proxy.md, D-060, D-061)
+
+Done before the milestone:
+* [x] T168 shell: strip git repository-location variables in the sandbox. N1, torno.
+* [x] T169 builtin bash: explain seccomp denials in the sandbox note. N1, torno.
+* [x] T171 agent: say the permission profile in the workspace note. N1, torno.
+* [x] T174 design: egress proxy with domain allowlist, transport by fd passing over an inherited socketpair. N0, Sonnet.
+
+Tasks (one branch and one commit each):
+* [ ] T175 netproxy: policy (allowlist match, host normalisation, denied address classes incl. private ranges, host-interface check, dialer re-check). N2, Sonnet.
+* [ ] T176 netproxy: CONNECT server (limits, deadlines, errors, tunnel). N2, Sonnet (after T175).
+* [ ] T177 netproxy: fd transport on Linux (host receiver with fd checks, sandbox relay). N2, Sonnet (after T176).
+* [ ] T178 shell: bwrap wiring (socketpair, hidden relay subcommand, proxy env), real-bwrap tests. N2, Sonnet (after T177; lead reviews hardest).
+* [ ] T179 config: `network_allow` key, project layer narrows only, load errors, example config, cli-contract. N1, torno (parallel with T175 to T178).
+* [ ] T180 permission and wiring: bash auto-allowed when the proxy is active, plan without network, docs. N2, Sonnet (after T178, T179).
+* [ ] T181 visibility: slog records and the denial note in the tool result, no contract change. N1, torno (after T178).
+
 ## Backlog (no milestone)
 
-* T171 agent: say the permission profile in the workspace note, one line per profile (plan: read-only, answer in the reply, do not write files; edit: bash runs in the sandbox without asking). Models probe and lose turns when denials surprise them; Claude Code warns in plan mode, Codex states sandbox and approval policy. Not in the system prompt (cache). N1, torno.
 * T172 UX: live viewer for humans (spinner, thinking, main thread, cost) and readable Markdown, as an external script over stream-json, outside the core; concept in docs/ideas/ux-render.md. Needs Edu's call on scope.
+* T182 netproxy: writable module cache for `go mod download` with network (GOMODCACHE is read-only in the sandbox); separate decision. N2.
 * T173 UX: list active evals and run-task sessions and follow one live (tail its session JSONL), same external-script shape as T172; note in docs/ideas/ux-render.md. Needs Edu's call on scope.
 * [x] T65 choose a mid-tier model: resolved by eval 2026-12-06, no mid tier; coder default, sonnet escalation.
 * T64 free tiers (Groq, OpenCode DeepSeek): moved to the harness backlog (D-042).
-* T168 shell: strip GIT_* variables from the sandboxed environment (a hook-exported GIT_DIR points git inside the sandbox at the host repository, read-only there). N1, torno.
-* T169 builtin bash: recognise a seccomp EPERM ("Operation not permitted" on a socket) in the sandbox-limit note, and say when seccomp is off on an unsupported arch. N1, torno.
-* T170 permission: bash auto-allow with sandbox_network = true now that seccomp is on (D-030); security semantics, Edu decides. N2.
+* T170 superseded by milestone N (network egress proxy, D-060, D-061).

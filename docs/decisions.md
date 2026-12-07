@@ -581,3 +581,18 @@ One entry per decision, in this format:
 - Alternatives: mapping inside internal/tool/builtin (the checker would need a second copy); inside permission (tools would import permission).
 - Remaining risk: check then use, the same window the working directory has; not reachable today because tool calls run one at a time and bash's pid namespace ends with each command. Upgrade path: os.Root.
 - Reversible: yes.
+
+## D-060 2026-12-08 security: bash with network only through an egress proxy with a domain allowlist (Edu)
+- Task: T170. Context: with `sandbox_network = true` the sandbox shares the host network (host loopback services, the cloud metadata IP and any destination reachable), so bash still asks and -p runs cannot use network.
+- Decision: bash may be auto-allowed with network only when the sandbox has its own network namespace and traffic leaves through a proxy in torno's process with a default-deny domain allowlist from the user config; the proxy refuses loopback, link-local, multicast, private and the host's own addresses unless an IP literal is allowed. Stdlib only.
+- Alternatives: full network as Codex `network_access = true` (host loopback and metadata reachable, free exfiltration); keep asking (no unattended network).
+- Why: what Claude Code's sandbox-runtime does; fails closed for tools that ignore the proxy.
+- Reversible: yes; `sandbox_network` keeps its meaning.
+
+## D-061 2026-12-08 security: egress proxy design (T174)
+- Context: since T120 seccomp denies socket(AF_UNIX) in the whole sandbox, so a relay cannot reach a bind-mounted unix socket as sandbox-runtime does.
+- Decision: one inherited socketpair per command (seccomp denies creating sockets, not using inherited ones); a relay inside the sandbox, a hidden re-exec of torno under the same filter, listens on 127.0.0.1:3128 and passes each accepted TCP fd to the host with SCM_RIGHTS; the host enforces the policy, dials and pipes. HTTPS via CONNECT only in v1 (no SOCKS, no plain HTTP).
+- Config (Edu): flat `network_allow = [...]` in the user config; entries host, `*.suffix`, host:port, IP literal; port 443 by default; empty means no network.
+- Lead decisions: the project layer ANDs with the user list (D-043); plan has no network; private ranges (RFC 1918, CGNAT, ULA) are denied by default; `sandbox_network = true` with a non-empty `network_allow` is a load error; denials go to slog and the tool-result note, no contract change; no upstream proxy in v1; a writable module cache is a separate decision (T182).
+- Alternatives: an unfiltered relay that installs the filter on the child (the command could ptrace it with ptrace_scope=0); allowing AF_UNIX when the netns is unshared (host path sockets outside /run, /tmp and $HOME stay reachable: nix daemon, snapd, libvirt).
+- Reversible: yes.
