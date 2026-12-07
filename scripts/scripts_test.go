@@ -1014,7 +1014,11 @@ func TestRunTaskQuiet(t *testing.T) {
 }
 
 // preamble is the text every prompt starts with.
-const preamble = "This is a real task in a real repository, not a benchmark: there is no hidden solution, commit or grader to find. `paths:` lists the only files you may change. `tests:` lists tests you must write and make pass. You cannot use git that writes, the network or files outside this directory; do not try. `go run`, `go generate` and `go tool` are not allowed: verify with `go test`. Change files only with the edit and write tools: bash cannot write files (no cat >, printf >, sed -i, python3, cp), so those calls are denied. Do not create scratch tests or probe files, and do not use cd: every bash call starts in this directory. Read files with the read tool and use offset and limit on files longer than 200 lines; never read a whole large file. When done, make sure `make check` passes and summarize in short dry bullets: what changed, what was verified, what is left. No first person, no markdown emphasis. End the summary with one line `commit: <conventional commit message> (TN)`, replacing TN with the task id."
+const preamble = "This is a real task in a real repository, not a benchmark: there is no hidden solution, commit or grader to find. `paths:` lists the only files you may change. `tests:` lists tests you must write and make pass. You cannot use git that writes, the network or files outside this directory; do not try. `go run`, `go generate` and `go tool` are not allowed: verify with `go test`. Change files only with the edit and write tools: bash cannot write files (no cat >, printf >, sed -i, python3, cp), so those calls are denied. Do not create scratch tests or probe files, and do not use cd: every bash call starts in this directory. Read files with the read tool and use offset and limit on files longer than 200 lines; never read a whole large file. When done, make sure `make check` passes and summarize in short dry bullets: what changed, what was verified, what is left. When `make check` passes and the spec items are covered, write the summary and stop: do not re-read files or re-run checks that already passed. No first person, no markdown emphasis. End the summary with one line `commit: <conventional commit message> (TN)`, replacing TN with the task id."
+
+// stopAfterCheck is the sentence that keeps the model from burning its turns
+// re-verifying work that is already done (D-046).
+const stopAfterCheck = "When `make check` passes and the spec items are covered, write the summary and stop: do not re-read files or re-run checks that already passed."
 
 // TestRunTaskPromptPreamble checks that every run gets the preamble before the
 // spec text: run 1 with the spec alone, run 2 with the fresh-session text.
@@ -1052,6 +1056,10 @@ func TestRunTaskPromptPreamble(t *testing.T) {
 				if !strings.Contains(prompt, want) {
 					t.Errorf("the prompt of run %d does not contain %q:\n%s", tt.run, want, prompt)
 				}
+			}
+			if !strings.Contains(prompt, stopAfterCheck) {
+				t.Errorf("the prompt of run %d does not tell the model to stop once `make check` passes:\n%s",
+					tt.run, prompt)
 			}
 		})
 	}

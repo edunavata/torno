@@ -168,7 +168,9 @@ scripts/run-task.sh 55 run-task-script spec.md [--model M] [--max-turns T]
   real task in a real repository with no hidden solution, commit or grader to
   find, that `paths:` lists the only files it may change and `tests:` the tests
   it must write and make pass, that it cannot use writing git, the network or
-  files outside the worktree, that `make check` must pass at the end, and that
+  files outside the worktree, that `make check` must pass at the end, that once
+  it passes and every spec item is covered the model writes the summary and
+  stops instead of re-reading files or re-running checks (D-046), and that
   the summary must be short dry bullets (what changed, what was verified, what
   is left, no first person, no markdown emphasis) ending with one line
   `commit: <conventional commit message> (TN)`, with the task id in place of
