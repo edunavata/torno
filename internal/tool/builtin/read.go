@@ -15,6 +15,7 @@ import (
 )
 
 const (
+	unguidedReadLines   = 200 // lines an unguided read of a long file returns
 	maxReadLines        = 2000
 	maxLineChars        = 2000
 	maxUnboundedRead    = 10 << 20 // bytes; larger files need offset/limit
@@ -90,8 +91,13 @@ func (r *Read) Run(ctx context.Context, input json.RawMessage) (tool.Result, err
 		return r.symbolResult(file, data, in.Symbol)
 	}
 	offset := max(in.Offset, 1)
+	// A call with neither offset, limit nor symbol is unguided: it only gets a
+	// short head of the file, plus a hint to look at its symbols.
+	unguided := in.Offset <= 0 && in.Limit <= 0 && in.Symbol == ""
 	limit := in.Limit
-	if limit <= 0 || limit > maxReadLines {
+	if unguided {
+		limit = unguidedReadLines
+	} else if limit <= 0 || limit > maxReadLines {
 		limit = maxReadLines
 	}
 	var b strings.Builder
@@ -127,7 +133,10 @@ func (r *Read) Run(ctx context.Context, input json.RawMessage) (tool.Result, err
 		return errResult("offset %d is past the end of the file (%d lines)", offset, total)
 	}
 	out := strings.TrimSuffix(b.String(), "\n")
-	if offset-1+shown < total {
+	switch {
+	case unguided && shown < total:
+		out += fmt.Sprintf("\n[file has %d lines; call outline %s to list its symbols, read with symbol=<name>, or pass offset/limit]", total, in.Path)
+	case offset-1+shown < total:
 		out += "\n" + tool.Marker(shown, total)
 	}
 	return tool.Result{Content: tool.Truncate(out, tool.MaxOutput)}, nil

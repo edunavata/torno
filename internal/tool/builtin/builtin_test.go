@@ -61,7 +61,7 @@ func TestRead(t *testing.T) {
 	}{
 		{"numbered", `{"path":"a.go"}`, "     2\tfunc Foo() {}", false},
 		{"offset limit", `{"path":"sub/b.go","offset":2,"limit":1}`, "     2\tfunc Foo() {}\n[truncated: 1 of 3 lines", false},
-		{"cap 2000", `{"path":"big.txt"}`, "[truncated: 2000 of 2500 lines; use offset/limit", false},
+		{"cap 2000", `{"path":"big.txt","offset":1}`, "[truncated: 2000 of 2500 lines; use offset/limit", false},
 		{"empty", `{"path":"empty.txt"}`, "empty", false},
 		{"binary", `{"path":"bin.dat"}`, "binary", true},
 		{"missing", `{"path":"nope"}`, "no such file", true},
