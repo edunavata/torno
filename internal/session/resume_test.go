@@ -85,11 +85,17 @@ func run(t *testing.T, a *agent.Agent, input string) {
 }
 
 func newAgent(p llm.Provider, hist []llm.Message, r agent.Recorder) *agent.Agent {
+	return newAgentWith(agent.Config{Provider: p, History: hist, Recorder: r})
+}
+
+// newAgentWith is newAgent with the rest of the config up to the caller.
+func newAgentWith(cfg agent.Config) *agent.Agent {
 	reg := tool.NewRegistry()
 	if err := reg.Register(echoTool{}); err != nil {
 		panic(err)
 	}
-	a, err := agent.New(agent.Config{Provider: p, Tools: reg, History: hist, Recorder: r})
+	cfg.Tools = reg
+	a, err := agent.New(cfg)
 	if err != nil {
 		panic(err)
 	}

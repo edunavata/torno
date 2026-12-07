@@ -173,15 +173,33 @@ func TestBuildRequestResendsReasoning(t *testing.T) {
 	}
 }
 
-func TestBuildRequestOmitsIsError(t *testing.T) {
+// TestBuildRequestOmitsToolResultFlags: is_error and denied are torno's own
+// bookkeeping on a tool result; neither key is sent to the provider, though the
+// text of the result still is.
+func TestBuildRequestOmitsToolResultFlags(t *testing.T) {
 	b, err := buildRequest(llm.Request{Messages: []llm.Message{
 		{Role: llm.RoleTool, Content: "boom", ToolCallID: "c1", IsError: true},
+		{Role: llm.RoleTool, Content: `tool "bash" denied: not allowed`, ToolCallID: "c2", IsError: true, Denied: true},
 	}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(b), "is_error") {
-		t.Errorf("is_error sent to the provider: %s", b)
+	var got struct {
+		Messages []map[string]any `json:"messages"`
+	}
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatal(err)
+	}
+	for i, m := range got.Messages {
+		for _, key := range []string{"is_error", "denied"} {
+			if _, ok := m[key]; ok {
+				t.Errorf("message %d carries %q: %v", i, key, m)
+			}
+		}
+	}
+	if len(got.Messages) != 2 || got.Messages[1]["content"] != `tool "bash" denied: not allowed` ||
+		got.Messages[1]["tool_call_id"] != "c2" {
+		t.Errorf("messages = %+v: a denied result still reaches the model as text", got.Messages)
 	}
 }
 

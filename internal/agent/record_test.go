@@ -190,6 +190,42 @@ func TestToolResultIsError(t *testing.T) {
 	}
 }
 
+// TestToolResultDenied: a call the permission hook refuses is recorded as a
+// denied error result, so a resumed history still knows it was a decision.
+func TestToolResultDenied(t *testing.T) {
+	denyAll := func(context.Context, llm.ToolCall) (Decision, error) {
+		return Decision{Deny: true, Reason: "not allowed here"}, nil
+	}
+	r := &fakeRecorder{}
+	p := &fakeProvider{scripts: [][]step{
+		{call("c1", "echo", `{}`)},
+		{text("done"), fin("stop")},
+	}}
+	a := newAgent(t, p, Config{Before: denyAll, Recorder: r}, okTool("echo"))
+	drain(t, a, context.Background(), "go")
+	if h := a.history; len(h) != 4 || !h[2].Denied || !h[2].IsError || h[2].ToolCallID != "c1" {
+		t.Errorf("history = %+v", h)
+	}
+
+	var got *llm.Message
+	for _, rc := range messageRecs(r) {
+		if m, ok := rc.v.(llm.Message); ok && m.Role == llm.RoleTool && m.ToolCallID == "c1" {
+			got = &m
+		}
+	}
+	if got == nil || !got.Denied || !got.IsError {
+		t.Errorf("recorded tool message = %+v, want denied and error", got)
+	}
+
+	// An allowed call is not marked.
+	p = &fakeProvider{scripts: [][]step{{call("c1", "echo", `{}`)}, {text("x")}}}
+	a = newAgent(t, p, Config{}, okTool("echo"))
+	drain(t, a, context.Background(), "go")
+	if a.history[2].Denied {
+		t.Errorf("allowed result marked as denied: %+v", a.history[2])
+	}
+}
+
 func TestHistorySeed(t *testing.T) {
 	seed := []llm.Message{{Role: llm.RoleUser, Content: "old"}, {Role: llm.RoleAssistant, Content: "reply"}}
 	p := &fakeProvider{scripts: [][]step{{text("new")}}}

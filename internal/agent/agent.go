@@ -566,8 +566,11 @@ func (a *Agent) fill(calls []llm.ToolCall, msg string, emit func(Event)) {
 	}
 }
 
+// addResult appends the tool message for one call and records it. denied marks a
+// call the permission engine refused, so a resumed or compacted history still
+// knows that the failure was a decision, not a tool error.
 func (a *Agent) addResult(c llm.ToolCall, res tool.Result, denied bool, emit func(Event)) error {
-	_, err := a.add(llm.Message{Role: llm.RoleTool, ToolCallID: c.ID, Content: res.Content, IsError: res.IsError})
+	_, err := a.add(llm.Message{Role: llm.RoleTool, ToolCallID: c.ID, Content: res.Content, IsError: res.IsError, Denied: denied})
 	if emit != nil {
 		emit(ToolResult{Call: c, Result: res, Denied: denied})
 	}

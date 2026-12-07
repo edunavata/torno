@@ -23,6 +23,9 @@ type Message struct {
 	ToolCallID string     `json:"tool_call_id,omitempty"` // tool messages
 	// IsError marks a tool message that reports a failure. It is not sent to the provider.
 	IsError bool `json:"is_error,omitempty"`
+	// Denied marks a tool message whose call the permission engine refused. It
+	// implies IsError and, like it, is not sent to the provider.
+	Denied bool `json:"denied,omitempty"`
 	// ProviderData is opaque provider-specific state (e.g. OpenRouter reasoning_details),
 	// resent unchanged on later requests.
 	ProviderData json.RawMessage `json:"provider_data,omitempty"`
