@@ -76,3 +76,45 @@ func TestBashCancelledMessage(t *testing.T) {
 		t.Fatalf("got %+v, %v", got, err)
 	}
 }
+
+func TestBashSeccompNote(t *testing.T) {
+	const limit = "sandbox: this command hit the edit sandbox limit (writable: /tmp; network: off)"
+	const plain = limit + ". Do not retry the same intent through another command."
+	const seccomp = limit + "; unix sockets, io_uring, new namespaces and mount are blocked by the sandbox. Do not retry the same intent through another command."
+
+	tests := []struct {
+		name, output, want string
+	}{
+		{name: "socket AF_UNIX EPERM", output: "socket(AF_UNIX): Operation not permitted", want: seccomp},
+		{name: "unshare EPERM", output: "unshare: unshare failed: Operation not permitted", want: seccomp},
+		{name: "io_uring EPERM", output: "io_uring_setup: Operation not permitted", want: seccomp},
+		{name: "clone3 ENOSYS", output: "clone3: Function not implemented", want: seccomp},
+		{name: "setns EPERM", output: "setns: Operation not permitted", want: seccomp},
+		{name: "mount EPERM", output: "mount: /mnt: Operation not permitted", want: seccomp},
+		{name: "pivot_root EPERM", output: "pivot_root: Operation not permitted", want: seccomp},
+		{name: "namespace EPERM", output: "new namespace: Operation not permitted", want: seccomp},
+		{name: "unix socket uppercase", output: "OCaml: SOCKET: OPERATION NOT PERMITTED", want: seccomp},
+		{name: "seccomp line among others", output: "hello\nunshare: unshare failed: Operation not permitted\nbye", want: seccomp},
+		{name: "chmod EPERM", output: "chmod: changing permissions of '/etc/x': Operation not permitted", want: ""},
+		{name: "bare EPERM", output: "Operation not permitted", want: ""},
+		{name: "word on another line", output: "socket: closed\nOperation not permitted", want: ""},
+		{name: "read-only still plain", output: "touch /x: Read-only file system", want: plain},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			b := NewBash(t.TempDir(), sandboxShell{res: shell.Result{Output: tt.output, ExitCode: 1}})
+			b.Sandbox = &SandboxInfo{Profile: "edit", Writable: []string{"/tmp"}, Network: false}
+			res, err := b.Run(context.Background(), json.RawMessage(`{"command":"x"}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := tt.output + "\n[exit code 1]"
+			if tt.want != "" {
+				want += "\n" + tt.want
+			}
+			if !res.IsError || res.Content != want {
+				t.Fatalf("content %q, want %q", res.Content, want)
+			}
+		})
+	}
+}

@@ -101,8 +101,43 @@ func (b *Bash) sandboxNote(output string) string {
 	if s.Network {
 		network = "on"
 	}
-	return fmt.Sprintf("sandbox: this command hit the %s sandbox limit (writable: %s; network: %s). Do not retry the same intent through another command.",
+	note := fmt.Sprintf("sandbox: this command hit the %s sandbox limit (writable: %s; network: %s)",
 		s.Profile, strings.Join(s.Writable, ", "), network)
+	if s.seccomp(output) {
+		note += "; unix sockets, io_uring, new namespaces and mount are blocked by the sandbox"
+	}
+	return note + ". Do not retry the same intent through another command."
+}
+
+// seccompBlocked are the facilities the seccomp filter (internal/shell) refuses; a line
+// naming one of them next to an EPERM or ENOSYS message is a sandbox limit.
+var seccompBlocked = []string{"socket", "unix", "io_uring", "unshare", "setns", "mount", "pivot_root", "namespace", "clone"}
+
+// seccompDenied reports whether line is a syscall the sandbox seccomp filter refused:
+// EPERM ("Operation not permitted") or, for clone3, ENOSYS ("Function not implemented")
+// together with the name of a blocked facility on the same line. A bare EPERM from
+// anything else (chmod, for example) is not a sandbox limit.
+func seccompDenied(line string) bool {
+	l := strings.ToLower(line)
+	if !strings.Contains(l, "operation not permitted") && !strings.Contains(l, "function not implemented") {
+		return false
+	}
+	for _, w := range seccompBlocked {
+		if strings.Contains(l, w) {
+			return true
+		}
+	}
+	return false
+}
+
+// seccomp reports whether any line of output is a seccomp denial.
+func (s *SandboxInfo) seccomp(output string) bool {
+	for line := range strings.SplitSeq(output, "\n") {
+		if seccompDenied(line) {
+			return true
+		}
+	}
+	return false
 }
 
 // networkFailures are the messages a sandbox without network produces; they are only
@@ -121,6 +156,9 @@ func (s *SandboxInfo) hitLimit(output string) bool {
 	}
 	for line := range strings.SplitSeq(output, "\n") {
 		if p, ok := deniedPath(line); ok && !s.writable(p) {
+			return true
+		}
+		if seccompDenied(line) {
 			return true
 		}
 	}
