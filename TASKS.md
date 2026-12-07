@@ -288,6 +288,7 @@ Tasks (one branch and one commit each):
 ## Backlog (no milestone)
 
 * T172 UX: live viewer for humans (spinner, thinking, main thread, cost) and readable Markdown, as an external script over stream-json, outside the core; concept in docs/ideas/ux-render.md. Needs Edu's call on scope.
+* T183 cli+config: startup errors that name XDG_STATE_HOME, say max_retries is required, and say an SSE stream was expected; --help lists XDG_CONFIG_HOME/XDG_STATE_HOME; align --add-dir (docs/ideas/agent-feedback.md). N1, torno.
 * T182 netproxy: writable module cache for `go mod download` with network (GOMODCACHE is read-only in the sandbox); separate decision. N2.
 * T173 UX: list active evals and run-task sessions and follow one live (tail its session JSONL), same external-script shape as T172; note in docs/ideas/ux-render.md. Needs Edu's call on scope.
 * [x] T65 choose a mid-tier model: resolved by eval 2026-12-06, no mid tier; coder default, sonnet escalation.
