@@ -1,6 +1,6 @@
 # Session facts: compact pattern digest (T92a)
 
-Source: `docs/ideas/t91-session-facts.md` (4,398 lines: totals, failure tables, and
+Source: `docs/ideas/t91-session-facts.md` (deleted 2026-12-07, in git history before that date; 4,398 lines: totals, failure tables, and
 4,000+ lines of per-session incident rows). This file keeps the totals, folds the
 single-occurrence rows into clusters, and names the sessions worth opening.
 

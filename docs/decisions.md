@@ -1,6 +1,14 @@
 # Decisions
 
-One entry per decision: date, task, context, decision, alternatives, why, reversibility. "(Edu)" marks decisions Edu took.
+One entry per decision, in this format:
+
+```
+## D-NNN YYYY-MM-DD <task or area>: <decision in one line> [(Edu)]
+- Status: accepted | proposed (needs Edu) | superseded by D-NNN
+- Context / Decision / Alternatives / Why / Reversible (+ Sources when outside facts are used)
+```
+
+"(Edu)" marks decisions Edu took. Entries before D-030 have no Status line: read it as "accepted" unless a later entry supersedes them. Never edit an old decision; add a new one that supersedes it.
 
 ## D-001 2026-12-05 T22: project config layer is restricted (Edu)
 - Context: a cloned repo's `.torno/config.toml` could change the provider URL and API key variable, set bypass mode and add allow rules.
@@ -52,6 +60,7 @@ One entry per decision: date, task, context, decision, alternatives, why, revers
 - Reversible: order only.
 
 ## D-008 2026-12-05 scripts: torno text work uses Nemotron, never bypass (Edu)
+- Status: superseded by D-009 (commit-msg.sh and doc-edit.sh were removed in T85).
 - Context: `openrouter/free` routes each call to a different model; bypass would let `doc-edit.sh` run any command.
 - Decision: `commit-msg.sh` and `doc-edit.sh` use their default `nvidia/nemotron-3.5-super-vl:free`. `doc-edit.sh` runs in acceptEdits with `--allow "Bash(cd *)"`, never in bypass.
 - Alternatives: `openrouter/free` (no fixed model, results not comparable); bypass (no sandbox until T28; the script only undoes worktree files).
@@ -115,6 +124,7 @@ One entry per decision: date, task, context, decision, alternatives, why, revers
 - Reversible: yes.
 
 ## D-017 2026-12-05 T28: Codex workspace-write model (Edu)
+- Status: amended by D-031 (shared /tmp and host sockets) and D-030 (profiles).
 - Context: what the sandbox allows.
 - Decision: writes only in the working directory and /tmp; protected paths (.git, .torno, .claude, AGENTS.md, CLAUDE.md, .envrc, .github/workflows, .vscode) are read-only inside it; network off by default, `sandbox_network = true` in the user config turns it on. The project config cannot set `sandbox` or `sandbox_network`.
 - Alternatives: network on by default.
@@ -122,6 +132,7 @@ One entry per decision: date, task, context, decision, alternatives, why, revers
 - Reversible: yes.
 
 ## D-018 2026-12-05 T28: Linux only for now (Edu)
+- Status: confirmed by D-034.
 - Context: design.md planned bubblewrap on Linux and Seatbelt on macOS.
 - Decision: only bubblewrap now; Seatbelt is a later task.
 - Alternatives: both platforms at once.
@@ -214,3 +225,236 @@ One entry per decision: date, task, context, decision, alternatives, why, revers
 - Alternatives: leave the scenario unable to run its own script; allow `Bash(bash *)` or `Bash(*)` in the eval defaults; widen `torno` defaults or `scripts/run-task.sh` too.
 - Why: the narrow rule returns the approach the scenario is meant to exercise, instead of a denial on every variant. The consequence, accepted here, is that the model runs code it just wrote, inside the eval temp directory and inside the bash sandbox (D-007, D-028). `torno` defaults and `run-task.sh` keep their rules, so an interactive or task run never runs a freshly written script without asking.
 - Reversible: yes, drop the one `--allow` pair.
+
+## D-030 2026-12-07 design: permission model v2, the sandbox is the boundary and profiles name capabilities
+- Status: accepted (Edu, 2026-12-07), with the network condition below.
+- Context: the bash permission parser (`internal/permission`, ~2.9k of ~12.5k Go lines) keeps growing, and its denials are the main source of wasted turns. Session logs from 2026-12-07 (418 sessions) show 18.8 denials per 100 turns before T111–T115 and 21.1 after. Scratch-file `rm`/`mkdir`, `go` subcommands and `bash script.sh` are the top denials after the fixes, and 4 of the 12 failed eval runs ended on a denied streak. Every parser bypass found in review (T52, T54, T79: `for` + PATH, IFS, sed operands) is a mismatch between what the parser thinks a command does and what the shell runs. Claude Code (CVE-2025-66032 and GHSA advisories) and Codex (issue #28732, PR #39159) had the same class of bug. Both treat it as an approval bypass because their sandbox bounds the damage.
+- Decision: a run has one **profile**. A profile is an approval policy plus a declared set of sandbox capabilities. There are three profiles:
+
+  | profile | edit/write tools | bash (sandbox on) | sandbox capabilities |
+  | --- | --- | --- | --- |
+  | `plan` | denied | runs without asking | whole working directory read-only, private /tmp writable, no network |
+  | `ask` (default) | ask | trivial read-only list and allow rules run; the rest asks | working directory writable except protected paths, private /tmp, no network |
+  | `edit` | allowed in the working directory | runs without asking | same as `ask` |
+
+  - Capabilities that are not profiles stay explicit flags or keys: `--add-dir` (read-only, CLI only, D-027), `sandbox_network` (user layer only).
+  - Deny and ask rules still apply in every profile. For bash in `plan` and `edit` they are a hint, not a barrier: `sh -c`, scripts and any program can do what a rule names without matching it. The barrier is the sandbox. For the edit/write/read tools they are exact. Protected paths are read-only both in the sandbox and for the edit/write tools.
+  - The auto-allow of `plan` and `edit` needs the network off. With `sandbox_network = true`, the host's abstract unix sockets are reachable through the shared network namespace, so bash uses `ask` rules until T120's seccomp filter lands.
+  - The read tools (read, glob, grep) keep asking outside the working directory and `--add-dir`: what they read goes to the provider.
+  - With `sandbox = "off"`, bash never runs without asking: every profile falls back to `ask`'s bash rules, and torno warns once.
+  - `bypass` is removed. Its use case is a disposable container, which is `edit` with `sandbox = "off"` plus `--allow 'Bash(*)'`, written out explicitly.
+  - In `-p` an ask is still a denial (Claude Code's `dontAsk`).
+  - The bash parser keeps only: splitting compound commands, matching deny/ask rules on every word suffix (D-005), redirect targets for the edit tools' protected paths, and the trivial read-only list used by `ask`. The file-operation narrowing (T52) and the other machinery that only serves auto-allowing in `acceptEdits` are deleted.
+- Alternatives:
+  - Keep the parser and grow the read-only list (`nproc`, `timeout N`, `{` in grep patterns, script runs). This is the status quo: the denial rate did not fall, and each addition reopens the bypass class.
+  - Claude Code's names (`default`, `acceptEdits`, `plan`, `bypassPermissions`) with sandbox auto-allow as a separate setting. Familiar, but two knobs for one idea, and `acceptEdits` would silently change meaning.
+  - Codex's two axes (approval policy × sandbox mode). More expressive than needed for a headless tool.
+  - An LLM classifier (Claude Code auto mode). Needs a second model and heavy evaluation (design.md "Later").
+- Why: the sandbox already contains what a command can do, so asking about commands it contains only costs turns. Pillars 1 and 2 both get better, and pillar 4 gets a large deletion. Both leaders converged on sandbox-first. Anthropic reports 84% fewer prompts with sandboxing. Breaking the mode names costs nothing measurable (D-033).
+- Risks accepted:
+  - The run-task gate and the pre-push hook run `make check`, which runs code the model wrote. D-044 moves them into the sandbox.
+  - In `edit` a command can delete or overwrite anything in the working directory that is not protected. Git and the worktree workflow are the undo (D-038).
+  - Code the model writes runs inside the sandbox, as `go test` already does.
+- Reversible: yes. The parser stays in git history, and profiles map onto the old modes.
+- Sources: code.claude.com/docs/en/permissions, code.claude.com/docs/en/sandboxing, anthropic.com/engineering/claude-code-sandboxing, flatt.tech/research/posts/pwning-claude-code-in-8-different-ways/, github.com/openai/codex/issues/28732, github.com/openai/codex/pull/39159, learn.chatgpt.com/docs/agent-approvals-security, opencode.ai/docs/permissions/.
+
+## D-031 2026-12-07 security: the sandbox hides host sockets and has its own /tmp
+- Status: accepted (security fix, most conservative option); scope widened to all of `/run` after the external review (Edu, 2026-12-07).
+- Context: inside today's bwrap sandbox, `systemd-run --user --pipe touch ~/.cache/x` creates a file that a direct `touch` cannot. Verified on Fedora on 2026-12-07. The sandbox reaches the user D-Bus at `/run/user/$UID/bus`, which systemd uses to start processes outside it. Every other socket there is reachable the same way: kwallet, gnupg, podman, pipewire. A read-only bind does not stop `connect()` on a unix socket. D-028 listed "/run/user sockets" only as a readable-host limit. `/tmp` is the host's: the sandbox can read other programs' temporary files, write over them, and reach sockets under `/tmp` (X11, ssh-agent). With `sandbox_network = true`, abstract unix sockets of the host network namespace are reachable too (X11 `@/tmp/.X11-unix/X0`). Worse: the user is in the `docker` group and `/run/docker.sock` answers from inside the sandbox (`curl --unix-socket /run/docker.sock http://localhost/version`, verified on 2026-12-07), which is root on the host through `docker run -v /:/host`. Nothing needs a parser bypass: `go test` and `make`, both allowed in run-task, run code the model wrote.
+- Decision:
+  1. Mount an empty tmpfs over all of `/run` (`/var/run` links to it). This covers the user runtime directory, the D-Bus buses, docker, podman, containerd and libvirt. With `sandbox_network = true`, the resolver file that `/etc/resolv.conf` points to is bound back read-only when it lives under `/run`.
+  2. Give `/tmp` a private tmpfs per command. The Go build cache moves to a per-user host directory (`$XDG_CACHE_HOME/torno/go-build`) bound read-write.
+  3. Strip `DBUS_SESSION_BUS_ADDRESS`, `SSH_AUTH_SOCK`, `GPG_AGENT_INFO`, `XDG_RUNTIME_DIR`, `DISPLAY` and `WAYLAND_DISPLAY` from the sandbox environment.
+  4. When `sandbox_network = true`, a seccomp filter (precompiled BPF passed with `bwrap --seccomp`, no cgo) refuses `socket(AF_UNIX, …)` and `io_uring_setup`. This is a separate, later task.
+  5. Regression tests that never skip, also on CI: inside the sandbox `/run/user/<uid>` is empty or absent, `/run/docker.sock` is absent, and `XDG_RUNTIME_DIR` is unset.
+- Alternatives:
+  - Landlock instead of bwrap. Codex marks its Landlock path legacy because it cannot isolate unix sockets.
+  - seccomp on unix sockets always. It breaks `go test` of packages that use unix sockets; the masks close the known paths.
+  - A per-socket deny list. It fails open on the next socket.
+- Why: a sandbox escape voids pillar 1 and D-030 depends on the sandbox.
+- Known limits:
+  - The rest of the host stays readable (D-028).
+  - A protected path that does not exist yet can be created during the call that makes it (D-019).
+  - The run-task gate and the pre-push hook run outside any sandbox until D-044.
+- Reversible: yes.
+- Sources: github.com/openai/codex/blob/main/codex-rs/linux-sandbox/README.md, github.com/anthropic-experimental/sandbox-runtime, github.com/containers/bubblewrap.
+
+## D-032 2026-12-07 tools: denials and sandbox failures teach the model once
+- Status: accepted.
+- Context:
+  - The `-p` denial hint (T111) tells a plan-mode run to "use the edit and write tools", which plan mode denies.
+  - Sandbox failures reach the model as a raw `Read-only file system` or `Network is unreachable`, and the model retries variants.
+  - Claude Code names the blocked host. Anthropic's auto mode says "find a safer path, don't try to route around the block".
+- Decision:
+  - The denial hint is built per profile and names only the tools that work in that profile.
+  - When a sandboxed bash command exits non-zero and its output matches EROFS, EACCES on a path outside the writable set, or a network failure with network off, the bash tool appends one line. The line names the profile, the writable paths and the network state, and says not to retry the same intent through another command.
+  - No automatic unsandboxed retry ever happens in `-p`.
+- Alternatives: raw errors (status quo); an escalation retry like Codex `on-failure` (needs a human).
+- Why: the logs show denial rates flat after T111. The cheapest turn is the one the model does not spend probing.
+- Reversible: yes.
+
+## D-033 2026-12-07 config: break the config and flag names, no migration
+- Status: accepted.
+- Context: D-030 renames modes and removes `bypass`. The question is whether to keep the old names working.
+- Data:
+  - On Edu's machine there is no `~/.config/torno/config.toml` and no `.torno/config.toml` in any repository.
+  - The only callers of `--permission-mode` are `scripts/run-task.sh` and `cmd/torno-eval` (`defaultTornoArgs`).
+  - torno has no release and no tag, so there are no outside users.
+- Decision: rename without aliases. Old mode names fail with exit 64 and a message naming the new ones: `acceptEdits` → `edit`, `default` → `ask`, `bypass` → removed. The same rule applies to any other rename in the core-polish milestone. From the first tagged release (D-041) the CLI contract (docs/cli-contract.md) is stable, and renames need a deprecation period of one minor version.
+- Alternatives: accept both names forever (cost in code, tests and docs, for zero users).
+- Why: the cost of supporting both is paid forever, and nobody benefits.
+- Reversible: yes, until the first tag.
+
+## D-034 2026-12-07 platforms: Linux sandbox only, Seatbelt deferred, Windows build check dropped
+- Status: accepted.
+- Context:
+  - Edu asked for macOS only if near-trivial.
+  - Launching `sandbox-exec -p <profile>` from Go is trivial, but the profile is not: SBPL is undocumented, `sandbox-exec` and `sandbox_init` are marked deprecated, and the profile needs per-version testing (dyld, mach-lookup, system reads).
+  - There is no macOS machine or CI runner in this project.
+  - `GOOS=windows go build` runs in every `make check`, yet Windows is WSL2 only.
+- Decision:
+  - Linux (bwrap) only.
+  - The `shell.Shell` interface stays the extension point; on macOS torno keeps refusing to start unless `sandbox = "off"` (D-016).
+  - Replace the Windows build check with `GOOS=darwin go build ./...`. macOS is a target platform, and the check keeps the non-Linux stubs compiling.
+- Alternatives: ship an untested Seatbelt profile; keep the Windows check.
+- Why: an untested sandbox is worse than an honest refusal (D-016). A build check for an unsupported OS proves nothing anyone uses.
+- Reversible: yes.
+- Sources: learn.chatgpt.com/docs/agent-approvals-security, geminicli.com/docs/cli/sandbox/.
+
+## D-035 2026-12-07 cli: contract v1 (exit codes, streams, JSON)
+- Status: accepted. Full contract: docs/cli-contract.md.
+- Context:
+  - T47 reserved exit 3 for "permission denied", but T83 gave 3 to the cost budget.
+  - Setup errors before the agent is built print no JSON result.
+  - Field names differ between events (`err`, `error`, `reason`; `wait` in nanoseconds).
+  - A killed run never reveals its session id.
+  - An unknown finish reason exits 0.
+  - `num_denials` misses deny-rule denials.
+- Decision:
+  - **Exit codes:** final table 0 ok, 1 error, 2 max turns, 3 max cost, 4 loop, 5 denied streak, 64 usage, 130 cancelled. The "permission denied" code is dropped: denials are counted (`num_denials`, every denied tool result) and a streak ends the run with 5.
+  - **Errors after flag parsing:** in json and stream-json modes, every error after parsing writes the result object, including setup errors. Usage errors (64) write only to stderr.
+  - **Cancel:** cancellation at any point exits 130.
+  - **stream-json:** opens with `{"type":"system","subtype":"init",...}`, carrying session id and path, model, profile, cwd and torno version, as `claude -p` does.
+  - **Field names:** event fields are `error` for every error text and `wait_ms` for durations.
+  - **Finish reasons:** any finish reason other than `stop` or `tool_calls` is an error (exit 1).
+- Alternatives: keep exit 3 reserved and move max cost to 6. Rejected: it is a breaking change for no gain, and the code already ships 3 = max cost.
+- Why: pillar 5. A script must be able to tell every outcome apart without parsing text.
+- Reversible: until the first tag (D-033).
+
+## D-036 2026-12-07 tools: reading tools stay, defaults steer, no new reading tools without data
+- Status: accepted.
+- Context:
+  - `outline` (T117) and `read(symbol)` (T118) exist.
+  - In the 62 sessions since they landed, outline was used once without being asked for, and read with symbol in 2 sessions that were told to use it. 86% of reads still take the whole file.
+  - `read` returns up to 2000 lines by default, so the model never needs outline.
+  - Published work agrees on the pattern:
+    - Models call novel semantic tools rarely: 0–6% on localisation (arXiv 2608.13568).
+    - Mandating them in the prompt lowered success.
+    - Truncation that points to the next step works: Anthropic's writing-tools-for-agents, and SWE-agent's 100-line viewer.
+- Decision:
+  - Keep the seven tools and their familiar names.
+  - T116 becomes a gated A/B (plan tasks R1–R4): first, unguided reads of large files are truncated with a hint naming outline and symbol; then the outline, symbol and bash descriptions are rewritten. Each change merges only if the eval shows fewer input tokens at an equal or better pass rate.
+  - `refs` and a repo map are dropped until outline adoption is measured.
+  - T99 (a `torno eval` subcommand) is dropped, because `torno-eval` already exists.
+- Alternatives: a stronger prompt mandate (evidence says it backfires); remove outline (no data either way yet); an Aider-style automatic repo map (needs a design decision; no data).
+- Why: the cross-cutting rule says an optimisation must prove itself in the eval.
+- Reversible: yes.
+- Sources: anthropic.com/engineering/writing-tools-for-agents, swe-agent.com/latest/background/aci/, arxiv.org/html/2608.13568, developers.openai.com/cookbook/examples/gpt-5/codex_prompting_guide, github.com/SWE-agent/mini-swe-agent.
+
+## D-037 2026-12-07 eval: harder scenarios from real commits; eval runs the tree's binary
+- Status: accepted.
+- Context:
+  - On the 2026-12-06 eval, coder, explorer and glm-flash scored 10/10, so the scenarios no longer separate the cheap models.
+  - Eval sessions after T111 still show the old denial texts. `torno-eval` runs the `torno` it finds in PATH, which was older than the tree.
+- Decision:
+  - New scenarios come first from real torno commits whose fix has a test: revert the fix in `repo/`, and the commit's own test becomes the hidden check.
+  - External suites only if they work offline with `GOPROXY=off` and have a compatible licence. Exercism Go (MIT) through Aider's polyglot set is the candidate, verified in its own study task. Multi-SWE-bench Go needs Docker and the network, so it is dropped.
+  - `torno-eval` prints the `torno --version` it runs and writes it to every JSONL row.
+  - The workflow builds `torno` from the tree before any eval.
+- Alternatives: keep the current scenarios; adopt SWE-bench-style suites (network, Docker, cost).
+- Why: an eval that every candidate passes measures nothing (pillar 3). A result from a stale binary is wrong data.
+- Reversible: yes.
+
+## D-038 2026-12-07 session: file backups and RestoreTo are removed; git is the undo
+- Status: accepted (Edu, 2026-12-07).
+- Context:
+  - `session.Snapshots` copies every file before edit/write. `RestoreTo` is tested, but nothing calls it.
+  - With D-030, bash writes freely inside the sandbox in `edit` and backs up nothing, so the backups would give false comfort.
+  - torno is headless; rewind needs a human choosing a point. torno runs in git repositories and worktrees.
+- Decision: delete `session/snapshot.go`, the `checkpoint` package, the `Snapshotter` hook of edit/write and the backups directory. `TurnStart.Checkpoint` goes too. Undo is git. The harness can commit or stash before a run.
+- Alternatives:
+  - Keep the backups and add `torno restore <session> [checkpoint]`. It only covers the edit tools, so it is incomplete under D-030.
+  - Keep them unused. That is dead code against pillar 4.
+- Why: a partial undo is worse than a clear "use git", and deleting the code removes a write on every edit.
+- Reversible: yes, from git history.
+
+## D-039 2026-12-07 session: the end record is enough to verify a run from its log
+- Status: accepted.
+- Context: T114 records `end{reason, turns}`. A later gate that reads a session file to flag errors, denials and wasted turns also needs the totals. Today it has to recompute them from the usage lines, which only exist since T78, and the denials can be counted only from tool-result text.
+- Decision: `end` gains `model`, `cost_usd`, `input_tokens`, `output_tokens`, `cached_tokens`, `denials`, `tool_errors` and `compactions`. Tool results gain `denied: true` in the message record when the permission engine refused them, so denials are typed data, not text. Session format stays `v:1`: readers ignore unknown fields.
+- Alternatives: keep recomputing from other lines.
+- Why: pillar 3. The log is the verification record, and the gate must not parse prose.
+- Reversible: yes.
+
+## D-040 2026-12-07 ci: split jobs, govulncheck on main and weekly
+- Status: accepted.
+- Context: one job runs everything in about 1 min, and govulncheck runs on every push to every branch.
+- Decision:
+  - Jobs `lint` (gofmt, vet, shellcheck), `test` (bwrap setup, `go test -race`) and `build` (linux and darwin) run in parallel on every push.
+  - `govulncheck` runs on pushes to main and on a weekly schedule.
+  - `make check` stays the same list, one target per job.
+  - `.github/` is a protected path: torno cannot edit it, so CI tasks are done by Claude Code (Sonnet) in a normal worktree, with N1 review.
+- Alternatives: keep one job.
+- Why: faster feedback, and a red job names its cause. govulncheck findings come from the vulnerability database, not from branch changes.
+- Reversible: yes.
+
+## D-041 2026-12-07 release: semver tags, CHANGELOG, `go install` and plain binaries
+- Status: accepted (Edu, 2026-12-07); first tag after wave 2.
+- Context: there are no tags, no CHANGELOG, and `--version` prints `devel`.
+- Decision:
+  - Tags are `vMAJOR.MINOR.PATCH`, with `v0.1.0` after permission model v2 lands.
+  - `CHANGELOG.md` follows the Keep a Changelog format.
+  - The version comes from `debug.ReadBuildInfo`, so `go install github.com/edunavata/torno/cmd/torno@v0.1.0` reports it without ldflags.
+  - A release workflow on tag push builds `linux/amd64` and `linux/arm64` with `-trimpath` and attaches them with checksums.
+  - No goreleaser.
+- Alternatives: goreleaser (a new tool to trust and configure for two binaries); no releases.
+- Why: pillar 5. A contract needs versions to be stable against.
+- Reversible: yes.
+
+## D-042 2026-12-07 models: escalation and free tiers belong to the harness
+- Status: accepted.
+- Context: the open items were an escalation ladder, `torno models` setting the fallback chain, and free tiers at Groq and other providers (T64). The 2026-12-06 eval had coder 10/10, explorer 10/10, glm-flash 10/10, kimi-k2.5 8/9, qwen3-coder-next 6/9 and gemini-3.8-flash 7/9, with sonnet as the escalation model.
+- Decision:
+  - torno's fallback chain handles provider failures only. Escalating to a stronger model after a failed task is the harness's job; `run-task.sh --escalate` already relaunches with `--model`.
+  - `torno models` stays read-only. Editing the config is the user's job.
+  - T64 moves to the harness backlog. A new provider is a config entry, not code, as long as it speaks Chat Completions.
+- Why: pillar 4. torno is the executor, not the orchestrator.
+- Reversible: yes.
+
+## D-043 2026-12-07 config: the project layer may only lower limits
+- Status: accepted (security, most conservative option).
+- Context: `.torno/config.toml` may set `max_turns` to any value from 1 to 500, so a cloned repository can raise a run's turn budget, while `max_cost` can only be lowered. `XDG_CONFIG_HOME` is ignored, but the state directory honours `XDG_STATE_HOME`.
+- Decision: the project layer may only lower `max_turns`, like `max_cost`. The user config path honours `XDG_CONFIG_HOME`.
+- Why: an untrusted repository must not widen what a run may spend (D-001).
+- Reversible: yes.
+
+## D-044 2026-12-07 security: the verification gate runs inside the sandbox (Edu)
+- Status: accepted.
+- Context:
+  - The run-task gate, close-task and the pre-push hook all run `make check` on the host, with network, as Edu.
+  - `make check` runs tests and a Makefile the model may have written.
+  - A malicious test that slips through the diff review therefore escapes any sandbox, with no parser bypass and no D-Bus or Docker socket needed.
+- Decision:
+  - `torno sandbox -- CMD [ARG...]` runs one command inside the same bwrap sandbox bash gets, without network and whatever `sandbox_network` says, in the working directory. It exits with the command's exit code.
+  - It refuses to run, with exit 1, when the sandbox is off or unusable, and never falls back to the host.
+  - `scripts/run-task.sh` (gate), `scripts/close-task.sh` and `.githooks/pre-push` call `torno-stable sandbox -- make check`.
+  - The hook falls back to plain `make check` with a loud warning only when `torno-stable` is not installed, because Claude Code and Edu push from machines that may not have it.
+- Alternatives:
+  - Duplicate the bwrap arguments in bash: two copies of the boundary would drift.
+  - Run the gate in a container: a new dependency.
+  - Document it as a limit: Edu rejected that.
+- Why: pillar 1. Code written by the model never runs on the host with write access and network, unless a human runs it by hand.
+- Limits:
+  - CI runs on GitHub's runners, which is fine because they are disposable.
+  - `go` needs every module in the read-only module cache. A missing module fails the gate instead of downloading.
+- Reversible: yes.

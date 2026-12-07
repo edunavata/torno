@@ -1,6 +1,8 @@
 # Coding Agent in Go: State of the Art and Core Architecture
 
-Dec 4, 2026 · @Edu
+Dec 4, 2026 · @Edu · updated 2026-12-07 (core-polish design session)
+
+Companion documents: docs/architecture.md (the code as it is), docs/cli-contract.md (what scripts rely on), docs/decisions.md (every decision, D-NNN), docs/plan-core-polish.md (the current milestone).
 
 v0 is a headless Go core that speaks Chat Completions with OpenRouter and emits events that any consumer can subscribe to. It is built in three milestones, followed by sandboxing and evaluation. Almost all decisions follow what Claude Code, Codex, OpenCode, and Crush already do; where they differ, the rationale is explained in section 1.
 
@@ -16,7 +18,9 @@ torno is an agent for unattended work: cheap, safe, and measurable. You hand it 
 
 Rule: a feature that does not strengthen one of these pillars does not go in. Go helps — a static binary and cheap concurrency for parallel runs — but it is not itself the differentiator. Non-goal: competing with Claude Code, Codex, or OpenCode on features.
 
-Every optimization must show in the eval that it lowers cost, raises success or cuts time without weakening safety.
+Every optimization must show in the eval that it lowers cost, raises success or cuts time without weakening safety. Decisions are sourced (docs/decisions.md), never invented.
+
+**Out of scope for torno:** the TUI, orchestration of several agents or models, routing, task files, multi-model review, and escalation to a stronger model after a failed task. All of these belong to the harness, which drives torno only through the CLI contract (docs/cli-contract.md; plan §6). Subagents are out for the same reason.
 
 **Role in the multi-agent harness** (a separate project): the default executor for bounded low and medium risk tasks, overflow when the flat-rate agents run out of quota, the reference adapter contract, and the source of model routing data through `torno-eval`.
 
@@ -31,12 +35,12 @@ Every optimization must show in the eval that it lowers cost, raises success or 
 | Context | Compaction at 80% with structured summary | OpenCode, Goose, Claude Code |
 | Instructions | AGENTS.md from repo root down to current directory | AAIF standard, Codex |
 | Sessions | Append-only JSONL, resumable | Claude Code, Codex |
-| Undo | Copy each file before editing; restore API exists, no command yet | Claude Code |
-| Permissions | Modes and allow/ask/deny rules; protected paths | Claude Code, Codex |
-| Sandbox | Bubblewrap and Seatbelt, in the milestone after v0 | Claude Code, Codex |
+| Undo | git (the backups before each edit are proposed for removal, D-038) | Codex |
+| Permissions | Profiles `plan`/`ask`/`edit` over the OS sandbox, plus allow/ask/deny rules and protected paths (D-030; today: Claude Code modes) | Claude Code, Codex |
+| Sandbox | Bubblewrap on Linux, the boundary; Seatbelt deferred (D-034) | Claude Code, Codex |
 | Configuration | Layered TOML; API keys only via environment variable | Codex |
 | TUI | Not in torno; the TUI belongs to the separate harness (section 0) | Crush |
-| Platforms | Linux and macOS; Windows via WSL2 | Claude Code |
+| Platforms | Linux; macOS builds but runs only with `sandbox = "off"`; Windows via WSL2 (D-034) | Claude Code |
 
 ## 1. State of the art by piece
 
@@ -183,11 +187,12 @@ File edit permission state (`FileState`, which records files read during a run) 
 
 ### Session format
 
-The session is an append-only JSONL file. Each line is `{"v":1,"type":…,"id":…,"parent_id":…,"time":…,"data":{…}}`, chained to the line before it. Four types go in:
+The session is an append-only JSONL file. Each line is `{"v":1,"type":…,"id":…,"parent_id":…,"time":…,"data":{…}}`, chained to the line before it. Five types go in (field list in docs/architecture.md):
 
-- `meta`: the first line, with the torno version, the model, the working directory and the branch.
+- `meta`: the first line, with the torno version, the model and the working directory.
 - `message`: an `llm.Message` of the conversation.
 - `compaction`: the summary that replaced the history before it and the ID of the first message line kept whole.
+- `end`: one per run, why it stopped and after how many model calls (T114; D-039 adds the run totals).
 - `usage`: one per model call, `{"type":"usage","turn":N,"model":id,"input_tokens":…,"output_tokens":…,"cached_tokens":…,"cost_usd":…}`. `turn` is the position of the call in its Run, starting at 1; a summarization call is billed to the turn whose request it precedes.
 
 Only `message` lines carry the conversation, so usage lines never reach the model and sessions written before the type existed still load. The totals of a session are the sum of its usage lines, and `--resume` and `--continue` append to the same file, so they stay cumulative.
@@ -354,7 +359,29 @@ There are three things locked down in H1 because changing them later forces data
 
 The HTTP client and configuration format can be changed later at low cost.
 
-### Permissions in v0
+### Permission model v2 (D-030, D-031, D-032; planned in wave 2)
+
+The OS sandbox is the security boundary. Permission rules reduce prompts and act as an emergency brake, but they are not a boundary. A run has one profile, and a profile is an approval policy plus declared sandbox capabilities:
+
+| profile | edit/write tools | bash with the sandbox on | sandbox |
+| --- | --- | --- | --- |
+| `plan` | denied | runs | working directory read-only, private /tmp, no network |
+| `ask` (default) | ask | read-only list and allow rules run, the rest asks | working directory writable except protected paths, private /tmp, no network |
+| `edit` | allowed in the working directory | runs | same as `ask` |
+
+- Deny and ask rules hold in every profile. For bash in `plan` and `edit` they are a hint, not a barrier (`sh -c`, scripts); the sandbox is the barrier.
+- `plan`/`edit` auto-allow needs the network off; with `sandbox_network = true` bash uses `ask` rules until T120.
+- The read tools ask outside the working directory and `--add-dir`, because what they read goes to the provider.
+- With `sandbox = "off"` bash always uses the `ask` rules.
+- `-p` turns every ask into a denial. The denial text names only what works in the profile.
+- When the sandbox refuses a command, the bash tool appends one note naming the limit (D-032).
+- The sandbox mounts an empty `/run`, which hides the user D-Bus, Docker and the other host sockets, and gives each command its own `/tmp` (D-031).
+- The verification gate (`make check` in run-task, close-task and pre-push) runs in the same sandbox through `torno sandbox --` (D-044).
+- The bash parser shrinks to compound splitting, rule matching on every word suffix, redirect targets for the edit tools' protected paths, and the trivial read-only list used by `ask`.
+
+Until wave 2 lands, the v0 rules below are what the code does.
+
+### Permissions in v0 (current code)
 
 - **Modes:** `default` (prompts before editing and before non-read-only bash), `acceptEdits` (edits without prompting, bash still prompts), `plan` (read-only), and `bypass` (everything allowed, for containers only; `deny` rules still apply, as the emergency brake). These are Claude Code's with the same meanings.
 - **Rules:** `allow`, `ask`, and `deny` lists in config, of the form `Tool(pattern)`. Evaluation order: deny, then ask, then allow. A deny from any config layer beats an allow from another.
@@ -372,6 +399,8 @@ These rules are not a security boundary: `Bash` and `Read` `deny` rules are best
 Accepted trade-off: the auto-allowed `sort` may write temporary files to `TMPDIR` (or `/tmp`) on large inputs.
 
 ### Headless mode and evaluation
+
+The full contract (flags, streams, exit codes, JSON schemas, stability promise) is docs/cli-contract.md. This section is the summary.
 
 `torno -p "task"` prints the final answer and exits with code 0, or non-zero on error: `1` run or setup error, `2` max turns reached (only that), `3` cost budget reached (`--max-cost` / `max_cost`), `4` loop detected (the same tool call failed with the same output three times in a row), `5` denied streak (five tool calls in a row denied by the permission engine, with no allowed call between them), `64` command-line usage error (`EX_USAGE`), `130` cancelled. With `--output-format json`, it prints a final object with result, tokens, cost, model, and session id; with `stream-json`, one event per line. These are the same formats as `claude -p`. In text format the usage and cost line goes to stderr, so stdout holds only the answer. `torno --version` (`-V`) prints one line and exits 0. Other flags: `--model`, `--max-turns`, `--max-cost`, `--permission-mode`, `--allow`, `--resume <id>`, `--continue`.
 
@@ -412,7 +441,7 @@ Your initial list is confirmed in full, with four additions that reference agent
 
 | Piece | Where it fits | Why not in v0 |
 | --- | --- | --- |
-| OS sandbox (Seatbelt and bubblewrap) | `Shell` interface that executes bash commands; the sandbox wraps it | Milestone immediately after core; only affects how the process is launched |
+| macOS sandbox (Seatbelt) | Another `Shell` implementation, next to bubblewrap | Undocumented profile language, no macOS test machine (D-034) |
 | MCP client | Each remote tool is just another `Tool` in the registry | The registry already treats all tools identically |
 | Hooks (before and after each tool) | A single point in the tool runner, right after `permission` | Needs config design; the hook point already exists |
 | Skills | Files listed in the system prompt and loaded with a tool | Depends on the system prompt being stable |
@@ -430,7 +459,7 @@ Your initial list is confirmed in full, with four additions that reference agent
 | Web search and fetch | Useful, but not part of the core |
 | LSP and post-edit diagnostics | Crush has it; improves quality but adds lots of code |
 | OpenTelemetry | Logs and JSONL are enough for a personal project |
-| Session forking and conversation `/rewind` | File backups are already there; exposing them needs at most a minimal interactive mode |
+| Session forking and conversation `/rewind` | Needs a human to pick the point; git is the undo of a headless run (D-038) |
 | Auto mode with classifier | Requires a second model and heavy evaluation |
 
 ## 4. Milestone roadmap
@@ -445,19 +474,20 @@ Each milestone has a verifiable "done" criterion. The first three form the headl
 3. **H3. Robustness.** Model fallback, malformed tool calls, context too long, automatic compaction, caching with `session_id` and `cache_control`, `stream-json` output. Done. **v0 ends here.**
    - Not done, moved to the backlog: HTTP dump, manual `/compact`.
    - Done when: recorded-response tests exist for 429, mid-stream error, invalid JSON arguments, and exceeded context; a long session compacts automatically and keeps working.
-4. **H4. OS sandbox, step A.** `Shell` implementation with bubblewrap on Linux and Seatbelt on macOS: writes allowed only in the working directory and `/tmp`, networking enabled or disabled. Reads of `$HOME` are hidden except the working directory, the `--add-dir` values, the Go directories, the worktree git directories and the `PATH` directories under it (D-028). Done on Linux; Seatbelt planned (D-018).
+4. **H4. OS sandbox, step A.** Known escapes through host sockets under `/run` (D-Bus, Docker) are fixed by T119 (D-031). `Shell` implementation with bubblewrap on Linux and Seatbelt on macOS: writes allowed only in the working directory and `/tmp`, networking enabled or disabled. Reads of `$HOME` are hidden except the working directory, the `--add-dir` values, the Go directories, the worktree git directories and the `PATH` directories under it (D-028). Done on Linux; Seatbelt planned (D-018).
    - Done when: a command writing to `~` fails inside the sandbox, and one using the network fails when networking is disabled.
 5. **H5. Evaluation harness.** `torno-eval` with 5 to 10 tasks, running against several models and producing a results table with cost. Done (T46–T52).
    - Done when: a full run against the two free models and one cheap model costs under $0.50 and produces the table. The first run cost under $0.03 (D-026); a re-eval on 2026-12-06 had `nemotron-free` and `gemma-free` pass 5/5 each.
 6. **H5b. Verbose output.** `-v` for `torno -p` and one progress line per run for `torno-eval`, all on stderr. Done (T53).
-7. **H6. Efficient reading for cheap models.** An `outline <file>` tool that returns functions, types, the first docstring line and line numbers — Go through `go/ast`, any other language through a regex heuristic, no cgo — then reading by symbol, `refs`, and a token-budgeted repo map. References: Aider's repo map and the LSP tools of Serena and OpenCode.
+7. **H6. Efficient reading for cheap models.** `outline` (T117) and `read` with `symbol` (T118) are done. In logs they are almost unused (D-036), so the rest is dropped until steering by truncation is measured (plan wave 3). An `outline <file>` tool that returns functions, types, the first docstring line and line numbers — Go through `go/ast`, any other language through a regex heuristic, no cgo — then reading by symbol, `refs`, and a token-budgeted repo map. References: Aider's repo map and the LSP tools of Serena and OpenCode.
    - Enters only if an A/B eval shows fewer tokens at an equal pass rate: measure first, then build.
 
 **The TUI is not a milestone of torno.** It is removed from this roadmap: the TUI belongs to the separate multi-agent harness, after its core. torno keeps at most a minimal interactive mode; `-p` remains the interface.
 
-After H6, in whatever order is most useful, and each only if it passes the pillar rule of section 0: MCP client, hooks, skills, and sandbox networking with a domain allowlist. Subagents are out: orchestrating several agents is the harness's job, not the executor's.
+8. **P. Core polish (current).** Security fix of the sandbox, CLI contract v1, permission model v2, reading tools gated by eval, harder eval scenarios, CI and the first release. Tasks, waves and cost: docs/plan-core-polish.md.
+   - Done when: every task of TASKS.md §P is closed, `v0.1.0` is tagged, and a full re-eval on the tree's binary is recorded (T142).
 
-I put the sandbox before evaluation because you asked to have it early and it is a small, isolated piece. If you prefer measuring models sooner, H4 and H5 can be swapped at no cost: neither depends on the other.
+After P, in whatever order is most useful, and each only if it passes the pillar rule of section 0: `-p -` (prompt from stdin), sandbox networking with a domain allowlist, MCP client, hooks. Subagents are out: orchestrating several agents is the harness's job, not the executor's.
 
 ## 5. Instructions for coding agents
 

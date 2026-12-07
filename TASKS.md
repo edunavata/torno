@@ -95,7 +95,7 @@ The harness only uses `-p` mode. One task = one folder: `repo/`, `prompt.md`, `v
 Decisions: docs/decisions.md. The orchestrator marks tasks [x] in one chore commit per wave.
 
 * [x] T46 internal/ui/headless: `--output-format stream-json`: one JSON event per line on stdout. `writeEvent(w io.Writer, ev agent.Event) error` encodes one minimal envelope line `{"type": "<snake_case of the event type>", ...event fields...}` (a flat `{type, ...}` object, no other wrapper) for each existing agent event (TextDelta, ToolCallStart, ToolResult, UsageUpdate, Compacted, Retry, ModelFallback, PermissionRequest without the reply channel, Error) plus a final `{"type": "result"}` object identical to the json-mode `result` struct (result, is_error, error, num_turns, duration_ms, total_cost_usd, usage, model, session_id) extended with `num_denials`, `num_compactions` and `session_path` (the session file path, so the harness needs no state-dir convention). Compactions are visible as `compacted` lines and also counted into `num_compactions`. No new agent events. Done when: `TestStreamJSONOneEventPerLine` (a fake channel of N events yields N+1 lines, each decodes as JSON, last line is the result object with `is_error=false`, `num_turns` matching the UsageUpdate count and `num_compactions` matching the Compacted count); `TestStreamJSONErrorResult` (agent.Error mid-run → final line `is_error=true`, error text preserved); `TestStreamJSONCompaction` (a Compacted event appears as one `compacted` line with before/after tokens); `TestStreamJSONSessionPath` (the result line carries the session path). Out of scope: HTTP dump, TUI consumption of stream-json, resume in stream mode. (after T6)
-* [x] T47 internal/ui/headless: semantic exit codes: `ExitOK = 0`, `ExitError = 1`, `ExitMaxTurns = 2`, `ExitPermissionDenied = 3` (reserved; no run reaches it today), `ExitCancelled = 130`. The exit code follows the run's end reason only; there is no permission-denial heuristic. `agent.ReasonMaxTurns` maps to `ExitMaxTurns` (today it is `ExitError`), `ReasonCancelled` stays `ExitCancelled`, every other end reason is `ExitError`. Denials are counted instead of signalled: the result object gains `num_denials`, incremented once per `PermissionRequest` answered with Deny. Text and json modes are unchanged apart from the codes and the new field. Done when: table tests `TestRunExitCodeOK`, `TestRunExitCodeError`, `TestRunExitCodeMaxTurns` (fake RunFunc ends with `TurnEnd{Reason: agent.ReasonMaxTurns}` → code 2, subtype `error_max_turns`), `TestRunExitCodeCancelled` (→ 130) and `TestRunNumDenials` (two PermissionRequests answered Deny → `num_denials=2`, exit code still from the end reason). Out of scope: new terminal reasons in agent, prompting in `-p` mode, TUI. (after T46)
+* [x] T47 internal/ui/headless: semantic exit codes: `ExitOK = 0`, `ExitError = 1`, `ExitMaxTurns = 2`, `ExitPermissionDenied = 3` (reserved; superseded: 3 is the cost budget since T83, D-035), `ExitCancelled = 130`. The exit code follows the run's end reason only; there is no permission-denial heuristic. `agent.ReasonMaxTurns` maps to `ExitMaxTurns` (today it is `ExitError`), `ReasonCancelled` stays `ExitCancelled`, every other end reason is `ExitError`. Denials are counted instead of signalled: the result object gains `num_denials`, incremented once per `PermissionRequest` answered with Deny. Text and json modes are unchanged apart from the codes and the new field. Done when: table tests `TestRunExitCodeOK`, `TestRunExitCodeError`, `TestRunExitCodeMaxTurns` (fake RunFunc ends with `TurnEnd{Reason: agent.ReasonMaxTurns}` → code 2, subtype `error_max_turns`), `TestRunExitCodeCancelled` (→ 130) and `TestRunNumDenials` (two PermissionRequests answered Deny → `num_denials=2`, exit code still from the end reason). Out of scope: new terminal reasons in agent, prompting in `-p` mode, TUI. (after T46)
 * [x] T48 internal/eval: scenario loading and runner.
 * `type Scenario struct { Name, Dir string }` and `Load(root, name string) (Scenario, error)` requiring `Dir/repo`, `Dir/prompt.md`, `Dir/verify.sh`. A scenario directory is `eval/tasks/<name>/`; it also holds `solved/`, the reference solution the scenario tests check (T50), which `Load` does not require.
 * `type Options struct { Torno string; Models []string; MaxTurns int; MaxCostUSD float64; Timeout time.Duration }`.
@@ -121,6 +121,8 @@ Order: T46 | T47 | T48, T50 in parallel | T49 | T51.
 
 ## Tooling and polish (no milestone)
 
+Task numbers missing here (T74, T96) were never used. T99 (`torno eval` subcommand) was dropped: `torno-eval` covers it (D-036).
+
 * [x] T55 scripts: `run-task.sh` (worktree, one or two torno sessions, `make check`, report) and `clip.sh`.
 * [x] T56 headless: the `-v` tool result line names the tool.
 * [x] T57 ci: shellcheck over `scripts/*.sh` and `eval/tasks/*/verify.sh` in `make check` and CI.
@@ -139,6 +141,8 @@ Order: T46 | T47 | T48, T50 in parallel | T49 | T51.
 * [x] T73 feat(eval): parallel runs in `torno-eval`.
 * [x] T75 scripts: run gate, escalate model, help and untracked report.
 * [x] T76 cli: help to stdout, clear usage errors and per-turn verbose lines.
+* [x] T77 torno-eval UX.
+* [x] T78 session cost.
 * [x] T79 permission: allow safe read-only `sed`, `jq`, `sort`, `cut`, `uniq`, `diff`, `head` and `tail` (no for loops).
 * [x] T80 fix(scripts): reset gate per pass, close child stdin and guard `close-task`.
 * [x] T81 docs(workflow): single commit convention.
@@ -157,17 +161,19 @@ Order: T46 | T47 | T48, T50 in parallel | T49 | T51.
 * [x] T91b fix(scripts): tell the second session to finish, not search.
 * [x] T92 scripts: `run-task.sh` always proposes a commit message.
 * [x] T93 eval: prefix hidden scenario test names with `TestHidden`.
+* [x] T94 docs: align TASKS, README and design with main after T79–T95.
 * [x] T95 agent: pass the workspace note as a `Config` field.
 * [x] T97 feat(cli): CLI contract polish: `--version`, exit code 5 for denied streak, hand-written help, clearer usage errors.
 * [x] T98 feat(scripts): clearer run-task output and stable rebuild.
-* [x] T77 torno-eval UX.
-* [x] T78 session cost.
-* [x] T91 audit session logs for wasted turns, including `diff -r` and `grep -r` following symlinks — T91a and T91b done, the log audit is still pending.
-* [ ] T99 `torno eval` subcommand (optional, with T77).
+* [x] T100 docs(tasks): sync TASKS.md with main.
+* [x] T101 eval: clean Ctrl+C and live `-v` output in `torno-eval`.
+* [x] T102 agent: fewer wasted turns: read/edit hints, `-p` stray argument.
+* [x] T103 scripts: gate paths, summary fallback, close retry.
+* [x] T104 ci: faster CI.
 * [x] T105 cli+permission: read-only `--add-dir` and spec `read_paths:`, grep pattern path fix, and no-change run-2 handover.
 * [x] T106 scripts: narrow `Bash(go *)` allow rules in `run-task.sh` to safe subcommands.
 * [x] T107 sandbox: hide `$HOME` in `bwrap` except root, `--add-dir`, Go dirs and worktree git dirs (after T105).
-* [x] T108 — feat(scripts): check close preconditions before committing
+* [x] T108 feat(scripts):: check close preconditions before committing
 * [x] T109 fix(shell): prepend GOROOT/bin to PATH inside bwrap.
 * [x] T110 docs(audit): digest and remediation plan for 314 historical sessions (T91).
 * [x] T111 fix(headless): tell the model a -p denial is final and what to use instead.
@@ -175,17 +181,67 @@ Order: T46 | T47 | T48, T50 in parallel | T49 | T51.
 * [x] T113 fix(permission): reasonCd tells the model to drop the cd.
 * [x] T114 feat(agent): record why each run ended in the session file (`TypeEnd`).
 * [x] T115 fix(eval): allow `bash ask.sh` in the eval defaults for stdin-prompt (D-029).
+* [x] T116 docs(specs): plan the outline tool and read-by-symbol (T66a, T66b); prompt hint for outline (97cf7b9).
+* [x] T117 tool: `outline` lists symbols and line ranges of a file (T66a).
+* [x] T118 tool: `read` reads one symbol by name (T66b).
 
-## H6. Efficient reading for cheap models (docs/design.md §4 H6)
+## H6. Efficient reading for cheap models
 
-Enters only if an A/B eval shows fewer tokens at an equal pass rate.
+T66 was split into T117 (`outline`) and T118 (`read` with `symbol`), both done. `refs`, the repo map and the multi-path `outline` of the old T116 text are dropped until outline adoption is measured (D-036). Large-file truncation and description changes continue as P-wave 3 (T136–T139), gated by eval.
 
-* [ ] T66 `outline <file>` tool returning functions, types, the first docstring line and line numbers: Go via `go/ast`, other languages via a regex heuristic, no cgo. Then read by symbol, `refs`, and a token-budgeted repo map. References: Aider repo map, Serena/OpenCode LSP tools.
-* [ ] T116 tools ergonomics for `outline` and `read` on large files: add multi-path batch support (`paths`) to `outline`, lower default full-file `read` truncation (when neither `symbol`, `offset`, nor `limit` is passed) to ~150 lines with a hint pointing to `outline` and `read(symbol)`, and add >500-line scenarios in `eval/tasks` to verify token savings without prompt forcing. Done when: `outline` accepts multiple paths in one call, `read` truncates large unguided reads with a clear symbol/outline hint, unit tests cover both, and A/B eval on >500-line files shows measurable token reduction at equal pass rate. (Chat/CC)
+## P. Core polish (docs/plan-core-polish.md)
 
-## Backlog (sin hito)
+> **BLOCK (Edu, 2026-12-07): until T119 is on main, do not launch `scripts/run-task.sh`, `torno-eval`, or `torno -p` with write permissions (`acceptEdits`, `bypass`, or any `--allow 'Bash(...)'` that runs code).** The bash sandbox reaches host sockets under `/run` (user D-Bus, Docker: D-031). The gate stays sandboxed only after T147–T148 (D-044).
 
-* T64 docs-free task for Groq and other providers with free tiers (study).
-* [x] T65 choose a mid-tier model — resolved by eval 2026-12-06: no mid tier; coder default, sonnet escalation.
-* Wrapper
+Executors (Edu): Sonnet writes code only in T119, T128, T131, T134, T140, T143 and T144. Every other task goes through `scripts/run-task.sh --model coder` on `torno-stable`, with spec, diff review and close by the orchestrator. A task torno fails twice goes to Sonnet, with the reason logged in docs/decisions.md.
 
+Goals, paths, done criteria, risk, executor and turns per task are in docs/plan-core-polish.md §4. Decisions D-030 to D-044 (D-030, D-038 and D-041 accepted by Edu on 2026-12-07).
+
+Wave 0, security:
+* [ ] T119 shell: tmpfs over all of /run (D-Bus, Docker escapes), private /tmp, socket env stripped (D-031). N2, Sonnet.
+* [ ] T147 cmd/torno: `torno sandbox -- CMD` runs one command in the sandbox without network (D-044, after T119). N2, torno.
+* [ ] T148 scripts+hook: run-task gate, close-task and pre-push run `torno-stable sandbox -- make check` (D-044, after T147). N2, torno.
+
+Wave 1, contract and correctness:
+* [ ] T121 headless: contract v1 events and counts (D-035). N1, torno.
+* [ ] T122 cmd/torno: setup errors as results, exit 64/130, build version in meta, help in sync (after T121). N1, torno.
+* [ ] T123 config: project layer only lowers max_turns, XDG_CONFIG_HOME, example in sync (D-043). N1, torno.
+* [ ] T124 agent: end record with totals, exported streak constants (D-039). N1, torno.
+* [ ] T125 llm+agent: denied tool results are typed (after T124). N1, torno.
+* [ ] T126 eval: "1 run" plural, torno version in banner and JSONL (D-037). N0, torno.
+* [ ] T127 scripts: alphanumeric task ids, evals use the tree's binary. N1, torno.
+* [ ] T143 ci: split jobs, govulncheck on main and weekly, darwin build check (D-040, D-034). N1, Sonnet.
+
+Wave 2, permission model v2 (D-030):
+* [ ] T131 shell: plan profile mounts the working directory read-only. N2, Sonnet.
+* [ ] T128 permission: profiles plan/ask/edit, bash auto-allowed inside the sandbox when the network is off (after T119, T131). N2, Sonnet.
+* [ ] T129 config+cmd/torno+torno-eval+scripts: wire profiles in one step, `edit` in run-task and eval, supersede D-029 (after T128, T122, T123). N1, torno.
+* T130 merged into T129.
+* [ ] T132 builtin bash: explain sandbox failures to the model (D-032). N1, torno.
+* [ ] T133 headless: per-profile denial hint, streak constants (after T129, T124). N1, torno.
+* [ ] T134 permission: delete code that only served acceptEdits auto-allow (after T128, T129). N2, Sonnet.
+* [ ] T135 docs: profiles everywhere (after T134). N0, torno.
+
+Wave 3, reading tools, each gated by an A/B eval (D-036):
+* [ ] T136 eval: three large-file scenarios and a baseline. N0, torno.
+* [ ] T137 builtin read: truncate unguided large reads with an outline/symbol hint (after T136). N1, torno.
+* [ ] T138 builtin: outline, symbol and bash descriptions v2 (after T137). N1, torno.
+* [ ] T139 agent prompt and run-task preamble aligned (after T138). N1, torno.
+
+Wave 4, eval that separates models (D-037):
+* [ ] T140 eval: four scenarios from real torno commits. N0, Sonnet.
+* [ ] T141 study: Exercism Go through Aider polyglot, decision entry only. N0, Sonnet.
+* [ ] T142 full re-eval on the tree's binary (after waves 2–3, T140). N0, Edu/Sonnet.
+
+Wave 5, release and cleanup:
+* [ ] T144 release: CHANGELOG, release workflow, install docs; Edu tags v0.1.0 (D-041). N1, Sonnet.
+* [ ] T145 builtin+cmd: stop backing up files (D-038, if accepted). N1, torno.
+* [ ] T146 session+checkpoint+agent: delete snapshots and checkpoints (after T145, T125). N1, torno.
+
+Later:
+* [ ] T120 shell: seccomp filter for unix sockets and io_uring when `sandbox_network = true` (D-031). N2, Sonnet.
+
+## Backlog (no milestone)
+
+* [x] T65 choose a mid-tier model: resolved by eval 2026-12-06, no mid tier; coder default, sonnet escalation.
+* T64 free tiers (Groq, OpenCode DeepSeek): moved to the harness backlog (D-042).

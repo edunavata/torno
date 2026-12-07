@@ -1,0 +1,122 @@
+# torno CLI contract
+
+This is what scripts and the harness may rely on. Decisions: D-033 (no compatibility before the first tag), D-035 (this contract), D-041 (releases).
+
+**Stability:** from the first tag (`v0.1.0`), everything marked *stable* changes only in a new minor version and after one minor version of deprecation. *Unstable* items may change in any release. Before the first tag, the core-polish milestone may still change anything in this file. A line marked with a task id such as **(T121)** names the task in `docs/plan-core-polish.md` that brings the code in line with this document. Until that task is done, the code differs from this document on that point.
+
+## Invocation
+
+```
+torno -p TASK [flags]          run one task headless (the only run mode)
+torno models [flags]           list the catalog and the configured aliases; never calls a model
+torno sandbox -- CMD [ARG...]  run one command in the bash sandbox, no network; exit code is the command's (T147, D-044)
+torno --version | -V           one line: torno <version> (<rev7>[, dirty])
+torno -h | --help              help to stdout, exit 0
+```
+
+`-p` takes the next argument as the prompt. A prompt that starts with `-`, and any argument after the prompt, are usage errors.
+
+### Flags of `torno -p` (stable)
+
+| flag | value | default | meaning |
+| --- | --- | --- | --- |
+| `-p` | text | required | the task |
+| `--model` | alias or provider id | `default_model` | primary model; fallbacks come from the alias |
+| `--max-turns` | int ≥ 1 | config (50) | model calls per run |
+| `--max-cost` | dollars ≥ 0 | config (0 = unlimited) | budget per run |
+| `--output-format` | `text` \| `json` \| `stream-json` | `text` | see Output |
+| `--permission-mode` | `plan` \| `ask` \| `edit` | config (`ask`) | profile (D-030) **(T128, T129)**; until then `default` \| `acceptEdits` \| `plan` \| `bypass` |
+| `--allow` | rule, repeatable | none | allow rule, e.g. `Bash(go test *)` |
+| `--add-dir` | dir, repeatable | none | extra read-only directory (D-027) |
+| `--resume` | session id | none | continue that session |
+| `--continue` | none | off | continue the newest session of this directory |
+| `-v`, `--verbose` | none | off | one line per event on stderr |
+| `--quiet` | none | off | no usage line on stderr in text mode |
+| `--debug` | none | off | debug-level log file |
+
+Environment variables:
+- The provider's `api_key_env` (e.g. `OPENROUTER_API_KEY`). It is never logged.
+- `XDG_STATE_HOME`, for sessions and logs.
+- `XDG_CONFIG_HOME`, for the user config **(T123)**.
+- `NO_COLOR`.
+
+## Output streams (stable)
+
+- **stdout** carries only the product:
+  - In `text`: the final answer.
+  - In `json`: one result object.
+  - In `stream-json`: one JSON object per line, ending with the result object.
+  - After a failed run in `text` mode, any partial answer is still printed. The error itself goes to stderr.
+- **stderr** carries everything else:
+  - Warnings and errors, as `level=… msg=…`.
+  - Usage errors, as `torno: <message>` and then `run 'torno -h' for usage`.
+  - The `text` mode usage line (`model=… tokens in=… out=… cached=… cost=$…`).
+  - `-v` lines.
+- **Colours:** only when the stream is a TTY and `NO_COLOR` is unset.
+
+## Exit codes (stable)
+
+| code | subtype in the result | meaning |
+| --- | --- | --- |
+| 0 | `success` | the model finished (`stop`) |
+| 1 | `error_during_execution` | provider, setup, session or output error; unknown finish reason **(T121)**; truncated response (`length`) |
+| 2 | `error_max_turns` | `--max-turns` reached |
+| 3 | `error_max_cost` | `--max-cost` reached (checked before each model call; the last call may overrun) |
+| 4 | `error_loop_detected` | the same tool call failed with the same output 3 times in a row |
+| 5 | `error_denied_streak` | 5 tool calls in a row were denied |
+| 64 | none | command-line usage error (`EX_USAGE`); stderr only, no result object |
+| 130 | `cancelled` | SIGINT or SIGTERM, at any point **(T122: before the agent is built it is 1 today)** |
+
+Anything not in this table is a bug. A denial on its own never changes the exit code: denials are counted.
+
+`torno-eval` exits 0 when every run completed, whatever passed. It exits 1 on a setup error, 64 on a usage error and 130 on cancel.
+
+## Result object (stable)
+
+It is written for `json` and `stream-json` for every run, and for every error after flag parsing. Setup errors print it too **(T122: today they print nothing)**.
+
+```json
+{"type":"result","subtype":"success","is_error":false,"result":"…","error":"…",
+ "num_turns":3,"num_denials":0,"num_compactions":0,"duration_ms":4210,
+ "total_cost_usd":0.0012,
+ "usage":{"input_tokens":0,"output_tokens":0,"cached_tokens":0,"cache_write_tokens":0,"reasoning_tokens":0,"cost_usd":0},
+ "model":"deepseek/deepseek-v4.1-flash","session_id":"…","session_path":"…"}
+```
+
+- `error` is present only when `is_error` is true.
+- `num_denials` counts every denied tool result, from a deny rule or from an ask in `-p` **(T121: today only asks)**.
+
+## stream-json events
+
+Each event is one line `{"type":"<snake_case>", …}`. Types are *stable*; extra fields may be added, and readers must ignore unknown fields and unknown types.
+
+| type | fields |
+| --- | --- |
+| `system` | `subtype:"init"`, `session_id`, `session_path`, `model`, `permission_mode`, `cwd`, `torno_version`. Always first **(T121)** |
+| `text_delta` | `text` |
+| `reasoning_delta` | `text` **(T121: not emitted today)** |
+| `tool_call_start` | `call{id,name,input}` |
+| `tool_result` | `call`, `result{content,is_error}`, `denied` **(T121: `denied` missing today)** |
+| `usage_update` | `usage` (as in the result) |
+| `compacted` | `before`, `after` (estimated tokens) |
+| `retry` | `attempt`, `wait_ms`, `discarded`, `error` **(T121: today `wait` in ns and `err`)** |
+| `model_fallback` | `from`, `to`, `from_price`, `to_price` (USD per 1M output), `discarded`, `error` **(T121: today `reason`)** |
+| `permission_request` | `call`, `reason` **(T121: `reason` missing today)** |
+| `error` | `error` |
+| `result` | the result object; always last |
+
+If `discarded` is true, the consumer drops the deltas received since the last `tool_result`, `retry` or `model_fallback`.
+
+## Session files (unstable format, stable location)
+
+- Location: `$XDG_STATE_HOME/torno/sessions/<project-dir>/<session_id>.jsonl`, with `~/.local/state` as the default.
+- Each line is `{"v":1,"type":…,"id":…,"parent_id":…,"time":…,"data":…}`.
+- Types: `meta`, `message`, `compaction`, `usage`, `end`. The end-record fields come from D-039.
+- Readers reject `v > 1` and must ignore unknown fields.
+- The format is documented in docs/architecture.md and may gain fields in any release.
+
+## Configuration (stable keys)
+
+- The keys and layers are in `internal/config/config.example.toml`, which is embedded as the defaults and is the reference.
+- Layers: defaults < `~/.config/torno/config.toml` (user, trusted) < `.torno/config.toml` (project, restricted, D-001/D-002/D-043) < flags.
+- API keys only come from environment variables.

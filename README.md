@@ -46,8 +46,9 @@ From a clone, `make check` runs exactly what CI runs (gofmt, vet, build for Linu
 | `--max-turns <n>` | Model calls per run (0: config `max_turns`). |
 | `--max-cost <usd>` | Dollar budget per run (0: config `max_cost`; unlimited if unset). Stops before the next model call; exit code 3. |
 | `--output-format <f>` | `text` (default), `json` or `stream-json`. |
-| `--permission-mode <m>` | `default`, `acceptEdits`, `plan` or `bypass` (default: config). |
+| `--permission-mode <m>` | `default`, `acceptEdits`, `plan` or `bypass` (default: config). Becomes `plan`, `ask` or `edit` in milestone P (D-030). |
 | `--allow <rule>` | Allow a rule without asking, e.g. `"Bash(go test *)"`. Repeatable. |
+| `--add-dir <dir>` | Also let the read tools and read-only bash read `dir` (never write). Repeatable. |
 | `--resume <id>` | Reopen a session. |
 | `--continue` | Resume the newest session of this directory. |
 | `-v`, `--verbose` | One compact line per agent event on stderr. |
@@ -100,9 +101,14 @@ flowchart TD
     M --> N["Session JSONL, usage and cost"]
 ```
 
-Every event (`TextDelta`, `ToolCallStart`, `ToolResult`, `UsageUpdate`, `Compacted`, `Retry`, `ModelFallback`, `PermissionRequest`, `Error`, `TurnEnd`) is consumed by headless mode and torno-eval; `internal/ui/*` depends on `internal/agent`, never the reverse. Sessions live under `$XDG_STATE_HOME/torno/sessions/<slugified-cwd>/<id>.jsonl` (a meta line, then one JSON line per message, compaction or usage), with file backups in `<id>.backups`. Each usage line records the tokens and cost of one model call, and `--resume` and `--continue` append to the same file, so a session's totals stay cumulative.
+Every event (`TextDelta`, `ToolCallStart`, `ToolResult`, `UsageUpdate`, `Compacted`, `Retry`, `ModelFallback`, `PermissionRequest`, `Error`, `TurnEnd`) is consumed by headless mode (torno-eval runs `torno -p --output-format stream-json` and reads its output); `internal/ui/*` depends on `internal/agent`, never the reverse. Sessions live under `$XDG_STATE_HOME/torno/sessions/<slugified-cwd>/<id>.jsonl` (a meta line, then one JSON line per message, compaction, usage or run end), with file backups in `<id>.backups` (proposed for removal, D-038). Each usage line records the tokens and cost of one model call, and `--resume` and `--continue` append to the same file, so a session's totals stay cumulative.
 
 ## Permissions & sandbox
+
+> [!CAUTION]
+> Known issue until T119: the bash sandbox does not hide host sockets under `/run`. A command, or a test the model wrote and `go test` runs, can reach the user D-Bus or the Docker socket and act outside the sandbox (root, if you are in the `docker` group). It also shares `/tmp` with the host (D-031). Do not run torno with write permissions before T119 lands.
+
+Permission model v2 (profiles `plan`/`ask`/`edit` over the sandbox, D-030) is planned in [docs/plan-core-polish.md](docs/plan-core-polish.md). Until then:
 
 > [!WARNING]
 > The bash permission parser is **deliberately narrow, not a security boundary**. It decides the words it is given; the shell decides what they mean. `sh -c`, scripts, `xargs` and other indirection can defeat `Bash` rules, and `Bash(go test *)` is equivalent to allowing arbitrary code execution in the workspace. The OS sandbox is the real barrier — the rules only reduce prompts. See `docs/design.md` §"Permissions in v0" for the full list of accepted limitations.
@@ -116,7 +122,7 @@ Every event (`TextDelta`, `ToolCallStart`, `ToolResult`, `UsageUpdate`, `Compact
 
 ## Headless & automation
 
-`torno -p` is the whole public interface for scripts and the eval harness.
+`torno -p` is the whole public interface for scripts and the eval harness. The stable contract — flags, streams, exit codes, JSON schemas and the stability promise — is [docs/cli-contract.md](docs/cli-contract.md).
 
 - `--output-format text` (default): the answer on stdout, a `model=… tokens in=… out=… cached=… cost=$…` line on stderr unless `--quiet`.
 - `--output-format json`: one final `result` object on stdout.
@@ -257,28 +263,30 @@ mimo-flash  default  -        xiaomi/mimo-v2.6-flash      -       -             
 
 ## Roadmap
 
-From `docs/design.md` §4 and `TASKS.md`:
+Milestones H1–H5b are done; their history is in `docs/design.md` §4 and `TASKS.md`. `outline` and `read` by symbol (H6) are done; whether they earn their place is measured in milestone P.
 
-| Milestone | State |
-| --- | --- |
-| H1 Provider and read-only loop | done |
-| H2 Writing, bash, and permissions | done; the final review was covered by T21–T28 and T54 |
-| H2b Hardening | done |
-| H3a Reasoning effort and cost guards | done |
-| H3 Compaction and robustness (v0 ends here) | done |
-| H4 OS sandbox | done on Linux (bubblewrap); macOS Seatbelt planned |
-| H5 Evaluation harness | done (T46–T52; first run as D-026, re-eval 2026-12-06: nemotron-free and gemma-free 5/5 each) |
-| H5b Verbose output | done |
-| H6 Efficient reading for cheap models (`outline`, read by symbol, repo map) | next, only if the eval shows a gain |
-| After H6: MCP client, hooks, skills, sandbox networking with a domain allowlist — each only if it passes the pillar rule; no subagents | planned |
-| TUI | moved to the separate multi-agent harness |
+**Current: P. Core polish** ([docs/plan-core-polish.md](docs/plan-core-polish.md)):
 
-Open backlog items in `TASKS.md`: choosing a mid-tier model (now competing with cached Sonnet); more providers with free tiers (e.g. Groq). T67 added five harder scenarios taken from real torno failures — stdin-prompt, exit-codes, provider-json, heartbeat-race and multi-file-rename — documented in [docs/eval.md](docs/eval.md).
+- sandbox security fix
+- CLI contract v1
+- permission model v2 (profiles over the sandbox)
+- reading tools gated by eval
+- harder eval scenarios from real commits
+- split CI
+- the first release, `v0.1.0`
+
+After P, each item only if it passes the pillar rule:
+
+- `-p -` (prompt from stdin)
+- sandbox networking with a domain allowlist
+- MCP client and hooks
+
+Out of scope: the TUI, subagents, routing and escalation. These belong to the separate harness, which drives torno through the CLI contract.
 
 <details>
 <summary><b>Development</b></summary>
 
-- `make check` — gofmt, `go vet`, `go build ./...`, `go build` for Windows, `go test -race ./...`. This is what CI runs, plus `govulncheck`.
+- `make check` — gofmt, `go vet`, `go build ./...`, `go build` for Windows (to become darwin, T143), `go test -race ./...`. This is what CI runs, plus `govulncheck`.
 - `make fmt` — `gofmt -w .`
 - `docs/workflow.md` — how a task in `TASKS.md` is run with torno itself.
 - `scripts/run-task.sh N SLUG SPEC_FILE [--model M] [--max-turns T] [--escalate-model M] [--max-cost D] [--quiet]` — worktree, torno sessions, `make check`, report. torno streams `-v` by default; `--quiet` prints the session log path and a heartbeat instead, and `--max-cost` caps each torno run in dollars (exit 3). Every prompt starts with a fixed preamble saying this is a real task in a real repository, not a benchmark, and asks the model to end its summary with a `commit: <conventional commit message> (TN)` line, which the script reads to propose the commit.

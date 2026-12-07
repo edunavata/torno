@@ -1,61 +1,148 @@
 # Architecture
 
-## Bash permission decision (after H2b wave 1)
+The state of the code at 2026-12-07 (HEAD 97cf7b9). The "why" lives in docs/design.md and docs/decisions.md, the external contract in docs/cli-contract.md. Planned changes are marked → with their D-entry.
+
+## Package graph
+
+Only module-internal imports are shown. An arrow means "imports".
 
 ```mermaid
 flowchart TD
-    A["Parse into subcommands: pipes, &&, subshells, $(...)"]
-    A -->|does not parse| X["One subcommand, never read-only"]
-    A --> B["Unescape each word like bash; $'...' and $#quot;...#quot; are dynamic"]
-    B --> C["Command words vs rules: deny, plan, protected, bypass, ask, allow, outside cwd, read-only list"]
-    B --> D["Input redirect targets: decided as reads"]
-    B --> E["Output redirect targets: decided as writes"]
-    D --> F["Glob targets: checked on every match"]
-    E --> F
-    C --> G["Strongest answer wins: deny > ask > allow"]
-    F --> G
-    G --> H["-p mode: ask becomes a denial the model sees"]
+    cmd_torno["cmd/torno: flags, wiring, models subcommand"]
+    cmd_eval["cmd/torno-eval: flags, wiring"]
+    eval["internal/eval: scenario runner (spawns torno -p)"]
+    headless["internal/ui/headless: -p output, exit codes, -v"]
+    perm["internal/permission: modes, rules, bash parser"]
+    agent["internal/agent: loop, retry, fallback, compaction, events"]
+    session["internal/session: JSONL, lock, repair, backups"]
+    builtin["internal/tool/builtin: read outline grep glob edit write bash"]
+    tool["internal/tool: Tool, Registry, truncation"]
+    shell["internal/shell: Local, Bwrap"]
+    openai["internal/llm/openai: the only HTTP client"]
+    catalog["internal/llm/catalog: model list, prices, 24h cache"]
+    llm["internal/llm: Message, Provider, errors"]
+    compact["internal/compact"]
+    misc["config, instructions, id, checkpoint, llm/backoff: leaves"]
+
+    cmd_torno --> headless & perm & agent & session & builtin & openai & catalog & shell & misc
+    cmd_eval --> eval
+    eval --> llm
+    headless --> agent
+    perm --> agent & tool
+    agent --> compact & tool & catalog & llm
+    session --> compact & llm
+    builtin --> tool & shell
+    tool --> llm
+    openai --> llm
+    catalog --> llm
+    compact --> llm
 ```
 
-Bash is parsed into subcommands, including those inside pipes, &&, subshells and $(...); an unparseable command counts as one subcommand that is never read-only. Each word is unescaped like bash, and $'...' and $"..." are dynamic. For each subcommand, three checks run: command words against the rules in order (deny, plan mode, protected paths, bypass, ask rules, allow rules, read-only list), input redirect targets as reads, output redirect targets as writes. Redirect targets with glob characters are checked on every matching file, and the strongest answer of all checks wins: deny over ask over allow. In -p mode an ask becomes a denial that the model sees as the tool result.
+Rules (AGENTS.md):
+- `agent` imports neither `ui/*` nor `llm/openai`.
+- `llm/openai` is the only package with `net/http` outside tests.
+- `ui/*` consumes agent events and never the reverse.
+- `permission` plugs into `agent` through the `Before` hook (`permission/hook.go`), so it imports `agent` and not the other way round.
+- `cmd/torno/models.go` (the table renderer) and `cmd/torno-eval/main.go` hold presentation code beyond plain wiring. This is accepted: it is subcommand output with no other consumer.
 
-## Configuration layers
+## Data flow of one run
+
+```mermaid
+sequenceDiagram
+    participant C as cmd/torno
+    participant H as ui/headless
+    participant A as agent
+    participant P as llm/openai
+    participant X as executor + permission
+    participant T as tool (bash → shell.Bwrap)
+    participant S as session (JSONL)
+    C->>C: load config layers, catalog, AGENTS.md, pick shell (bwrap or refuse)
+    C->>S: create or open + lock + repair
+    C->>H: Run(prompt)
+    H->>A: Run(ctx, prompt) → event channel
+    loop until stop, budget, loop, denied streak, cancel
+        A->>A: compact if ≥ threshold of the window
+        A->>P: stream request (system + tools cached, workspace note in 1st user msg)
+        P-->>A: deltas, tool calls, usage (retry / fallback decided in agent/retry.go)
+        A->>S: message + usage lines
+        A->>X: each tool call: schema check → Before hook (allow/ask/deny)
+        X->>T: run
+        T-->>A: Result (errors are results, never Go errors to the loop)
+    end
+    A->>S: end line (reason, turns)
+    A-->>H: TurnEnd
+    H-->>C: result object + exit code
+```
+
+- **Retries and fallback** are decided in one place, `agent/retry.go` `decide`:
+  - Transient errors: up to `max_retries` with backoff.
+  - Pool saturated: one retry after 2 s.
+  - Rate limit: `max(backoff, Retry-After)`, or fallback when the reset is more than 60 s away.
+  - Out of credits: fallback only to a free model.
+  - Model unavailable: fallback.
+  - Context length: compact once, then resend.
+  - Tool calls are never retried. A failed tool is a result the model sees.
+- **Run guards** (`agent/agent.go`):
+  - 3 consecutive malformed calls: error.
+  - 3 identical failures: `loop_detected`.
+  - 5 consecutive denials: `denied_streak`.
+  - The cost budget is checked before each model call.
+  - The compaction summary call is not a turn.
+- **Prompt caching:** system prompt and tool specs are byte-stable (no date, cwd or id). The working directory opens the first user message (`agent.WorkspaceNote`). Usage carries cached tokens. The session id is sent for provider-side caching.
+
+## Permissions and sandbox (today)
 
 ```mermaid
 flowchart TD
-    A["Embedded defaults"] --> B["User file ~/.config/torno/config.toml: trusted, full schema"]
-    B --> C["Project file .torno/config.toml: untrusted, deny/ask, mode default or plan, default_model, new aliases"]
-    C --> D["Command-line flags"]
-    C -.->|anything else| E["Load error"]
+    call["tool call"] --> schema{"schema ok?"}
+    schema -->|no| mal["malformed result"]
+    schema -->|yes| check["permission.Checker.Check"]
+    check -->|bash| parse["mvdan.cc/sh: subcommands, redirects, wrappers"]
+    parse --> rules["deny > ask > allow; protected paths; outside cwd; read-only list; file-op narrowing"]
+    check -->|path tools| paths["resolved path vs rules, root, --add-dir, protected"]
+    rules --> dec{"allow / ask / deny"}
+    paths --> dec
+    dec -->|ask in -p| deny["denied + hint"]
+    dec -->|allow| run["tool runs; bash inside bwrap"]
 ```
 
-Configuration is layered: embedded defaults, then the user file, then the project file, then command-line flags. Scalars from later layers override earlier ones; rule lists add up, so a deny in any layer wins. The user file ~/.config/torno/config.toml is trusted with the full schema; .torno/config.toml is untrusted and may only add deny and ask rules, set mode to default or plan, set default_model, and add new model aliases on known providers; anything else is a load error.
+- **The sandbox** (`shell/bwrap_linux.go`):
+  - Host `/` is read-only; `/dev` and `/proc` are fresh.
+  - The working directory is writable, with its protected paths re-bound read-only.
+  - `/tmp` is the host's and writable → private (D-031).
+  - `$HOME` is an empty tmpfs except the working directory, `--add-dir`, GOROOT/GOMODCACHE, worktree git dirs and PATH entries (D-028).
+  - `--unshare-all`, with `--share-net` only when `sandbox_network = true`.
+  - `--new-session` and `--die-with-parent`.
+  - Everything under `/run` is reachable today, including the user D-Bus and `/run/docker.sock`. This is a known escape, fixed by T119 (D-031).
+  - The run-task gate, close-task and the pre-push hook run `make check` on the host (→ `torno sandbox --`, D-044).
+- **Without usable bwrap,** torno refuses to start unless the user config says `sandbox = "off"` (D-016).
+- → D-030 replaces modes with profiles (`plan`, `ask`, `edit`): in `plan` and `edit`, bash runs inside the sandbox without asking, and the parser keeps only rule matching, compound splitting and the `ask` read-only list.
 
-## Path rules and symlinks (after H2b wave 2)
+## Configuration
 
-```mermaid
-flowchart TD
-    A["Path from a read, edit or write call"] --> B["Resolve symlinks: real path"]
-    B --> C["Deny and ask rules: match the given OR the real path"]
-    B --> D["Allow rules: match the real path only"]
-    C --> E["Strongest answer wins"]
-    D --> E
-```
+- Layers: embedded `internal/config/config.example.toml` < `~/.config/torno/config.toml` < `.torno/config.toml` < flags.
+- The project layer can add deny/ask rules, set mode `default` or `plan`, set `default_model`, add new aliases on known providers, set `max_turns` (→ lower only, D-043) and lower `max_cost`. Anything else is a load error.
 
-A symlink inside an allowed folder cannot carry that permission to a file outside it, because allow rules only look at where the link really points. Deny and ask rules look at both names, so a deny on the real file holds even through a link and even in bypass mode. Relative rules are matched against the project root and against its resolved form, so they keep working when the root itself lives under a symlink. For bash, deny and ask rules also match the end of a command, so wrappers such as `timeout 5` or `exec` cannot hide a denied `git push`.
+## Session format
 
-## Bash sandbox (after H2b wave 4)
+- **File:** one JSONL file per session at `$XDG_STATE_HOME/torno/sessions/<dir>/<id>.jsonl`.
+- **Lock:** an exclusive `flock` while open (`ErrInUse`).
+- **Line format:** `{"v":1,"type","id","parent_id","time","data"}`.
 
-```mermaid
-flowchart TD
-    A["torno starts"] --> B{"sandbox setting in user config"}
-    B -->|off| C["bash runs unsandboxed, one warning"]
-    B -->|on, default| D{"bwrap usable?"}
-    D -->|no| E["refuse to start, explain risk and the two ways out"]
-    D -->|yes| F["each bash call runs inside bwrap"]
-    F --> G["write: working directory and /tmp only"]
-    F --> H["protected paths read-only"]
-    F --> I["network off unless sandbox_network = true"]
-```
+| type | data |
+| --- | --- |
+| `meta` | `torno` (version, → real build version), `model`, `cwd` |
+| `message` | `llm.Message`: role, content, reasoning, tool calls, tool_call_id, is_error (never sent to the provider), model, provider data |
+| `compaction` | `summary`, `keeps_from` (line id of the first kept message) |
+| `usage` | `turn`, `model`, `input_tokens`, `output_tokens`, `cached_tokens`, `cost_usd` |
+| `end` | `reason`, `turns` (→ totals, D-039) |
 
-Permission rules decide whether a command may run; the sandbox limits what it can do once it runs, so a command that slips past the rules still cannot write outside the project or reach the network. The sandbox is on by default and only the user config can turn it off; the project config cannot touch it. If bubblewrap cannot run, torno stops instead of silently running without protection.
+- **Resume:** replays the messages after the last compaction. Repair closes tool calls that have no result, and adds a synthetic `[interrupted]` assistant message.
+- **Backups:** `<id>.backups/` with `index.jsonl` copies each file before edit/write; nothing restores them (→ removed, D-038).
+
+## Evaluation
+
+- `torno-eval` runs `torno -p --output-format stream-json` per scenario × model in a temporary git copy of `eval/tasks/<name>/repo`.
+- It reads the final result line, then runs `verify.sh`, which writes the hidden `TestHidden*` tests and runs `go test` with `GOPROXY=off`.
+- Output is JSONL per run plus a summary table on stderr.
+- Runs go in parallel: `-j` and `--per-model`.
