@@ -43,7 +43,7 @@ type outlineInput struct {
 }
 
 func (*Outline) Spec() llm.ToolSpec {
-	return llm.ToolSpec{Name: "outline", Description: "List the functions, methods and types of a source file with their line ranges and first doc line. Cheaper than read for finding where something is.", Schema: json.RawMessage(outlineSchema)}
+	return llm.ToolSpec{Name: "outline", Description: "List the functions, methods and types of a source file with their line ranges and first doc line. Cheaper than read for finding where something is. Then read one with read and symbol.", Schema: json.RawMessage(outlineSchema)}
 }
 
 func (*Outline) ReadOnly() bool { return true }

@@ -20,7 +20,7 @@ func TestBuiltinSchemas(t *testing.T) {
 		builtin.NewBash(root, shell.Local{}),
 	}
 	examples := map[string]string{
-		"read":    `{"path":"a.go","offset":1,"limit":10}`,
+		"read":    `{"path":"a.go","symbol":"Foo"}`,
 		"glob":    `{"pattern":"**/*.go","path":"."}`,
 		"grep":    `{"pattern":"x","path":".","glob":"*.go"}`,
 		"outline": `{"path":"a.go"}`,

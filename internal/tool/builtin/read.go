@@ -15,10 +15,11 @@ import (
 )
 
 const (
-	maxReadLines     = 2000
-	maxLineChars     = 2000
-	maxUnboundedRead = 10 << 20 // bytes; larger files need offset/limit
-	readSchema       = `{"type":"object","properties":{"path":{"type":"string","description":"File path, absolute or relative to the working directory"},"offset":{"type":"integer","description":"First line to read, 1-based (default 1)"},"limit":{"type":"integer","description":"Max lines to read (default and max 2000)"}},"required":["path"]}`
+	maxReadLines        = 2000
+	maxLineChars        = 2000
+	maxUnboundedRead    = 10 << 20 // bytes; larger files need offset/limit
+	maxAmbiguousSymbols = 5        // matches listed before an ambiguous symbol error says "..."
+	readSchema          = `{"type":"object","properties":{"path":{"type":"string","description":"File path, absolute or relative to the working directory"},"offset":{"type":"integer","description":"First line to read, 1-based (default 1)"},"limit":{"type":"integer","description":"Max lines to read (default and max 2000)"},"symbol":{"type":"string","description":"Name of a function, method (Recv.Name) or type, as listed by outline; reads only its lines"}},"required":["path"]}`
 )
 
 // Read returns numbered lines of a text file.
@@ -35,10 +36,11 @@ type readInput struct {
 	Path   string `json:"path"`
 	Offset int    `json:"offset"`
 	Limit  int    `json:"limit"`
+	Symbol string `json:"symbol"`
 }
 
 func (*Read) Spec() llm.ToolSpec {
-	return llm.ToolSpec{Name: "read", Description: "Read a text file with numbered lines. Use offset and limit for large files (max 2000 lines per call).", Schema: json.RawMessage(readSchema)}
+	return llm.ToolSpec{Name: "read", Description: "Read a text file with numbered lines. Use offset and limit for large files (max 2000 lines per call). Pass symbol (a name from outline) to read only that declaration.", Schema: json.RawMessage(readSchema)}
 }
 
 func (*Read) ReadOnly() bool { return true }
@@ -58,6 +60,9 @@ func (r *Read) Run(ctx context.Context, input json.RawMessage) (tool.Result, err
 	if in.Path == "" {
 		return errResult("path is required")
 	}
+	if in.Symbol != "" && (in.Offset > 0 || in.Limit > 0) {
+		return errResult("symbol cannot be combined with offset or limit")
+	}
 	if err := ctx.Err(); err != nil {
 		return tool.Result{}, err
 	}
@@ -68,10 +73,21 @@ func (r *Read) Run(ctx context.Context, input json.RawMessage) (tool.Result, err
 	}
 	defer f.Close()
 	if info, err := f.Stat(); err == nil && info.Size() > maxUnboundedRead && in.Offset <= 0 && in.Limit <= 0 {
+		if in.Symbol != "" {
+			return errResult("%s is %d bytes; outline and symbol are not available for it; use grep", file, info.Size())
+		}
 		return errResult("%s is %d bytes; pass offset/limit to read part of it or use grep", file, info.Size())
 	}
 	if isBinary(file) {
 		return errResult("%s is a binary file; read only handles text files", file)
+	}
+	if in.Symbol != "" {
+		data, err := io.ReadAll(f)
+		if err != nil {
+			return errResult("%v", err)
+		}
+		r.state.recordData(realFile(file), data)
+		return r.symbolResult(file, data, in.Symbol)
 	}
 	offset := max(in.Offset, 1)
 	limit := in.Limit
@@ -87,11 +103,7 @@ func (r *Read) Run(ctx context.Context, input json.RawMessage) (tool.Result, err
 		if line != "" || rerr == nil {
 			total++
 			if total >= offset && shown < limit {
-				line = strings.TrimSuffix(line, "\n")
-				if len(line) > maxLineChars {
-					line = line[:maxLineChars] + "…"
-				}
-				fmt.Fprintf(&b, "%6d\t%s\n", total, line)
+				b.WriteString(numberedLine(total, line))
 				shown++
 			}
 			if total&0xfff == 0 {
@@ -119,4 +131,112 @@ func (r *Read) Run(ctx context.Context, input json.RawMessage) (tool.Result, err
 		out += "\n" + tool.Marker(shown, total)
 	}
 	return tool.Result{Content: tool.Truncate(out, tool.MaxOutput)}, nil
+}
+
+// symbolResult returns the numbered lines of the one symbol named name in data,
+// the whole content of file.
+func (r *Read) symbolResult(file string, data []byte, name string) (tool.Result, error) {
+	syms, err := outlineSymbols(file, data)
+	if err != nil {
+		return errResult("%v", err)
+	}
+	matches := matchSymbols(syms, name)
+	switch {
+	case len(matches) == 0:
+		return notFound(name, file)
+	case len(matches) > 1:
+		return errResult("%s", ambiguousSymbol(name, matches))
+	}
+	lines := splitLines(data)
+	start, end := max(matches[0].Start, 1), min(matches[0].End, len(lines))
+	if end < start {
+		return notFound(name, file)
+	}
+	total := end - start + 1
+	shown := min(total, maxReadLines)
+	var b strings.Builder
+	for i := range shown {
+		b.WriteString(numberedLine(start+i, lines[start-1+i]))
+	}
+	out := strings.TrimSuffix(b.String(), "\n")
+	if shown < total {
+		out += "\n" + tool.Marker(shown, total)
+	}
+	return tool.Result{Content: tool.Truncate(out, tool.MaxOutput)}, nil
+}
+
+func notFound(name, file string) (tool.Result, error) {
+	return errResult("symbol %q not found in %s; run outline to list its symbols", name, file)
+}
+
+// matchSymbols returns the symbols a symbol name matches: a name with a dot is
+// matched against Name exactly (Server.Start), and a bare name against Name or
+// the part of a method name after its last dot (Start finds Server.Start).
+func matchSymbols(syms []symbol, name string) []symbol {
+	qualified := strings.Contains(name, ".")
+	var matches []symbol
+	for _, s := range syms {
+		base := s.Name
+		if i := strings.LastIndexByte(base, '.'); i >= 0 {
+			base = base[i+1:]
+		}
+		if s.Name == name || (!qualified && base == name) {
+			matches = append(matches, s)
+		}
+	}
+	return matches
+}
+
+// ambiguousSymbol explains an ambiguous symbol name: the first matches in source
+// order and how to tell them apart.
+func ambiguousSymbol(name string, matches []symbol) string {
+	unique, seen := true, map[string]bool{}
+	for _, m := range matches {
+		if seen[m.Name] {
+			unique = false
+		}
+		seen[m.Name] = true
+	}
+	hint := "use the qualified name"
+	if !unique {
+		hint = "read it with offset and limit"
+	}
+	shown := matches
+	if len(shown) > maxAmbiguousSymbols {
+		shown = shown[:maxAmbiguousSymbols]
+	}
+	var b strings.Builder
+	for i, m := range shown {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		fmt.Fprintf(&b, "%s (L%d-L%d)", m.Name, m.Start, m.End)
+	}
+	if len(shown) < len(matches) {
+		b.WriteString(", ...")
+	}
+	return fmt.Sprintf("symbol %q is ambiguous: %s; %s", name, b.String(), hint)
+}
+
+// numberedLine formats one line the way read shows it: its real line number, a
+// tab and its text, cut at maxLineChars. line may end in "\n".
+func numberedLine(n int, line string) string {
+	line = strings.TrimSuffix(line, "\n")
+	if len(line) > maxLineChars {
+		line = line[:maxLineChars] + "…"
+	}
+	return fmt.Sprintf("%6d\t%s\n", n, line)
+}
+
+// splitLines splits data into lines the way read numbers them: every "\n" ends a
+// line, a last line without one still counts, and a trailing "\n" adds none.
+func splitLines(data []byte) []string {
+	if len(data) == 0 {
+		return nil
+	}
+	lines := strings.Split(string(data), "\n")
+	if lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	return lines
 }
