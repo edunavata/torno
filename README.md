@@ -105,12 +105,13 @@ Every event (`TextDelta`, `ToolCallStart`, `ToolResult`, `UsageUpdate`, `Compact
 
 ## Permissions & sandbox
 
-Permission model v2 (profiles `plan`/`ask`/`edit` over the sandbox, D-030) is planned in [docs/plan-core-polish.md](docs/plan-core-polish.md). Until then:
+Permission profiles (`plan`, `ask`, `edit`) over the OS sandbox (D-030). The profile is the approval policy; the sandbox is the boundary.
 
 > [!WARNING]
-> The bash permission parser is **deliberately narrow, not a security boundary**. It decides the words it is given; the shell decides what they mean. `sh -c`, scripts, `xargs` and other indirection can defeat `Bash` rules, and `Bash(go test *)` is equivalent to allowing arbitrary code execution in the workspace. The OS sandbox is the real barrier — the rules only reduce prompts. See `docs/design.md` §"Permissions in v0" for the full list of accepted limitations.
+> The bash permission parser is **deliberately narrow, not a security boundary**. It decides the words it is given; the shell decides what they mean. `sh -c`, scripts, `xargs` and other indirection can defeat `Bash` rules, and `Bash(go test *)` is equivalent to allowing arbitrary code execution in the workspace. The OS sandbox is the real barrier — the rules only reduce prompts. See `docs/design.md` §"Permission model" for the full list of accepted limitations.
 
-- **Profiles:** `plan` (read-only, bash runs in a read-only sandbox), `ask` (the default: edits and non-read-only bash ask) and `edit` (edits in the working directory and bash run without asking, inside the sandbox).
+- **Profiles:** `plan` (read-only: bash runs without asking inside a sandbox whose working directory is read-only), `ask` (the default: edits and non-read-only bash ask, while a short read-only list and allow rules run) and `edit` (edit and write allowed in the working directory; bash runs without asking inside the sandbox).
+- **Without the sandbox,** or with `sandbox_network = true`, bash in `plan` and `edit` falls back to the `ask` rules; `plan` denies what is not read-only.
 - **Rules:** `allow`, `ask`, `deny` in config, written `Tool(pattern)` such as `Bash(go test *)` or `Edit(src/**)`. Evaluated deny → ask → allow, first match wins, and a `deny` from any config layer beats an `allow` from another.
 - **Compound bash:** parsed with `mvdan.cc/sh/v3`; every subcommand must be allowed, redirect targets are decided as reads or writes, and a built-in read-only list (`ls`, `cat`, `pwd`, `git status`…) avoids prompts.
 - **Protected paths:** `.git/`, `.torno/`, `AGENTS.md`, `CLAUDE.md`, `.envrc`, `.github/workflows`, `.vscode` and anything outside the working directory ask in every profile.
@@ -183,13 +184,13 @@ At the end a table has one row per model — passes out of runs, average turns, 
 | nemotron-free | 5 | 4 | 9.0 | $0.0000 |
 | coder | 5 | 5 | 13.8 | $0.0287 |
 
-Total under $0.03, against the H5 target of under $0.50. Caveat recorded with the result: the 5 scenarios are easy and model-written, so they validate the harness, not the model choice. `nemotron-free` failed `flag-parser` because `rm` was denied in `acceptEdits` and it emptied the test file instead; T52 addressed that.
+Total under $0.03, against the H5 target of under $0.50. Caveat recorded with the result: the 5 scenarios are easy and model-written, so they validate the harness, not the model choice. `nemotron-free` failed `flag-parser` because `rm` was denied in `acceptEdits` (the mode before D-030) and it emptied the test file instead; T52 addressed that.
 
 </details>
 
 ## Configuration
 
-Layers, later wins: embedded defaults < `~/.config/torno/config.toml` < `.torno/config.toml` < flags. API keys never go in a file: name the environment variable. The project layer is untrusted and restricted (D-001/D-002): it may add `deny`/`ask` rules, set `mode` to `default` or `plan`, set `default_model`, and add aliases on providers already defined — nothing else. The full annotated defaults are in [`internal/config/config.example.toml`](internal/config/config.example.toml).
+Layers, later wins: embedded defaults < `~/.config/torno/config.toml` < `.torno/config.toml` < flags. API keys never go in a file: name the environment variable. The project layer is untrusted and restricted (D-001/D-002): it may add `deny`/`ask` rules, set `mode` to `plan` or `ask`, set `default_model`, and add aliases on providers already defined — nothing else. The full annotated defaults are in [`internal/config/config.example.toml`](internal/config/config.example.toml).
 
 ```toml
 default_model = "glm-flash"

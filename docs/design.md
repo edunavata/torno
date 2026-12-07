@@ -36,7 +36,7 @@ Every optimization must show in the eval that it lowers cost, raises success or 
 | Instructions | AGENTS.md from repo root down to current directory | AAIF standard, Codex |
 | Sessions | Append-only JSONL, resumable | Claude Code, Codex |
 | Undo | git (the backups before each edit are proposed for removal, D-038) | Codex |
-| Permissions | Profiles `plan`/`ask`/`edit` over the OS sandbox, plus allow/ask/deny rules and protected paths (D-030; today: Claude Code modes) | Claude Code, Codex |
+| Permissions | Profiles `plan`/`ask`/`edit` over the OS sandbox, plus allow/ask/deny rules and protected paths (D-030) | Claude Code, Codex |
 | Sandbox | Bubblewrap on Linux, the boundary; Seatbelt deferred (D-034) | Claude Code, Codex |
 | Configuration | Layered TOML; API keys only via environment variable | Codex |
 | TUI | Not in torno; the TUI belongs to the separate harness (section 0) | Crush |
@@ -107,10 +107,10 @@ Claude Code creates a checkpoint per user message, saves copies of files before 
 
 The two mature models are Claude Code's and Codex's, and they combine well:
 
-- **Claude Code:** modes `default` (prompts before editing or executing), `acceptEdits` (edits without prompting), `plan` (read-only), `dontAsk` (denies what would prompt, for scripts), and `bypassPermissions` ([modes](https://code.claude.com/docs/en/permission-modes)). On top sit `allow`, `ask`, and `deny` rules in the form `Bash(go test *)` or `Edit(src/**)`. Evaluated in order deny, ask, allow; first match wins. In compound commands (`&&`, `;`, `|`), every subcommand must be allowed. There is a built-in list of read-only commands that do not prompt ([permissions](https://code.claude.com/docs/en/permissions)).
+- **Claude Code:** permission modes `default` (prompts before editing or executing), `acceptEdits` (edits without prompting), `plan` (read-only), `dontAsk` (denies what would prompt, for scripts), and `bypassPermissions` ([modes](https://code.claude.com/docs/en/permission-modes)); torno followed those modes before D-030 and now keeps only the profile shape. On top sit `allow`, `ask`, and `deny` rules in the form `Bash(go test *)` or `Edit(src/**)`. Evaluated in order deny, ask, allow; first match wins. In compound commands (`&&`, `;`, `|`), every subcommand must be allowed. There is a built-in list of read-only commands that do not prompt ([permissions](https://code.claude.com/docs/en/permissions)).
 - **Codex:** separates approval policy (`on-request`, `never`) from the sandbox (`read-only`, `workspace-write`, `danger-full-access`). With `workspace-write`, networking is disabled and `.git` and `.codex` are read-only.
 
-**Adopted:** Claude Code's modes and rules, plus Codex's protected paths (`.git` and the agent's own config).
+**Adopted:** profiles (`plan`, `ask`, `edit`) that pair an approval policy with declared sandbox capabilities, Claude Code's rules, and Codex's protected paths (`.git` and the agent's own config). D-030 replaced the Claude Code modes with the profiles; the sandbox, not the rule parser, is the boundary.
 
 ### Providers, errors, and cost
 
@@ -164,7 +164,7 @@ Run and permission replies flow down; events flow up. Nothing below the boundary
 | `llm/openai` | Chat Completions client with SSE, retries, and OpenRouter extras | Agent logic |
 | `llm/catalog` | Per-model metadata: context window, prices, tool support | Call the model |
 | `tool` | `Tool` interface and registry; built-in tools in `tool/builtin` | Decide permissions |
-| `permission` | Modes, allow/ask/deny rules, compound command parsing, protected paths | Execute anything |
+| `permission` | Profiles, allow/ask/deny rules, compound command parsing, protected paths | Execute anything |
 | `session` | Save and resume JSONL sessions; file backups for undo | Decide what to save |
 | `compact` | Measure context and summarize conversation near the limit |  |
 | `instructions` | Find and load AGENTS.md |  |
@@ -299,7 +299,7 @@ id = "z-ai/glm-5.3-flash"
 fallback = ["mimo-flash"]
 
 [permissions]
-mode = "default"
+mode = "ask"
 allow = ["Bash(go test *)", "Bash(go build *)"]
 deny  = ["Bash(git push *)"]
 ```
@@ -309,7 +309,7 @@ deny  = ["Bash(git push *)"]
 Three layers, merged in order: embedded defaults, the user file, the project file.
 
 - **Embedded defaults and user file** (`~/.config/torno/config.toml`): trusted, full schema.
-- **Project file** (`.torno/config.toml`): untrusted, because a cloned repository controls it. It may only set `permissions.deny`, `permissions.ask`, `permissions.mode` (`default` or `plan`), `default_model`, and new `[models.*]` aliases whose provider is already defined by the defaults or the user file. These are load errors, naming the key and the file: any `providers.*` key, `permissions.allow`, `permissions.mode` of `bypass` or `acceptEdits`, a model alias that redefines one from a lower layer, and an alias on an unknown provider.
+- **Project file** (`.torno/config.toml`): untrusted, because a cloned repository controls it. It may only set `permissions.deny`, `permissions.ask`, `permissions.mode` (`plan` or `ask`), `default_model`, and new `[models.*]` aliases whose provider is already defined by the defaults or the user file. These are load errors, naming the key and the file: any `providers.*` key, `permissions.allow`, a `permissions.mode` other than `plan` or `ask`, a model alias that redefines one from a lower layer, and an alias on an unknown provider.
 - **Flags**: applied by the caller on top.
 
 A later `trusted_projects` list in the user config will let a trusted project use the full schema.
@@ -333,7 +333,7 @@ torno/
 │   │   └── catalog/     window, prices, tool support
 │   ├── tool/            Tool, Registry, output truncation
 │   │   └── builtin/     read, edit, write, bash, glob, grep
-│   ├── permission/      modes, rules, command parsing
+│   ├── permission/      profiles, rules, command parsing
 │   ├── session/         JSONL, resume, undo backups
 │   ├── compact/         measurement and summary
 │   ├── instructions/    AGENTS.md
@@ -359,7 +359,7 @@ There are three things locked down in H1 because changing them later forces data
 
 The HTTP client and configuration format can be changed later at low cost.
 
-### Permission model v2 (D-030, D-031, D-032; planned in wave 2)
+### Permission model (D-030, D-031, D-032)
 
 The OS sandbox is the security boundary. Permission rules reduce prompts and act as an emergency brake, but they are not a boundary. A run has one profile, and a profile is an approval policy plus declared sandbox capabilities:
 
@@ -370,29 +370,31 @@ The OS sandbox is the security boundary. Permission rules reduce prompts and act
 | `edit` | allowed in the working directory | runs | same as `ask` |
 
 - Deny and ask rules hold in every profile. For bash in `plan` and `edit` they are a hint, not a barrier (`sh -c`, scripts); the sandbox is the barrier.
-- `plan`/`edit` auto-allow needs the network off; with `sandbox_network = true` bash uses `ask` rules until T120.
+- `plan`/`edit` auto-allow needs the network off; with `sandbox_network = true` bash uses `ask` rules.
+- Without the sandbox (`sandbox = "off"`, or no usable bubblewrap) bash always uses the `ask` rules, and `plan` denies every subcommand that is not read-only.
 - The read tools ask outside the working directory and `--add-dir`, because what they read goes to the provider.
-- With `sandbox = "off"` bash always uses the `ask` rules.
 - `-p` turns every ask into a denial. The denial text names only what works in the profile.
 - When the sandbox refuses a command, the bash tool appends one note naming the limit (D-032).
 - The sandbox mounts an empty `/run`, which hides the user D-Bus, Docker and the other host sockets, and gives each command its own `/tmp` (D-031).
 - The verification gate (`make check` in run-task, close-task and pre-push) runs in the same sandbox through `torno sandbox --` (D-044).
-- The bash parser shrinks to compound splitting, rule matching on every word suffix, redirect targets for the edit tools' protected paths, and the trivial read-only list used by `ask`.
+- The bash parser keeps compound splitting, rule matching on every word suffix, redirect targets for the edit tools' protected paths, and the trivial read-only list used by `ask`.
 
-Until wave 2 lands, the v0 rules below are what the code does.
+**Rules:** `allow`, `ask`, and `deny` lists in config, of the form `Tool(pattern)`. Evaluation order: deny, then ask, then allow. A deny from any config layer beats an allow from another.
 
-### Permissions in v0 (current code)
+**Compound bash:** every subcommand must be allowed; one matching a deny or ask is enough for it to apply.
 
-- **Modes:** `default` (prompts before editing and before non-read-only bash), `acceptEdits` (edits without prompting, bash still prompts), `plan` (read-only), and `bypass` (everything allowed, for containers only; `deny` rules still apply, as the emergency brake). These are Claude Code's with the same meanings.
-- **Rules:** `allow`, `ask`, and `deny` lists in config, of the form `Tool(pattern)`. Evaluation order: deny, then ask, then allow. A deny from any config layer beats an allow from another.
-- **Compound bash:** every subcommand must be allowed; one matching a deny or ask is enough for it to apply.
-- **Built-in read-only:** `ls`, `cat`, `pwd`, `git status`, `git diff`, `git log`, and similar commands do not prompt. Also `head`, `tail`, `wc`, `cut` (only known options), `uniq` (one file only: a second argument is its output), `diff` (only `-u`, `-U N`, `-c`, `-q`, `-r`, `-N`, `-w`, `-b`, `-B`, `-i`, `-y`, `--brief`, `--unified=N`, `--color=never`; no `--from-file`/`--to-file`, `-l`, `-X`), `sort` (not `-o`, `--compress-program`, `-T`), `jq` (only flags without a value: no `-f`, `-L`, `--arg`, `--argjson`, `--indent`, `--rawfile`, `--slurpfile`; no filter using `import`, `include`, `env` or `$ENV`) and `sed` only as `sed -n` with print-only scripts (`1,10p`, `/re/p`, `$p`; no `-i`, `-f`, and no `w`, `e`, `r`, `s` or other commands). Every path argument and redirection is still checked against the working directory, and any write redirection or command substitution asks. Every option value (`sort -k/-t/-S`, `uniq -f/-s/-w`, `cut -d/-f`, `head`/`tail -n`) must be a non-empty literal; any expansion asks. Loops (`for`, `while`, `until`) always ask: there are no for loops in the read-only list.
-- **Protected paths:** writing to `.git/` or `.torno/` always prompts, as in Codex.
-- **Outside working directory:** reading or writing outside always prompts. `--add-dir DIR` (CLI only, repeatable) allows `read`, `glob`, `grep` and read-only bash commands under `DIR`, never writes, and never `git` or `go` (both run configuration found in the tree they read, such as `git core.fsmonitor`); deny rules, ask rules, protected segments and symlinks are resolved first, so the flag grants nothing through a link that leaves `DIR`, on a protected segment below it (`.git`, `.envrc`, ...), or on a `git`/`go` argument or `cd` base inside it.
-- **Bash file operations are deliberately narrow:** `rm`, `mv`, `cp`, `mkdir` and `touch` get the automatic file-op allow in `acceptEdits` only when the command is one the engine can actually read: a bare command word (no `./rm`, `/bin/rm`, `env`, `command`, `VAR=val`), plain literal path arguments (no `..` segment, no `{ } [ ] * ? ~ $ \`), no recursive flag (`-r`, `-R`, `-rf`, `--recursive`; `cp` also rejects `-a`/`--archive`) and no `cp` dereference (`-L`, `-H`, `--dereference`), no earlier command of the line that may have changed what a path means (`ln`, `mv`, `cp`, `cd`), and — for `mv`/`cp` into an existing directory — the landing path `dst/basename(src)` decided as well. `-t`/`--target-directory` values are paths; `-S`/`--suffix` values are consumed as option values even when they start with `-`. Otherwise the normal bash decision applies, including an explicit allow rule; for example, `Bash(rm *)` still allows a plain in-root `rm x` in `default` mode. Paths are still checked, so protected or outside paths ask. This is a deliberate narrowing, not a completeness claim: the review that produced it found that `rm out/../secret`, `rm {a,/etc/passwd}`, `rm -rf [`, `env -C/etc rm passwd`, `PATH=. rm x`, `./rm x`, `cp -rL sub dst` and `cp payload sub` into a directory whose `sub/payload` is a symlink outside all reached the file-op allow. The engine decides the words it is given; the shell decides what they mean.
-- **`-p` mode:** anything that would prompt is denied, unless allowed by rules or `--allow`. The model receives the denial reason as the tool result. This is Claude Code's `dontAsk`.
+**Built-in read-only:** `ls`, `cat`, `pwd`, `git status`, `git diff`, `git log`, and similar commands do not prompt. Also `head`, `tail`, `wc`, `cut` (only known options), `uniq` (one file only: a second argument is its output), `diff` (only `-u`, `-U N`, `-c`, `-q`, `-r`, `-N`, `-w`, `-b`, `-B`, `-i`, `-y`, `--brief`, `--unified=N`, `--color=never`; no `--from-file`/`--to-file`, `-l`, `-X`), `sort` (not `-o`, `--compress-program`, `-T`), `jq` (only flags without a value: no `-f`, `-L`, `--arg`, `--argjson`, `--indent`, `--rawfile`, `--slurpfile`; no filter using `import`, `include`, `env` or `$ENV`) and `sed` only as `sed -n` with print-only scripts (`1,10p`, `/re/p`, `$p`; no `-i`, `-f`, and no `w`, `e`, `r`, `s` or other commands). Every path argument and redirection is still checked against the working directory, and any write redirection or command substitution asks. Every option value (`sort -k/-t/-S`, `uniq -f/-s/-w`, `cut -d/-f`, `head`/`tail -n`) must be a non-empty literal; any expansion asks. Loops (`for`, `while`, `until`) always ask: there are no for loops in the read-only list.
 
-These rules are not a security boundary: `Bash` and `Read` `deny` rules are best effort — a command can bypass `Bash` rules (for example, with `sh -c`, scripts, or indirection), recursive `grep`/`glob` calls do not filter individual matched files against `Read` deny rules, and allowing `Bash(go test *)` is equivalent to allowing arbitrary code execution in the workspace. The same holds for the file-operation narrowing above: it removes the obvious ways a shell rewrites a path, but it can never be complete. Claude Code warns about this in its documentation. The real boundary is the OS sandbox (H4), which is what actually contains a bash command that writes where it should not. Inside it, `go test` and any compiled code can no longer read `$HOME` outside the working directory, the `--add-dir` values, the Go directories, the worktree git directories and the `PATH` directories under it, but they can still read the rest of the host.
+**Protected paths:** writing to `.git/` or `.torno/` always prompts, as in Codex.
+
+**Outside working directory:** reading or writing outside always prompts. `--add-dir DIR` (CLI only, repeatable) allows `read`, `glob`, `grep` and read-only bash commands under `DIR`, never writes, and never `git` or `go` (both run configuration found in the tree they read, such as `git core.fsmonitor`); deny rules, ask rules, protected segments and symlinks are resolved first, so the flag grants nothing through a link that leaves `DIR`, on a protected segment below it (`.git`, `.envrc`, ...), or on a `git`/`go` argument or `cd` base inside it.
+
+### Permissions before D-030 (history)
+
+- **Modes:** `default` (prompts before editing and before non-read-only bash), `acceptEdits` (edits without prompting, bash still prompts), `plan` (read-only), and `bypass` (everything allowed, for containers only; `deny` rules still apply, as the emergency brake). These were Claude Code's with the same meanings.
+- **Bash file operations were deliberately narrow:** `rm`, `mv`, `cp`, `mkdir` and `touch` got the automatic file-op allow in `acceptEdits` only when the command was one the engine could actually read: a bare command word (no `./rm`, `/bin/rm`, `env`, `command`, `VAR=val`), plain literal path arguments (no `..` segment, no `{ } [ ] * ? ~ $ \`), no recursive flag (`-r`, `-R`, `-rf`, `--recursive`; `cp` also rejected `-a`/`--archive`) and no `cp` dereference (`-L`, `-H`, `--dereference`), no earlier command of the line that may have changed what a path means (`ln`, `mv`, `cp`, `cd`), and — for `mv`/`cp` into an existing directory — the landing path `dst/basename(src)` decided as well. `-t`/`--target-directory` values were paths; `-S`/`--suffix` values were consumed as option values even when they start with `-`. Otherwise the normal bash decision applied, including an explicit allow rule; for example, `Bash(rm *)` still allowed a plain in-root `rm x` in `default` mode. Paths were still checked, so protected or outside paths asked. This was a deliberate narrowing, not a completeness claim: the review that produced it found that `rm out/../secret`, `rm {a,/etc/passwd}`, `rm -rf [`, `env -C/etc rm passwd`, `PATH=. rm x`, `./rm x`, `cp -rL sub dst` and `cp payload sub` into a directory whose `sub/payload` is a symlink outside all reached the file-op allow. The engine decides the words it is given; the shell decides what they mean.
+
+These rules are not a security boundary: `Bash` and `Read` `deny` rules are best effort — a command can bypass `Bash` rules (for example, with `sh -c`, scripts, or indirection), recursive `grep`/`glob` calls do not filter individual matched files against `Read` deny rules, and allowing `Bash(go test *)` is equivalent to allowing arbitrary code execution in the workspace. Claude Code warns about this in its documentation. The real boundary is the OS sandbox (H4), which is what actually contains a bash command that writes where it should not. Inside it, `go test` and any compiled code can no longer read `$HOME` outside the working directory, the `--add-dir` values, the Go directories, the worktree git directories and the `PATH` directories under it, but they can still read the rest of the host.
 
 **Parser freeze principle:** the bash permission parser is frozen to simple literal commands; it only auto-allows trivial read-only commands and explicit rule matches for comfort. Anything it cannot model exactly (`..` path segments, `[..]`/`{..}`/`**`/extglob patterns, `sh -c`/`xargs`/`find -exec|-delete`, wrapped commands whose inner command is not allowed, or reads after symlink creation) must `Ask`. `Deny` rules still apply across wrappers and glob expansion when matched.
 

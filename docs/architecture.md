@@ -12,7 +12,7 @@ flowchart TD
     cmd_eval["cmd/torno-eval: flags, wiring"]
     eval["internal/eval: scenario runner (spawns torno -p)"]
     headless["internal/ui/headless: -p output, exit codes, -v"]
-    perm["internal/permission: modes, rules, bash parser"]
+    perm["internal/permission: profiles, rules, bash parser"]
     agent["internal/agent: loop, retry, fallback, compaction, events"]
     session["internal/session: JSONL, lock, repair"]
     builtin["internal/tool/builtin: read outline grep glob edit write bash"]
@@ -99,17 +99,38 @@ sequenceDiagram
 
 ```mermaid
 flowchart TD
-    call["tool call"] --> schema{"schema ok?"}
-    schema -->|no| mal["malformed result"]
-    schema -->|yes| check["permission.Checker.Check"]
-    check -->|bash| parse["mvdan.cc/sh: subcommands, redirects, wrappers"]
-    parse --> rules["deny > ask > allow; protected paths; outside cwd; read-only list; file-op narrowing"]
-    check -->|path tools| paths["resolved path vs rules, root, --add-dir, protected"]
-    rules --> dec{"allow / ask / deny"}
-    paths --> dec
-    dec -->|ask in -p| deny["denied + hint"]
-    dec -->|allow| run["tool runs; bash inside bwrap"]
+    call["tool call"] --> bash{"bash tool?"}
+    bash -->|no| deny{"deny rule matches?"}
+    bash -->|yes| auto{"autoBash: sandboxed and profile plan or edit?"}
+    auto -->|yes| sRule{"deny or ask rule on a subcommand?"}
+    sRule -->|deny| sDeny["deny"]
+    sRule -->|ask| sAsk["ask"]
+    sRule -->|no match| sAllow["allow: bash runs in the sandbox"]
+    auto -->|no| bMode["bashMode: ask or edit use the ask rules, plan keeps its own"]
+    bMode --> deny
+    deny -->|yes| dDeny["deny"]
+    deny -->|no| plan{"plan profile and not read-only?"}
+    plan -->|yes| pDeny["deny: plan is read-only"]
+    plan -->|no| prot{"protected path?"}
+    prot -->|yes| pAsk["ask: protected path"]
+    prot -->|no| askRule{"ask rule matches?"}
+    askRule -->|yes| aAsk["ask"]
+    askRule -->|no| allowRule{"allow rule matches?"}
+    allowRule -->|yes| aAllow["allow"]
+    allowRule -->|no| outside{"outside the working directory?"}
+    outside -->|yes| oAsk["ask (a read under --add-dir may pass)"]
+    outside -->|no| ro{"read-only call?"}
+    ro -->|yes| rAllow["allow: read-only"]
+    ro -->|no| editP{"profile edit and edit or write?"}
+    editP -->|yes| eAllow["allow: edit profile"]
+    editP -->|no| fAsk["ask: no rule allows this call"]
 ```
+
+- `Checker.Check` (`internal/permission/permission.go`) decides one call, and `wireSandbox` (`cmd/torno/main.go`) decides whether bash counts as sandboxed.
+- `sandboxed` means a bubblewrap shell with the network off. Without it, or with `sandbox_network = true`, bash in `plan` and `edit` falls back to the `ask` rules.
+- The `plan` profile sets `ReadOnlyRoot`, so the sandbox itself makes the working directory read-only; that is why plan can auto-allow bash.
+- Rules come from the config layers and are matched `deny` then `ask` then `allow`; a deny in any layer beats an allow in another.
+- When the sandbox refuses a command, the bash tool appends one note naming the limit (T132).
 
 - **The sandbox** (`shell/bwrap_linux.go`):
   - Host `/` is read-only; `/dev` and `/proc` are fresh.
@@ -158,7 +179,7 @@ flowchart LR
 
 - Layers: embedded `internal/config/config.example.toml` < the user file < `.torno/config.toml` < flags.
 - The user file is `config.UserPath()` (`internal/config/config.go`): `$XDG_CONFIG_HOME/torno/config.toml`, else `~/.config/torno/config.toml`.
-- The project layer can add deny/ask rules, set mode `default` or `plan`, set `default_model`, add new aliases on known providers, lower `max_turns` and lower `max_cost`. Anything else is a load error: `checkProject` rejects `sandbox`, `sandbox_network`, `permissions.allow`, `compaction.threshold`, a raise of `max_turns` and a `max_cost` above the budget below it, so an untrusted project file can only lower a budget.
+- The project layer can add deny/ask rules, set mode `plan` or `ask`, set `default_model`, add new aliases on known providers, lower `max_turns` and lower `max_cost`. Anything else is a load error: `checkProject` rejects `sandbox`, `sandbox_network`, `permissions.allow`, `compaction.threshold`, a raise of `max_turns` and a `max_cost` above the budget below it, so an untrusted project file can only lower a budget.
 
 ## Session format
 

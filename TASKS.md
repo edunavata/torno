@@ -220,9 +220,9 @@ Wave 2, permission model v2 (D-030):
 * [x] T129 config+cmd/torno+torno-eval+scripts: wire profiles in one step, `edit` in run-task and eval, supersede D-029 (after T128, T122, T123). N1, torno.
 * T130 merged into T129.
 * [x] T132 builtin bash: explain sandbox failures to the model (D-032). N1, torno.
-* [ ] T133 headless: per-profile denial hint, streak constants (after T129, T124). N1, torno.
-* [ ] T134 permission: delete code that only served acceptEdits auto-allow (after T128, T129). N2, Sonnet.
-* [ ] T135 docs: profiles everywhere (after T134). N0, torno.
+* [x] T133 headless: per-profile denial hint, streak constants (after T129, T124). N1, torno.
+* [x] T134 permission: delete code that only served acceptEdits auto-allow (after T128, T129). N2, Sonnet.
+* [x] T135 docs: profiles everywhere (after T134). N0, torno.
 
 Wave 3, reading tools, each gated by an A/B eval (D-036):
 * [ ] T136 eval: three large-file scenarios and a baseline (scenarios on main; baseline pending, Edu runs it). N0, torno.
