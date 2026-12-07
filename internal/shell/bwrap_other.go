@@ -16,6 +16,7 @@ type Bwrap struct {
 	Network      bool
 	ReadDirs     []string
 	ReadOnlyRoot bool
+	Scratch      string
 }
 
 // Run always fails: there is no sandbox on this platform.

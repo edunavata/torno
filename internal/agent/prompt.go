@@ -42,16 +42,24 @@ func SystemPrompt(tools *tool.Registry, instr string) string {
 	return p
 }
 
+// scratchNote is the line of the workspace note about /tmp when it is the
+// session's scratch directory.
+const scratchNote = "/tmp is a private scratch directory for this session, shared by the file tools and bash, deleted when the session ends."
+
 // WorkspaceNote is the note that opens the first user message of a session in
 // cwd. It names the working directory, which is per-session data: it must stay
 // out of the system prompt the provider caches, or two sessions in the same
-// directory would not send the very same one. readDirs are the --add-dir
-// directories the run may read. An empty cwd has no note.
-func WorkspaceNote(cwd string, readDirs ...string) string {
+// directory would not send the very same one. scratch says /tmp is the private
+// scratch directory of the session. readDirs are the --add-dir directories the
+// run may read. An empty cwd has no note.
+func WorkspaceNote(cwd string, scratch bool, readDirs ...string) string {
 	if cwd == "" {
 		return ""
 	}
 	note := "Working directory: " + cwd
+	if scratch {
+		note += "\n" + scratchNote
+	}
 	if len(readDirs) > 0 {
 		note += "\nRead-only directories (read, glob, grep and read-only bash only; no edits): " +
 			strings.Join(readDirs, ", ")

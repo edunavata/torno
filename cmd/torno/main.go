@@ -22,6 +22,7 @@ import (
 	"github.com/edunavata/torno/internal/llm/catalog"
 	"github.com/edunavata/torno/internal/llm/openai"
 	"github.com/edunavata/torno/internal/permission"
+	"github.com/edunavata/torno/internal/scratch"
 	"github.com/edunavata/torno/internal/session"
 	"github.com/edunavata/torno/internal/shell"
 	"github.com/edunavata/torno/internal/tool"
@@ -452,6 +453,16 @@ func build(ctx context.Context, o buildOpts) (*agent.Agent, string, func(), erro
 		return nil, "", nil, fmt.Errorf("config: %w", err)
 	}
 	sh, sandboxed, sandbox := wireSandbox(sh, mode, cwd, cfg.SandboxNetwork)
+	ok := false
+	sh, scr, err := withScratch(sh, cwd, o.addDirs)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	defer func() {
+		if !ok && scr != nil {
+			_ = scr.Close()
+		}
+	}()
 	fromProject := alias == "" && cfg.DefaultModelFromProject
 	if alias == "" {
 		alias = cfg.DefaultModel
@@ -489,7 +500,6 @@ func build(ctx context.Context, o buildOpts) (*agent.Agent, string, func(), erro
 	if err != nil {
 		return nil, "", nil, err
 	}
-	ok := false
 	defer func() {
 		if !ok {
 			w.Close()
@@ -505,6 +515,9 @@ func build(ctx context.Context, o buildOpts) (*agent.Agent, string, func(), erro
 		builtin.NewEdit(cwd, files), builtin.NewWrite(cwd, files),
 		bash,
 	} {
+		if scr != nil && t != tool.Tool(bash) {
+			t = scratch.Wrap(t, scr)
+		}
 		if err := reg.Register(t); err != nil {
 			return nil, "", nil, err
 		}
@@ -513,6 +526,7 @@ func build(ctx context.Context, o buildOpts) (*agent.Agent, string, func(), erro
 	if err != nil {
 		return nil, "", nil, err
 	}
+	checker.SetScratch(scr)
 	var global string
 	if home, err := os.UserHomeDir(); err == nil {
 		global = filepath.Join(home, ".config", "torno", "AGENTS.md")
@@ -524,7 +538,7 @@ func build(ctx context.Context, o buildOpts) (*agent.Agent, string, func(), erro
 	a, err := agent.New(tuning(cfg, alias, agent.Config{
 		Before:   permission.Before(checker),
 		Provider: client, Tools: reg, Model: chain[0], Fallbacks: chain[1:], SessionID: sessionID,
-		System: agent.SystemPrompt(reg, instr), WorkspaceNote: agent.WorkspaceNote(cwd, o.addDirs...),
+		System: agent.SystemPrompt(reg, instr), WorkspaceNote: agent.WorkspaceNote(cwd, scr != nil, o.addDirs...),
 		MaxRetries: retries, MaxTurns: maxTurnsFor(o.maxTurns, cfg),
 		MaxCostUSD: maxCostFor(o.maxCost, cfg),
 		History:    history, HistoryIDs: historyIDs, Recorder: w.Recorder(),
@@ -533,7 +547,14 @@ func build(ctx context.Context, o buildOpts) (*agent.Agent, string, func(), erro
 		return nil, "", nil, err
 	}
 	ok = true
-	return a, chain[0].ID, func() { w.Close() }, nil
+	return a, chain[0].ID, func() {
+		w.Close()
+		if scr != nil {
+			if err := scr.Close(); err != nil {
+				slog.Warn("scratch directory not removed", "err", err)
+			}
+		}
+	}, nil
 }
 
 // tuning overlays on the agent configuration the settings that only the user
@@ -602,6 +623,23 @@ func pickShell(ctx context.Context, cfg *config.Config, cwd string, readDirs []s
 		}
 	}
 	return b, nil
+}
+
+// withScratch gives a bwrap shell a scratch directory for /tmp and returns it,
+// shared by bash and the file tools. Any other shell is returned as it is, with
+// no directory: /tmp outside the working directory stays what it is. The caller
+// closes the directory.
+func withScratch(sh shell.Shell, cwd string, addDirs []string) (shell.Shell, *scratch.Dir, error) {
+	b, ok := sh.(shell.Bwrap)
+	if !ok {
+		return sh, nil, nil
+	}
+	d, err := scratch.New(append([]string{cwd}, addDirs...)...)
+	if err != nil {
+		return nil, nil, err
+	}
+	b.Scratch = d.Host()
+	return b, d, nil
 }
 
 // wireSandbox applies the permission profile to the shell of a run and

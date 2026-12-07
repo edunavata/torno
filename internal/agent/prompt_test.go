@@ -28,30 +28,37 @@ func TestSystemPrompt(t *testing.T) {
 	if strings.Contains(got, "/work/dir") {
 		t.Errorf("system prompt names the working directory:\n%s", got)
 	}
-	if note, want := WorkspaceNote("/work/dir"), "Working directory: /work/dir"; note != want {
+	if note, want := WorkspaceNote("/work/dir", false), "Working directory: /work/dir"; note != want {
 		t.Errorf("WorkspaceNote(/work/dir) = %q, want %q", note, want)
 	}
-	if note := WorkspaceNote(""); note != "" {
+	if note := WorkspaceNote("", false); note != "" {
 		t.Errorf("WorkspaceNote(\"\") = %q, want no note", note)
 	}
 }
 
 func TestWorkspaceNoteReadDirs(t *testing.T) {
 	tests := []struct {
-		name string
-		cwd  string
-		dirs []string
-		want string
+		name    string
+		cwd     string
+		scratch bool
+		dirs    []string
+		want    string
 	}{
-		{"no dirs", "/work/dir", nil, "Working directory: /work/dir"},
-		{"two dirs", "/work/dir", []string{"/refs/a", "/refs/b"},
+		{"no dirs", "/work/dir", false, nil, "Working directory: /work/dir"},
+		{"two dirs", "/work/dir", false, []string{"/refs/a", "/refs/b"},
 			"Working directory: /work/dir\n" +
 				"Read-only directories (read, glob, grep and read-only bash only; no edits): /refs/a, /refs/b"},
-		{"empty cwd", "", []string{"/refs/a"}, ""},
+		{"empty cwd", "", false, []string{"/refs/a"}, ""},
+		{"empty cwd with scratch", "", true, nil, ""},
+		{"scratch", "/work/dir", true, nil,
+			"Working directory: /work/dir\n" + scratchNote},
+		{"scratch and dirs", "/work/dir", true, []string{"/refs/a"},
+			"Working directory: /work/dir\n" + scratchNote + "\n" +
+				"Read-only directories (read, glob, grep and read-only bash only; no edits): /refs/a"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := WorkspaceNote(tt.cwd, tt.dirs...); got != tt.want {
+			if got := WorkspaceNote(tt.cwd, tt.scratch, tt.dirs...); got != tt.want {
 				t.Errorf("WorkspaceNote(%q, %v) = %q, want %q", tt.cwd, tt.dirs, got, tt.want)
 			}
 		})
@@ -75,7 +82,7 @@ func TestPromptPrefixStableAcrossTurnsAndSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 	system := SystemPrompt(reg, "RULE-A")
-	note := WorkspaceNote(dir)
+	note := WorkspaceNote(dir, false)
 
 	// Session A: a tool call, then the answer. One Run, two model calls.
 	a := &fakeProvider{scripts: [][]step{
@@ -133,7 +140,7 @@ func TestPromptPrefixStableAcrossTurnsAndSessions(t *testing.T) {
 // turn does not send it again.
 func TestWorkspaceNoteInFirstUserMessage(t *testing.T) {
 	dir := t.TempDir()
-	note := WorkspaceNote(dir)
+	note := WorkspaceNote(dir, false)
 	echo := okTool("echo")
 
 	reg := tool.NewRegistry()

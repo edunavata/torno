@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/edunavata/torno/internal/llm"
+	"github.com/edunavata/torno/internal/scratch"
 	"github.com/edunavata/torno/internal/tool"
 )
 
@@ -202,6 +203,8 @@ type Checker struct {
 	root            string   // working directory, as given
 	realRoot        string   // root with symlinks resolved
 	readDirs        []string // --add-dir roots, absolute and symlink-free
+	scratch         *scratch.Dir
+	scratchKey      string // set on the copy that decides one scratch call: where() finds it inside
 	allow, ask, den []rule
 }
 
@@ -253,7 +256,7 @@ func (c *Checker) Check(call llm.ToolCall) Decision {
 		key = joinRaw(c.root, key)
 	}
 	if call.Name != bashTool {
-		return c.decide(name, key, t.ReadOnly())
+		return c.decideTool(name, key, t.ReadOnly())
 	}
 	if c.autoBash() {
 		return c.checkBashSandboxed(key)
@@ -520,6 +523,25 @@ func (c *Checker) globCandidates(p string) (paths []string, ok bool) {
 		cur = next
 	}
 	return paths, true
+}
+
+// SetScratch makes a path tool call on /tmp (see scratch.Dir.Maps) count as a
+// path inside the working directory, as long as it resolves inside the scratch
+// directory; a path that resolves outside is denied. Only tool calls use it: bash
+// is decided as before.
+func (c *Checker) SetScratch(d *scratch.Dir) { c.scratch = d }
+
+// decideTool decides a call of a tool other than bash.
+func (c *Checker) decideTool(name, key string, readOnly bool) Decision {
+	if c.scratch == nil || !isPathTool(name) || !c.scratch.Maps(key) {
+		return c.decide(name, key, readOnly)
+	}
+	if _, err := c.scratch.Resolve(key); err != nil {
+		return Decision{Kind: Deny, Reason: err.Error()}
+	}
+	cp := *c
+	cp.scratchKey = key
+	return cp.decideKeys(name, readOnly, key, key)
 }
 
 // decide order (deny and ask rules see the given and the symlink-resolved path,
@@ -816,8 +838,8 @@ func askIfReadOnly(d Decision, reason string) Decision {
 // resolved first, so a link cannot smuggle a path in or out; the protected check
 // looks at both the given and the resolved path. Other tools are "inside".
 func (c *Checker) where(name, key string) (inside, protected bool) {
-	if key == "" || !isPathTool(name) {
-		return true, false
+	if key == "" || !isPathTool(name) || key == c.scratchKey {
+		return true, false // scratch is not the project: no protected names in it
 	}
 	_, rawProtected := relTo(c.root, filepath.Clean(key))
 	inside, resolvedProtected := relTo(c.realRoot, realPath(key, 0))
