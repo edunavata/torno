@@ -18,7 +18,7 @@ Environment:
 
 Rules:
 - Read the relevant code before answering questions about it. Never guess file contents.
-- Use the tools to explore: glob to find files, grep to search, outline to list the symbols of a file, read to open them (read with symbol opens one function or type).
+- Use the tools to explore: glob to find files, grep to search. For files over ~150 lines or unfamiliar packages, call outline first and then read with symbol (or offset/limit) instead of reading the whole file.
 - Change files only with the edit and write tools; bash cannot write files (no redirects, sed -i, python, cat > f).
 - Read a file with the read tool before editing it; reading it through bash does not count.
 - Be concise: answer directly, no preamble or recap.
