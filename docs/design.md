@@ -137,6 +137,11 @@ when named explicitly, never as a fallback.
 | MiMo-V2.6-Flash | `xiaomi/mimo-v2.6-flash` | $0.14 | $0.28 | 1M | `mimo-flash`; cheapest paid fallback |
 | [Claude Sonnet 5.5](https://openrouter.ai/anthropic/claude-sonnet-5.5/llms.txt) | `anthropic/claude-sonnet-5.5` | $2 | $10 | 1M | `--model sonnet` only, never a fallback |
 
+The full re-eval of T142 ([docs/eval.md](eval.md#full-re-eval-t142)) gives each
+tested alias's pass rate: glm-flash 95.9%, coder 93.9%,
+gemini-3-flash-preview 89.8%, explorer 85.7%, qwen3-coder-next 73.5%,
+kimi-k3 100% (27 runs only).
+
 The same cache answers what the pages do not: every model above lists `tools`
 in `supported_parameters`, and `reasoning.supported_efforts` gives the efforts
 each one accepts.

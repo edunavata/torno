@@ -229,3 +229,38 @@ addressed by T149's preamble.
 ### A/B: tool descriptions v2 (T138)
 
 Same scenarios, models and limits as the baseline, outline, read symbol and bash descriptions rewritten (no behaviour change). All 30 runs pass. Median input tokens: coder 79246 (was 44968), glm-flash 40782 (was 33413); sum over 15 runs: coder +1%, glm-flash -5%. Calls: read by symbol 4, outline 0, read whole file 18. Not merged (D-050); branch `t138-descriptions-v2`.
+
+## Full re-eval (T142)
+
+`torno v0.1.0 (b7febb8)` built from the tree, `--max-turns 40 --max-cost 0.30 --timeout 15m`: 27 scenarios x 6 models once, plus the 11 close calls (at least one model failed there in the first run) x 5 models twice more; kimi-k3 passed 27/27 and was not rerun. Total cost of the three files: $5.13.
+
+| model | passed/runs | pass rate | median turns | median input tokens | total cost | cost per passed run |
+| --- | --- | --- | --- | --- | --- | --- |
+| glm-flash | 47/49 | 95.9% | 8 | 30287 | $0.2352 | $0.0050 |
+| coder | 46/49 | 93.9% | 7 | 32352 | $0.3850 | $0.0084 |
+| gemini-3-flash-preview | 44/49 | 89.8% | 13 | 41202 | $1.4390 | $0.0327 |
+| explorer | 42/49 | 85.7% | 9 | 46343 | $0.7261 | $0.0173 |
+| qwen3-coder-next | 36/49 | 73.5% | 11 | 44288 | $0.6702 | $0.0186 |
+| kimi-k3 | 27/27 | 100% | 7 | 31243 | $1.6756 | $0.0621 |
+
+The 11 close calls, passed/runs per model (kimi-k3 was not rerun):
+
+| scenario | coder | explorer | glm-flash | kimi-k3 | qwen3-coder-next | gemini-3-flash-preview |
+| --- | --- | --- | --- | --- | --- | --- |
+| context-length | 3/3 | 3/3 | 3/3 | 1/1 | 2/3 | 3/3 |
+| exercism-bowling | 1/3 | 2/3 | 3/3 | 1/1 | 3/3 | 3/3 |
+| exercism-dominoes | 3/3 | 3/3 | 3/3 | 1/1 | 1/3 | 2/3 |
+| exercism-say | 3/3 | 3/3 | 3/3 | 1/1 | 2/3 | 3/3 |
+| exercism-two-bucket | 3/3 | 3/3 | 3/3 | 1/1 | 2/3 | 0/3 |
+| exercism-variable-length-quantity | 3/3 | 1/3 | 3/3 | 1/1 | 3/3 | 3/3 |
+| fix-off-by-one | 3/3 | 3/3 | 3/3 | 1/1 | 2/3 | 3/3 |
+| large-models-search | 3/3 | 2/3 | 3/3 | 1/1 | 3/3 | 3/3 |
+| loop-detector | 3/3 | 3/3 | 2/3 | 1/1 | 1/3 | 3/3 |
+| session-lock | 3/3 | 2/3 | 3/3 | 1/1 | 1/3 | 3/3 |
+| stream-idle-timeout | 2/3 | 1/3 | 2/3 | 1/1 | 0/3 | 2/3 |
+
+- glm-flash has the lowest cost per passed run ($0.0050) and coder the second lowest ($0.0084); kimi-k3 is the most expensive per passed run ($0.0621, about 12x glm-flash) despite passing all 27 runs it ran.
+- Among the models rerun three times, glm-flash (47/49) and coder (46/49) have the highest pass rates; kimi-k3 is the only one that never failed, but on a single run.
+- qwen3-coder-next is the weakest model: 36/49 (73.5%), the highest median turns (11), and it fails most close calls (exercism-dominoes 1/3, loop-detector 1/3, session-lock 1/3, stream-idle-timeout 0/3).
+- stream-idle-timeout is the only scenario no model solves reliably: the best is 2/3 (coder, glm-flash, gemini-3-flash-preview), explorer 1/3, qwen3-coder-next 0/3.
+- gemini-3-flash-preview has the highest median turns (13) and the highest cost per passed run of the mid-priced models ($0.0327), yet still fails all three runs of exercism-two-bucket.

@@ -235,7 +235,7 @@ Wave 4, eval that separates models (D-037):
 * [x] T140 eval: four scenarios from real torno commits. N0, Sonnet.
 * [x] T141 study: Exercism Go through Aider polyglot, decision entry only. N0, Sonnet. D-049.
 * [x] T153 eval: import 10 Exercism Go exercises as scenarios (D-049). N0, torno.
-* [ ] T142 full re-eval on the tree's binary (after waves 2–3, T140). N0, Edu/Sonnet. Running: 27 scenarios x 6 models on v0.1.0.
+* [x] T142 full re-eval on the tree's binary (after waves 2–3, T140). N0, Edu/Sonnet. Results in docs/eval.md.
 
 Wave 5, release and cleanup:
 * [x] T144 release: CHANGELOG, release workflow, install docs; Edu tags v0.1.0 (D-041). v0.1.0 tagged by Edu. N1, Sonnet.
