@@ -19,7 +19,7 @@ const (
 	maxLineChars        = 2000
 	maxUnboundedRead    = 10 << 20 // bytes; larger files need offset/limit
 	maxAmbiguousSymbols = 5        // matches listed before an ambiguous symbol error says "..."
-	readSchema          = `{"type":"object","properties":{"path":{"type":"string","description":"File path, absolute or relative to the working directory"},"offset":{"type":"integer","description":"First line to read, 1-based (default 1)"},"limit":{"type":"integer","description":"Max lines to read (default and max 2000)"},"symbol":{"type":"string","description":"Name of a function, method (Recv.Name) or type, as listed by outline; reads only its lines"}},"required":["path"]}`
+	readSchema          = `{"type":"object","properties":{"path":{"type":"string","description":"File path, absolute or relative to the working directory"},"offset":{"type":"integer","description":"First line to read, 1-based (default 1)"},"limit":{"type":"integer","description":"Max lines to read (default and max 2000)"},"symbol":{"type":"string","description":"A function, method (Recv.Name) or type name already known from outline, grep or the task; returns just that declaration; prefer it to reading a whole large file"}},"required":["path"]}`
 )
 
 // Read returns numbered lines of a text file.
@@ -40,7 +40,7 @@ type readInput struct {
 }
 
 func (*Read) Spec() llm.ToolSpec {
-	return llm.ToolSpec{Name: "read", Description: "Read a text file with numbered lines. Use offset and limit for large files (max 2000 lines per call). Pass symbol (a name from outline) to read only that declaration.", Schema: json.RawMessage(readSchema)}
+	return llm.ToolSpec{Name: "read", Description: "Read a text file with numbered lines. Use offset and limit for large files (max 2000 lines per call). Pass symbol with a function, method or type name already known from outline, grep or the task to read just that declaration; prefer it to reading a whole large file.", Schema: json.RawMessage(readSchema)}
 }
 
 func (*Read) ReadOnly() bool { return true }

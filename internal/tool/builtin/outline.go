@@ -43,7 +43,7 @@ type outlineInput struct {
 }
 
 func (*Outline) Spec() llm.ToolSpec {
-	return llm.ToolSpec{Name: "outline", Description: "List the functions, methods and types of a source file with their line ranges and first doc line. Cheaper than read for finding where something is. Then read one with read and symbol.", Schema: json.RawMessage(outlineSchema)}
+	return llm.ToolSpec{Name: "outline", Description: "List the functions, methods and types of a source file with their line ranges and first doc line. Use it before reading a source file longer than about 200 lines, or to find where a function or type is defined in a file you have not read, for example outline path=internal/agent/agent.go. Then read only that part with read symbol=<name> or offset/limit.", Schema: json.RawMessage(outlineSchema)}
 }
 
 func (*Outline) ReadOnly() bool { return true }

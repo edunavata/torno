@@ -46,7 +46,7 @@ type bashInput struct {
 }
 
 func (*Bash) Spec() llm.ToolSpec {
-	return llm.ToolSpec{Name: "bash", Description: "Run a bash command; stdout and stderr are returned together. Every call starts fresh in the working directory: cd and exported variables do not persist between calls, so chain with && or use absolute paths. Stdin is closed (no interactive input). Output over ~30000 bytes keeps only head and tail. Default timeout 120s, max 600s; on timeout the whole process tree is killed.", Schema: json.RawMessage(bashSchema)}
+	return llm.ToolSpec{Name: "bash", Description: "Run a bash command; stdout and stderr are returned together. Every call starts fresh in the working directory: cd and exported variables do not persist between calls, so chain with && or use absolute paths. Stdin is closed (no interactive input). Output over ~30000 bytes keeps only head and tail. Default timeout 120s, max 600s; on timeout the whole process tree is killed. To look at files prefer the read, grep and glob tools over cat, head, tail, sed or grep in bash.", Schema: json.RawMessage(bashSchema)}
 }
 
 func (*Bash) ReadOnly() bool { return false }
