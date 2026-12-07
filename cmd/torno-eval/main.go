@@ -125,6 +125,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "torno-eval: torno binary: %v\n", err)
 		return 1
 	}
+	// The version of the binary the runs go to is printed in the banner and
+	// recorded in every JSONL row, so a result can never come from a stale
+	// torno (D-037).
+	version, err := tornoVersion(context.Background(), tornoCommand(opt.Torno))
+	if err != nil {
+		fmt.Fprintf(stderr, "torno-eval: %v\n", err)
+		return 1
+	}
 	path, err := reportPath(opt.JSONL, time.Now())
 	if err != nil {
 		fmt.Fprintf(stderr, "torno-eval: %v\n", err)
@@ -154,7 +162,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	// so the labels and the report stay deterministic whatever the finish
 	// order.
 	total := len(scs) * len(models)
-	fmt.Fprintln(errw, st.bold(startLine(len(scs), len(models), min(opt.Jobs, total), path)))
+	fmt.Fprintln(errw, st.bold(startLine(len(scs), len(models), min(opt.Jobs, total), version, path)))
 	queue := make([]job, 0, total)
 	for _, sc := range scs {
 		for _, model := range models {
@@ -190,6 +198,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		got := eval.Run(ctx, j.scenario, o)
 		stopBeat()
 		for _, r := range got {
+			r.TornoVersion = version
 			progress(errw, st, j.label, r)
 			rep.Add(j.idx-1, r)
 		}
@@ -360,14 +369,31 @@ func shorten(s string, n int) string {
 	return string(r[:n-1]) + "…"
 }
 
-// startLine is the one line a run opens with: what is about to run.
-func startLine(scenarios, models, inFlight int, path string) string {
-	line := fmt.Sprintf("torno-eval: %s x %s = %s, %d in flight",
-		plural(scenarios, "scenario"), plural(models, "model"), plural(scenarios*models, "run"), inFlight)
+// startLine is the one line a run opens with: what is about to run, and which
+// torno build produces the results (D-037). The version is the output of
+// "<torno> --version".
+func startLine(scenarios, models, inFlight int, version, path string) string {
+	line := fmt.Sprintf("torno-eval: %s x %s = %s, %d in flight, %s",
+		plural(scenarios, "scenario"), plural(models, "model"), plural(scenarios*models, "run"), inFlight, version)
 	if path != "" {
 		line += ", results to " + path
 	}
 	return line
+}
+
+// tornoVersion is the one-line output of "<torno> --version" for the binary a
+// run starts, so the banner and every JSONL row name the build that produced
+// the results (D-037).
+func tornoVersion(ctx context.Context, command string) (string, error) {
+	out, err := exec.CommandContext(ctx, command, "--version").Output()
+	if err != nil {
+		return "", fmt.Errorf("%s --version: %w", command, err)
+	}
+	line := firstLine(string(out))
+	if line == "" {
+		return "", fmt.Errorf("%s --version: no output", command)
+	}
+	return line, nil
 }
 
 // plural renders n and the noun, with an s when n is not 1.

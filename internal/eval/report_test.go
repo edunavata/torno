@@ -209,8 +209,35 @@ func TestWriteTableCancelledOnlyModel(t *testing.T) {
 	if got, want := strings.Fields(lines[1]), []string{"a", "0/0", "-", "$0.5000", "0s"}; !slices.Equal(got, want) {
 		t.Errorf("row = %q, want %q", got, want)
 	}
-	if !strings.Contains(buf.String(), "cancelled: 1 runs not completed") {
+	if !strings.Contains(buf.String(), "cancelled: 1 run not completed") {
 		t.Errorf("table =\n%s\nwant the cancelled line", buf.String())
+	}
+}
+
+// TestWriteTableSingular checks that the summary of a single run says "1 run",
+// not "1 runs" (T126).
+func TestWriteTableSingular(t *testing.T) {
+	var buf bytes.Buffer
+	WriteTable(&buf, []Result{{Scenario: "s", Model: "a", Pass: true, Turns: 1}}, false)
+	if got := buf.String(); !strings.Contains(got, "total cost: $0.0000 (1 run, 1 passed)") {
+		t.Errorf("table =\n%s\nwant the total cost line to say \"1 run\"", got)
+	}
+}
+
+// TestPlural checks the noun of a count, singular only for one (T126).
+func TestPlural(t *testing.T) {
+	tests := []struct {
+		n    int
+		want string
+	}{
+		{0, "0 runs"},
+		{1, "1 run"},
+		{2, "2 runs"},
+	}
+	for _, tt := range tests {
+		if got := plural(tt.n, "run"); got != tt.want {
+			t.Errorf("plural(%d, \"run\") = %q, want %q", tt.n, got, tt.want)
+		}
 	}
 }
 

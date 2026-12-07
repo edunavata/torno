@@ -33,6 +33,10 @@ const resultStream = `{"type":"result","subtype":"success","is_error":false,` +
 	`"usage":{"input_tokens":10,"output_tokens":5,"cost_usd":0.001},` +
 	`"model":"m","session_path":"/tmp/s.jsonl"}`
 
+// fakeTornoVersion is the one line every torno stub prints for --version, so a
+// test can check the version the banner and the JSONL rows carry (D-037).
+const fakeTornoVersion = "torno test (0000000)"
+
 func TestParseDefaults(t *testing.T) {
 	opt, err := parse(nil, io.Discard)
 	if err != nil {
@@ -363,7 +367,7 @@ func TestRunPrintsProgress(t *testing.T) {
 	}
 	sort.Strings(lines[1:5])
 	want := []string{
-		"torno-eval: 2 scenarios x 2 models = 4 runs, 2 in flight",
+		"torno-eval: 2 scenarios x 2 models = 4 runs, 2 in flight, " + fakeTornoVersion,
 		"[1/4] one a: PASS 2 turns $0.0010 T",
 		"[2/4] one b: PASS 2 turns $0.0010 T",
 		"[3/4] two a: PASS 2 turns $0.0010 T",
@@ -380,6 +384,67 @@ func TestRunPrintsProgress(t *testing.T) {
 		if strings.Contains(line, "running...") || strings.Contains(line, "still running") {
 			t.Errorf("quiet run printed %q", line)
 		}
+	}
+}
+
+// TestRunRecordsTornoVersion checks that the banner prints the output of
+// "<torno> --version" and that every JSONL row carries it (D-037, T126).
+func TestRunRecordsTornoVersion(t *testing.T) {
+	requireTools(t)
+	root := t.TempDir()
+	writeScenario(t, root, "one")
+	writeScenario(t, root, "two")
+
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"--tasks", root, "--torno", fakeTorno(t), "--models", "a,b", "--jsonl", "-"},
+		&stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("run = %d, want 0; stderr: %s", code, stderr.String())
+	}
+
+	if got := firstLine(stderr.String()); !strings.Contains(got, fakeTornoVersion) {
+		t.Errorf("banner = %q, want it to print the torno version %q", got, fakeTornoVersion)
+	}
+
+	lines := reportLines(stdout.String())
+	if len(lines) != 4 {
+		t.Fatalf("report has %d rows, want 4:\n%s", len(lines), stdout.String())
+	}
+	for i, line := range lines {
+		var got struct {
+			TornoVersion string `json:"torno_version"`
+		}
+		if err := json.Unmarshal([]byte(line), &got); err != nil {
+			t.Fatalf("row %d: %v", i, err)
+		}
+		if got.TornoVersion != fakeTornoVersion {
+			t.Errorf("row %d torno_version = %q, want %q", i, got.TornoVersion, fakeTornoVersion)
+		}
+	}
+}
+
+// TestTornoVersionMissingOrEmpty checks that a binary whose --version fails or
+// says nothing is a setup error, not an empty version in the report.
+func TestTornoVersionMissingOrEmpty(t *testing.T) {
+	requireTools(t)
+	tests := []struct {
+		name string
+		body string
+	}{
+		{"fails", "if [[ \"${1:-}\" == \"--version\" ]]; then exit 1; fi\n"},
+		{"empty", "if [[ \"${1:-}\" == \"--version\" ]]; then exit 0; fi\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "torno")
+			writeFile(t, path, "#!/usr/bin/env bash\nset -euo pipefail\n"+tt.body)
+			if err := os.Chmod(path, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tornoVersion(context.Background(), path); err == nil {
+				t.Errorf("tornoVersion(%s) succeeded, want an error", tt.name)
+			}
+		})
 	}
 }
 
@@ -403,7 +468,7 @@ func TestRunVerbose(t *testing.T) {
 	}
 	got := reportLines(normalizeTimes(stderr.String()))
 	want := []string{
-		"torno-eval: 1 scenario x 1 model = 1 run, 1 in flight",
+		"torno-eval: 1 scenario x 1 model = 1 run, 1 in flight, " + fakeTornoVersion,
 		"[1/1] one a: running...",
 		"[1/1] one a: PASS 2 turns $0.0010 T",
 	}
@@ -502,7 +567,7 @@ func TestRunSignalCancels(t *testing.T) {
 			t.Errorf("stderr =\n%s\nprints the run %s that never started", out, label)
 		}
 	}
-	if !strings.Contains(out, "cancelled: 1 runs not completed") {
+	if !strings.Contains(out, "cancelled: 1 run not completed") {
 		t.Errorf("stderr =\n%s\nwant the cancelled line in the summary", out)
 	}
 }
@@ -606,19 +671,22 @@ func TestProgress(t *testing.T) {
 	})
 }
 
-// TestStartLine checks the line a run opens with.
+// TestStartLine checks the line a run opens with, including the version of the
+// torno binary the results come from (D-037).
 func TestStartLine(t *testing.T) {
 	tests := []struct {
 		scenarios, models, inFlight int
-		path, want                  string
+		version, path, want         string
 	}{
-		{1, 1, 1, "", "torno-eval: 1 scenario x 1 model = 1 run, 1 in flight"},
-		{10, 3, 3, "/r.jsonl", "torno-eval: 10 scenarios x 3 models = 30 runs, 3 in flight, results to /r.jsonl"},
+		{1, 1, 1, fakeTornoVersion, "",
+			"torno-eval: 1 scenario x 1 model = 1 run, 1 in flight, " + fakeTornoVersion},
+		{10, 3, 3, fakeTornoVersion, "/r.jsonl",
+			"torno-eval: 10 scenarios x 3 models = 30 runs, 3 in flight, " + fakeTornoVersion + ", results to /r.jsonl"},
 	}
 	for _, tt := range tests {
-		if got := startLine(tt.scenarios, tt.models, tt.inFlight, tt.path); got != tt.want {
-			t.Errorf("startLine(%d, %d, %d, %q) = %q, want %q",
-				tt.scenarios, tt.models, tt.inFlight, tt.path, got, tt.want)
+		if got := startLine(tt.scenarios, tt.models, tt.inFlight, tt.version, tt.path); got != tt.want {
+			t.Errorf("startLine(%d, %d, %d, %q, %q) = %q, want %q",
+				tt.scenarios, tt.models, tt.inFlight, tt.version, tt.path, got, tt.want)
 		}
 	}
 }
@@ -683,7 +751,8 @@ func TestRunFailureReasons(t *testing.T) {
 func failingTorno(t *testing.T, body string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "torno")
-	script := "#!/usr/bin/env bash\n"
+	script := "#!/usr/bin/env bash\n" +
+		"if [[ \"${1:-}\" == \"--version\" ]]; then printf '%s\\n' \"" + fakeTornoVersion + "\"; exit 0; fi\n"
 	if body != "NOSTREAM" {
 		script += "cat <<'JSON'\n" + body + "\nJSON\n"
 	}
@@ -1257,6 +1326,7 @@ func fakeTorno(t *testing.T) string {
 	path := filepath.Join(t.TempDir(), "torno")
 	writeFile(t, path, `#!/usr/bin/env bash
 set -euo pipefail
+if [[ "${1:-}" == "--version" ]]; then printf '%s\n' "`+fakeTornoVersion+`"; exit 0; fi
 printf '%s\n' "$@" > "${FAKE_TORNO_ARGS:-/dev/null}"
 cat <<'JSON'
 `+resultStream+"\nJSON\n")
@@ -1276,6 +1346,7 @@ func fakeTornoTimed(t *testing.T) string {
 	path := filepath.Join(t.TempDir(), "torno")
 	writeFile(t, path, `#!/usr/bin/env bash
 set -euo pipefail
+if [[ "${1:-}" == "--version" ]]; then printf '%s\n' "`+fakeTornoVersion+`"; exit 0; fi
 model=default
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -1310,6 +1381,7 @@ func fakeTornoBlocked(t *testing.T) string {
 	path := filepath.Join(t.TempDir(), "torno")
 	writeFile(t, path, `#!/usr/bin/env bash
 set -euo pipefail
+if [[ "${1:-}" == "--version" ]]; then printf '%s\n' "`+fakeTornoVersion+`"; exit 0; fi
 model=default
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -1356,6 +1428,7 @@ func fakeTornoSlow(t *testing.T) string {
 	path := filepath.Join(t.TempDir(), "torno")
 	writeFile(t, path, `#!/usr/bin/env bash
 set -euo pipefail
+if [[ "${1:-}" == "--version" ]]; then printf '%s\n' "`+fakeTornoVersion+`"; exit 0; fi
 cat <<'JSON'
 `+usageStream+`
 JSON

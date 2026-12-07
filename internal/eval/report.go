@@ -34,12 +34,14 @@ type jsonResult struct {
 	CostUSD      float64 `json:"cost_usd"`
 	DurationMS   int64   `json:"duration_ms"`
 	SessionPath  string  `json:"session_path"`
+	TornoVersion string  `json:"torno_version"`
 	Error        string  `json:"error,omitempty"`
 }
 
 // WriteJSONL writes one line per run with pass or fail, turns, tokens, cached
-// tokens, cost, duration, session path and compactions. A run the harness
-// interrupted carries "cancelled": true instead of a failure.
+// tokens, cost, duration, session path, compactions and the torno version of the
+// binary that ran it. A run the harness interrupted carries "cancelled": true
+// instead of a failure.
 func WriteJSONL(w io.Writer, rs []Result) error {
 	enc := json.NewEncoder(w)
 	for _, r := range rs {
@@ -49,7 +51,7 @@ func WriteJSONL(w io.Writer, rs []Result) error {
 			InputTokens: r.Usage.InputTokens, OutputTokens: r.Usage.OutputTokens,
 			CachedTokens: r.Usage.CachedTokens, CostUSD: r.Usage.CostUSD,
 			DurationMS: r.Duration.Milliseconds(), SessionPath: r.SessionPath,
-			Error: r.Error,
+			TornoVersion: r.TornoVersion, Error: r.Error,
 		}
 		if err := enc.Encode(line); err != nil {
 			return fmt.Errorf("write jsonl: %w", err)
@@ -233,8 +235,16 @@ func WriteTable(w io.Writer, rs []Result, color bool) {
 		}
 	}
 	io.WriteString(w, out)
-	fmt.Fprintf(w, "total cost: $%.4f (%d runs, %d passed)\n", all.cost, all.runs, all.passes)
+	fmt.Fprintf(w, "total cost: $%.4f (%s, %d passed)\n", all.cost, plural(all.runs, "run"), all.passes)
 	if all.cancelled > 0 {
-		fmt.Fprintf(w, "cancelled: %d runs not completed\n", all.cancelled)
+		fmt.Fprintf(w, "cancelled: %s not completed\n", plural(all.cancelled, "run"))
 	}
+}
+
+// plural renders n and the noun, with an s when n is not 1.
+func plural(n int, noun string) string {
+	if n == 1 {
+		return fmt.Sprintf("%d %s", n, noun)
+	}
+	return fmt.Sprintf("%d %ss", n, noun)
 }

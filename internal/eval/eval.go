@@ -74,7 +74,11 @@ type Result struct {
 	Usage       llm.Usage
 	Duration    time.Duration // how long torno ran
 	SessionPath string
-	Error       string
+	// TornoVersion is the one-line output of "<torno> --version" for the
+	// binary this run used, stamped by the harness so every JSONL row records
+	// which build produced it (D-037). It is empty on a run that never started.
+	TornoVersion string
+	Error        string
 	// Reason is the one-line cause of a failure for a human: the failed hidden
 	// tests, the exit code of torno, the turn limit. It is empty on a pass and
 	// is not part of the JSONL report.
