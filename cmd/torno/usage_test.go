@@ -37,6 +37,49 @@ func TestUsageErrorExit64(t *testing.T) {
 	}
 }
 
+// TestResumeMisuseIsUsageError checks the two ways --resume and --continue are
+// misused: both together, and a --resume value that could name a file outside
+// the session directory. Both are decided before anything is read or written,
+// so they are usage errors (64) like any other bad flag.
+func TestResumeMisuseIsUsageError(t *testing.T) {
+	setHome(t, t.TempDir())
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"both flags", []string{"-p", "x", "--resume", "s", "--continue"},
+			"torno: --resume and --continue are mutually exclusive"},
+		{"continue before resume", []string{"-p", "x", "--continue", "--resume", "s"},
+			"torno: --resume and --continue are mutually exclusive"},
+		{"path separator", []string{"-p", "x", "--resume", "a/b"},
+			`torno: invalid session id "a/b"`},
+		{"path traversal", []string{"-p", "x", "--resume", "../s"},
+			`torno: invalid session id "../s"`},
+		{"backslash", []string{"-p", "x", "--resume", `a\b`},
+			`torno: invalid session id "a\\b"`},
+		{"dot", []string{"-p", "x", "--resume", "."},
+			`torno: invalid session id "."`},
+		{"dot dot", []string{"-p", "x", "--resume", ".."},
+			`torno: invalid session id ".."`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var stdout, stderr strings.Builder
+			if got := run(tt.args, &stdout, &stderr); got != headless.ExitUsage {
+				t.Fatalf("run(%q) = %d, want %d; stderr: %s", tt.args, got, headless.ExitUsage, stderr.String())
+			}
+			if stdout.Len() != 0 {
+				t.Errorf("stdout = %q, want empty", stdout.String())
+			}
+			want := tt.want + "\nrun 'torno -h' for usage\n"
+			if stderr.String() != want {
+				t.Errorf("stderr = %q, want %q", stderr.String(), want)
+			}
+		})
+	}
+}
+
 // TestHelpToStdout checks that -h prints the usage to stdout, leaves stderr
 // empty and exits 0.
 func TestHelpToStdout(t *testing.T) {

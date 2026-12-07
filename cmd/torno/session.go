@@ -90,7 +90,7 @@ func findSession(dir, cwd, resume string, cont bool) (string, error) {
 	case resume != "" && cont:
 		return "", errors.New("--resume and --continue are mutually exclusive")
 	case resume != "":
-		if resume != filepath.Base(resume) || strings.ContainsAny(resume, `/\`) || resume == "." || resume == ".." {
+		if !validSessionID(resume) {
 			return "", fmt.Errorf("invalid session id %q", resume)
 		}
 		lines, err := session.Read(filepath.Join(dir, resume+".jsonl"))
@@ -136,6 +136,27 @@ func findSession(dir, cwd, resume string, cont bool) (string, error) {
 	return "", nil
 }
 
+// validSessionID reports whether id names one session file: a bare file name,
+// with no path separator and no "." or "..". Anything else could name a file
+// outside the session directory.
+func validSessionID(id string) bool {
+	return id != "" && id == filepath.Base(id) && !strings.ContainsAny(id, `/\`) && id != "." && id != ".."
+}
+
+// checkResumeFlags refuses the two ways --resume and --continue are misused on
+// the command line: both together, or a --resume value that is not a session id.
+// Both are usage errors, and both are decided before anything is read or
+// written, so they exit 64 like any other bad flag.
+func checkResumeFlags(resume string, cont bool) error {
+	switch {
+	case resume != "" && cont:
+		return errors.New("--resume and --continue are mutually exclusive")
+	case resume != "" && !validSessionID(resume):
+		return fmt.Errorf("invalid session id %q", resume)
+	}
+	return nil
+}
+
 // permMode returns the mode from --permission-mode if set, else the config's.
 func permMode(flagMode, cfgMode string) string {
 	if flagMode != "" {
@@ -150,13 +171,14 @@ type stringList []string
 func (s *stringList) String() string     { return strings.Join(*s, ",") }
 func (s *stringList) Set(v string) error { *s = append(*s, v); return nil }
 
-// openSession creates the session file or reopens the resumed one. For a resume
-// it returns the repaired history and the line ID of each message, in step with
-// it; the model in use is the current one, and a difference with the session's
-// is only logged.
+// openSession creates the session file or reopens the resumed one. A new
+// session's meta line records the model it starts with, its cwd and the build
+// that created it (buildOpts.version). For a resume it returns the repaired
+// history and the line ID of each message, in step with it; the model in use is
+// the current one, and a difference with the session's is only logged.
 func openSession(o buildOpts, cwd, model string) (*session.Writer, []llm.Message, []string, error) {
 	if !o.resumed {
-		w, err := session.Create(o.sessDir, o.sessionID, session.Meta{Torno: "dev", Model: model, CWD: cwd})
+		w, err := session.Create(o.sessDir, o.sessionID, session.Meta{Torno: o.version, Model: model, CWD: cwd})
 		return w, nil, nil, err
 	}
 	w, lines, err := session.Open(filepath.Join(o.sessDir, o.sessionID+".jsonl"))

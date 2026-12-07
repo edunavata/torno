@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"testing"
 	"time"
@@ -71,6 +72,41 @@ func TestFindSession(t *testing.T) {
 			t.Error("want error")
 		}
 	})
+}
+
+// TestSessionMetaRecordsBuildVersion checks that a new session's meta line
+// carries the build version of the process (the versionLine of --version) and
+// not the "dev" placeholder it used to hard-code.
+func TestSessionMetaRecordsBuildVersion(t *testing.T) {
+	info, ok := debug.ReadBuildInfo()
+	version := versionLine(info, ok)
+	if !strings.HasPrefix(version, "torno ") {
+		t.Fatalf("versionLine = %q, want a 'torno ...' line", version)
+	}
+	dir, cwd := t.TempDir(), "/w"
+	w, history, ids, err := openSession(buildOpts{sessDir: dir, sessionID: "s", version: version}, cwd, "v/m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(history) != 0 || len(ids) != 0 {
+		t.Fatalf("new session history = %+v, ids = %v; want empty", history, ids)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	m, err := readMeta(filepath.Join(dir, "s.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Torno != version {
+		t.Errorf("meta.torno = %q, want the build version %q", m.Torno, version)
+	}
+	if m.Torno == "dev" {
+		t.Error(`meta.torno = "dev", want the build version`)
+	}
+	if m.Model != "v/m" || m.CWD != cwd {
+		t.Errorf("meta = %+v, want model v/m and cwd %s", m, cwd)
+	}
 }
 
 func TestPermMode(t *testing.T) {

@@ -75,11 +75,10 @@ type modelsOptions struct {
 	maxPriceSet bool
 }
 
-// parseModels reads the `torno models` command line. A bad command line is an
-// error and the caller exits with headless.ExitUsage; flag.ErrHelp is returned
-// unchanged. The flag package writes nothing: modelsCmd prints the diagnostics.
-func parseModels(args []string) (modelsOptions, error) {
-	var o modelsOptions
+// newModelsFlagSet returns the flag set of `torno models`. This is the only
+// place its flags are registered, so modelsUsage and the command line cannot
+// drift apart.
+func newModelsFlagSet(o *modelsOptions) *flag.FlagSet {
 	fs := flag.NewFlagSet("torno models", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.BoolVar(&o.free, "free", false, "only models priced at $0 or with a :free id")
@@ -91,6 +90,15 @@ func parseModels(args []string) (modelsOptions, error) {
 	fs.BoolVar(&o.configView, "config", false, "list the models of the merged config instead of the catalog")
 	fs.BoolVar(&o.refresh, "refresh", false, "download the model list instead of using the cache")
 	fs.Usage = func() {}
+	return fs
+}
+
+// parseModels reads the `torno models` command line. A bad command line is an
+// error and the caller exits with headless.ExitUsage; flag.ErrHelp is returned
+// unchanged. The flag package writes nothing: modelsCmd prints the diagnostics.
+func parseModels(args []string) (modelsOptions, error) {
+	var o modelsOptions
+	fs := newModelsFlagSet(&o)
 	if err := fs.Parse(args); err != nil {
 		return o, err
 	}

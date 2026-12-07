@@ -2,7 +2,7 @@
 
 This is what scripts and the harness may rely on. Decisions: D-033 (no compatibility before the first tag), D-035 (this contract), D-041 (releases).
 
-**Stability:** from the first tag (`v0.1.0`), everything marked *stable* changes only in a new minor version and after one minor version of deprecation. *Unstable* items may change in any release. Before the first tag, the core-polish milestone may still change anything in this file. A line marked with a task id such as **(T122)** names the task in `docs/plan-core-polish.md` that brings the code in line with this document. Until that task is done, the code differs from this document on that point.
+**Stability:** from the first tag (`v0.1.0`), everything marked *stable* changes only in a new minor version and after one minor version of deprecation. *Unstable* items may change in any release. Before the first tag, the core-polish milestone may still change anything in this file. A line marked with a task id names the task in `docs/plan-core-polish.md` that brings the code in line with this document. Until that task is done, the code differs from this document on that point.
 
 ## Invocation
 
@@ -77,8 +77,8 @@ Runs one CMD inside the same bubblewrap sandbox the bash tool gets (D-044): the 
 | 3 | `error_max_cost` | `--max-cost` reached (checked before each model call; the last call may overrun) |
 | 4 | `error_loop_detected` | the same tool call failed with the same output 3 times in a row |
 | 5 | `error_denied_streak` | 5 tool calls in a row were denied |
-| 64 | none | command-line usage error (`EX_USAGE`); stderr only, no result object |
-| 130 | `cancelled` | SIGINT or SIGTERM, at any point **(T122: before the agent is built it is 1 today)** |
+| 64 | none | command-line usage error (`EX_USAGE`), including `--resume` with `--continue` or with an invalid session id; stderr only, no result object |
+| 130 | `cancelled` | SIGINT or SIGTERM, at any point |
 
 Anything not in this table is a bug. A denial on its own never changes the exit code: denials are counted.
 
@@ -86,7 +86,7 @@ Anything not in this table is a bug. A denial on its own never changes the exit 
 
 ## Result object (stable)
 
-It is written for `json` and `stream-json` for every run, and for every error after flag parsing. Setup errors print it too **(T122: today they print nothing)**.
+It is written for `json` and `stream-json` for every run, and for every error after flag parsing, setup errors included.
 
 ```json
 {"type":"result","subtype":"success","is_error":false,"result":"…","error":"…",

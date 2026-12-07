@@ -33,8 +33,11 @@ func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
 // run parses args and runs the agent. A bad command line prints one error line
 // and a hint to stderr and returns headless.ExitUsage, before anything else is
-// touched. The subcommands are "models", which lists the catalog or the
-// configured models, and "sandbox", which runs one command in the bash sandbox.
+// touched. A setup error after that is reported as the result object of the
+// output format, and a signal while setup runs is the cancellation of the run:
+// exit 130, whatever it interrupted. The subcommands are "models", which lists
+// the catalog or the configured models, and "sandbox", which runs one command
+// in the bash sandbox.
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 {
 		switch args[0] {
@@ -44,87 +47,44 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return sandboxCmd(args[1:], stdout, stderr)
 		}
 	}
-	fs := flag.NewFlagSet("torno", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	var (
-		prompt   = fs.String("p", "", "run `task` non-interactively and print the answer")
-		model    = fs.String("model", "", "model alias from config, or a raw id like vendor/name (default: default_model)")
-		maxTurns = fs.Int("max-turns", 0, "model calls per run (0: config max_turns)")
-		maxCost  = fs.Float64("max-cost", 0, "dollar budget per run (0: config max_cost; unlimited if unset)")
-		format   = fs.String("output-format", headless.FormatText, "output format: text, json or stream-json")
-		debugLog = fs.Bool("debug", false, "debug logging")
-		verbose  = fs.Bool("v", false, "print one line per agent event to stderr")
-		quiet    = fs.Bool("quiet", false, "do not print the usage line (text format)")
-		permFlag = fs.String("permission-mode", "", "permission mode: default, acceptEdits, plan or bypass (default: config)")
-		resume   = fs.String("resume", "", "resume session `id`")
-		cont     = fs.Bool("continue", false, "resume the newest session of this directory")
-		version  = fs.Bool("version", false, "print the version and exit")
-		allow    stringList
-		addDir   stringList
-	)
-	fs.Var(&allow, "allow", "allow `rule` without asking, e.g. \"Bash(go test *)\" (repeatable)")
-	fs.Var(&addDir, "add-dir", "also let the read tools and read-only bash commands read `dir` (repeatable)")
-	fs.BoolVar(verbose, "verbose", false, "alias of -v")
-	fs.BoolVar(version, "V", false, "alias of --version")
-	fs.Usage = func() {}
-	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			printHelp(stdout)
-			return headless.ExitOK
-		}
+	f, err := parseArgs(args)
+	switch {
+	case errors.Is(err, flag.ErrHelp):
+		printHelp(stdout)
+		return headless.ExitOK
+	case err != nil:
 		return usageError(stderr, parseError(err, args))
 	}
-	if *version {
+	if f.version {
 		info, ok := debug.ReadBuildInfo()
 		fmt.Fprintln(stdout, versionLine(info, ok))
 		return headless.ExitOK
 	}
-	if *prompt == "" {
+	if f.prompt == "" {
 		return usageError(stderr, errors.New("-p TASK is required"))
 	}
 	// -p takes the next argument as its value, so `torno -p -v "task"` would run
 	// "-v" as the prompt and drop "task": refuse a value that looks like a flag,
 	// and refuse any argument left over after the prompt.
-	if strings.HasPrefix(*prompt, "-") {
-		return usageError(stderr, fmt.Errorf("-p value %q looks like a flag; put the prompt right after -p", *prompt))
+	if strings.HasPrefix(f.prompt, "-") {
+		return usageError(stderr, fmt.Errorf("-p value %q looks like a flag; put the prompt right after -p", f.prompt))
 	}
-	if rest := fs.Args(); len(rest) > 0 {
-		return usageError(stderr, fmt.Errorf("unexpected argument %q; the task is the value of -p, with nothing after it", rest[0]))
+	if len(f.rest) > 0 {
+		return usageError(stderr, fmt.Errorf("unexpected argument %q; the task is the value of -p, with nothing after it", f.rest[0]))
 	}
-	if *maxCost < 0 {
-		return usageError(stderr, fmt.Errorf("invalid --max-cost %v: must be >= 0", *maxCost))
+	if f.maxCost < 0 {
+		return usageError(stderr, fmt.Errorf("invalid --max-cost %v: must be >= 0", f.maxCost))
 	}
-	if !validFormat(*format) {
-		return usageError(stderr, fmt.Errorf("invalid --output-format %q: want text, json or stream-json", *format))
+	if !validFormat(f.format) {
+		return usageError(stderr, fmt.Errorf("invalid --output-format %q: want text, json or stream-json", f.format))
 	}
-	readDirs, err := resolveAddDirs(addDir)
+	readDirs, err := resolveAddDirs(f.addDir)
 	if err != nil {
 		return usageError(stderr, err)
 	}
-
-	cwd, err := os.Getwd()
-	if err != nil {
-		return fail(fmt.Errorf("working directory: %w", err))
+	if err := checkResumeFlags(f.resume, f.cont); err != nil {
+		return usageError(stderr, err)
 	}
-	state, err := stateDir()
-	if err != nil {
-		return fail(fmt.Errorf("state dir: %w", err))
-	}
-	sessDir := session.Dir(filepath.Join(state, "sessions"), cwd)
-	sessionID, err := findSession(sessDir, cwd, *resume, *cont)
-	if err != nil {
-		return fail(err)
-	}
-	resumed := sessionID != ""
-	if !resumed {
-		sessionID = id.New()
-	}
-	sessionPath := filepath.Join(sessDir, sessionID+".jsonl")
-	closeLog, err := setupLogging(sessionID, *debugLog)
-	if err != nil {
-		return fail(err)
-	}
-	defer closeLog()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -133,34 +93,117 @@ func run(args []string, stdout, stderr io.Writer) int {
 		stop()
 	}()
 
+	cwd, err := os.Getwd()
+	if err != nil {
+		return setupFail(ctx, stdout, f.format, f.prompt, headless.Init{Model: f.model}, fmt.Errorf("working directory: %w", err))
+	}
+	init := headless.Init{Model: f.model, Cwd: cwd}
+	state, err := stateDir()
+	if err != nil {
+		return setupFail(ctx, stdout, f.format, f.prompt, init, fmt.Errorf("state dir: %w", err))
+	}
+	sessDir := session.Dir(filepath.Join(state, "sessions"), cwd)
+	sessionID, err := findSession(sessDir, cwd, f.resume, f.cont)
+	if err != nil {
+		return setupFail(ctx, stdout, f.format, f.prompt, init, err)
+	}
+	resumed := sessionID != ""
+	if !resumed {
+		sessionID = id.New()
+	}
+	sessionPath := filepath.Join(sessDir, sessionID+".jsonl")
+	init.SessionID, init.SessionPath = sessionID, sessionPath
+	closeLog, err := setupLogging(sessionID, f.debug)
+	if err != nil {
+		return setupFail(ctx, stdout, f.format, f.prompt, init, err)
+	}
+	defer closeLog()
+
 	cfg, err := config.Load(cwd)
 	if err != nil {
-		return fail(fmt.Errorf("load config: %w", err))
+		return setupFail(ctx, stdout, f.format, f.prompt, init, fmt.Errorf("load config: %w", err))
 	}
+	init.PermissionMode = permMode(f.permMode, cfg.Permissions.Mode)
+	info, ok := debug.ReadBuildInfo()
 
 	a, modelID, closeSession, err := build(ctx, buildOpts{
-		cfg: cfg, alias: *model, maxTurns: *maxTurns, maxCost: *maxCost, sessionID: sessionID, resumed: resumed, sessDir: sessDir,
-		permMode: *permFlag, allow: allow, addDirs: readDirs,
+		cfg: cfg, alias: f.model, maxTurns: f.maxTurns, maxCost: f.maxCost, sessionID: sessionID,
+		resumed: resumed, sessDir: sessDir, permMode: f.permMode, allow: f.allow, addDirs: readDirs,
+		version: versionLine(info, ok),
 	})
 	if err != nil {
-		return headless.Fail(stdout, *format, err, *model, sessionID, sessionPath)
+		return setupFail(ctx, stdout, f.format, f.prompt, init, err)
 	}
 	var summary io.Writer = stderr
-	if *quiet {
+	if f.quiet {
 		summary = nil
 	}
 	var verboseLog *headless.Verbose
-	if *verbose {
+	if f.verbose {
 		verboseLog = headless.NewVerbose(stderr, useColor(stderr))
 		verboseLog.Start(modelID, sessionPath)
 	}
 	defer closeSession()
-	info, ok := debug.ReadBuildInfo()
-	return headless.Run(ctx, stdout, summary, *format, verboseLog, a.Run, *prompt, headless.Init{
-		SessionID: sessionID, SessionPath: sessionPath, Model: modelID,
-		PermissionMode: permMode(*permFlag, cfg.Permissions.Mode), Cwd: cwd,
-		TornoVersion: buildVersion(info, ok),
-	})
+	init.Model, init.TornoVersion = modelID, buildVersion(info, ok)
+	return headless.Run(ctx, stdout, summary, f.format, verboseLog, a.Run, f.prompt, init)
+}
+
+// options is the parsed command line of `torno -p`.
+type options struct {
+	prompt   string
+	model    string
+	maxTurns int
+	maxCost  float64
+	format   string
+	debug    bool
+	verbose  bool
+	quiet    bool
+	permMode string
+	resume   string
+	cont     bool
+	version  bool
+	allow    stringList
+	addDir   stringList
+	rest     []string // arguments left over after the flags
+}
+
+// newFlagSet returns the flag set of `torno -p`. This is the only place its
+// flags are registered, so the hand-written help and the command line cannot
+// drift apart.
+func newFlagSet(o *options) *flag.FlagSet {
+	fs := flag.NewFlagSet("torno", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.StringVar(&o.prompt, "p", "", "run `task` non-interactively and print the answer")
+	fs.StringVar(&o.model, "model", "", "model alias from config, or a raw id like vendor/name (default: default_model)")
+	fs.IntVar(&o.maxTurns, "max-turns", 0, "model calls per run (0: config max_turns)")
+	fs.Float64Var(&o.maxCost, "max-cost", 0, "dollar budget per run (0: config max_cost; unlimited if unset)")
+	fs.StringVar(&o.format, "output-format", headless.FormatText, "output format: text, json or stream-json")
+	fs.BoolVar(&o.debug, "debug", false, "debug logging")
+	fs.BoolVar(&o.verbose, "v", false, "print one line per agent event to stderr")
+	fs.BoolVar(&o.quiet, "quiet", false, "do not print the usage line (text format)")
+	fs.StringVar(&o.permMode, "permission-mode", "", "permission mode: default, acceptEdits, plan or bypass (default: config)")
+	fs.StringVar(&o.resume, "resume", "", "resume session `id`")
+	fs.BoolVar(&o.cont, "continue", false, "resume the newest session of this directory")
+	fs.BoolVar(&o.version, "version", false, "print the version and exit")
+	fs.Var(&o.allow, "allow", "allow `rule` without asking, e.g. \"Bash(go test *)\" (repeatable)")
+	fs.Var(&o.addDir, "add-dir", "also let the read tools and read-only bash commands read `dir` (repeatable)")
+	fs.BoolVar(&o.verbose, "verbose", false, "alias of -v")
+	fs.BoolVar(&o.version, "V", false, "alias of --version")
+	fs.Usage = func() {}
+	return fs
+}
+
+// parseArgs reads the command line of `torno -p`. flag.ErrHelp is returned
+// unchanged, so the caller answers it with the help; any other error is a usage
+// error. The flag package writes nothing.
+func parseArgs(args []string) (options, error) {
+	var o options
+	fs := newFlagSet(&o)
+	if err := fs.Parse(args); err != nil {
+		return o, err
+	}
+	o.rest = fs.Args()
+	return o, nil
 }
 
 // helpText is the usage of torno. Its two %s are the default model and the
@@ -330,9 +373,27 @@ func validFormat(format string) bool {
 	return format == headless.FormatText || format == headless.FormatJSON || format == headless.FormatStreamJSON
 }
 
-func fail(err error) int {
-	slog.Error(err.Error())
-	return 1
+// setupFail reports a failure raised after flag parsing: the result object of
+// the output format and exit 1, as headless.Fail prints it. A context a signal
+// already cancelled is not a setup error but the cancellation of the run: exit
+// 130 with the cancelled subtype, as headless.Run writes it at the end of a run
+// cancelled mid-flight.
+func setupFail(ctx context.Context, stdout io.Writer, format, prompt string, init headless.Init, err error) int {
+	if ctx.Err() != nil {
+		return headless.Run(ctx, stdout, nil, format, nil, cancelledRun, prompt, init)
+	}
+	return headless.Fail(stdout, format, err, init.Model, init.SessionID, init.SessionPath)
+}
+
+// cancelledRun is the run of a context cancelled before the agent existed: it
+// reports only the cancellation, so headless.Run writes the result and the exit
+// code of a cancelled run.
+func cancelledRun(context.Context, string) (<-chan agent.Event, error) {
+	ch := make(chan agent.Event, 1)
+	ch <- agent.TurnEnd{Reason: agent.ReasonCancelled}
+	close(ch)
+
+	return ch, nil
 }
 
 type buildOpts struct {
@@ -346,6 +407,7 @@ type buildOpts struct {
 	permMode  string // --permission-mode, "" for config
 	allow     []string
 	addDirs   []string // --add-dir values, already resolved
+	version   string   // build version, the session meta's torno value
 }
 
 // resolveAddDirs resolves every --add-dir value, or returns the usage error that

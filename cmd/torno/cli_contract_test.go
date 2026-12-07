@@ -1,9 +1,18 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"os"
+	"os/signal"
+	"path/filepath"
 	"runtime/debug"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/edunavata/torno/internal/ui/headless"
 )
@@ -75,6 +84,164 @@ func TestHelpListsAllExitCodes(t *testing.T) {
 	if strings.Contains(got, "float") || strings.Contains(got, "duration") {
 		t.Errorf("help looks like a raw flag dump:\n%s", got)
 	}
+}
+
+// TestSetupErrorPrintsResultObject checks that a failure after flag parsing is
+// reported like the end of a run: the machine-readable formats print the result
+// object and the exit code is 1.
+func TestSetupErrorPrintsResultObject(t *testing.T) {
+	home := t.TempDir()
+	setHome(t, home)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+	for _, format := range []string{headless.FormatJSON, headless.FormatStreamJSON} {
+		t.Run(format, func(t *testing.T) {
+			args := []string{"-p", "task", "--resume", "nope", "--output-format", format}
+			var stdout, stderr strings.Builder
+			if got := run(args, &stdout, &stderr); got != headless.ExitError {
+				t.Fatalf("run(%q) = %d, want %d; stderr: %s", args, got, headless.ExitError, stderr.String())
+			}
+			out := stdout.String()
+			if strings.Count(out, "\n") != 1 || !strings.HasSuffix(out, "\n") {
+				t.Fatalf("stdout = %q, want one result object line", out)
+			}
+			var res struct {
+				Type    string `json:"type"`
+				Subtype string `json:"subtype"`
+				IsError bool   `json:"is_error"`
+				Error   string `json:"error"`
+			}
+			if err := json.Unmarshal([]byte(out), &res); err != nil {
+				t.Fatalf("stdout is not a result object: %v; stdout: %q", err, out)
+			}
+			if res.Type != "result" || res.Subtype != "error_during_execution" || !res.IsError || res.Error == "" {
+				t.Errorf("result = %+v, want an error_during_execution result", res)
+			}
+		})
+	}
+}
+
+// TestSignalBeforeBuildExits130 checks the exit code of a signal that arrives
+// while setup runs: whatever it interrupted, the run reports the cancellation
+// and exits 130, not the setup error the interrupted step left behind. Every
+// setup error goes through setupFail, so the test drives it with the context of
+// a real SIGTERM.
+func TestSignalBeforeBuildExits130(t *testing.T) {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
+	defer stop()
+	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+		t.Fatalf("kill: %v", err)
+	}
+	select {
+	case <-ctx.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("SIGTERM did not cancel the context")
+	}
+
+	init := headless.Init{Model: "v/m", SessionID: "s", SessionPath: "/tmp/s.jsonl"}
+	var stdout strings.Builder
+	if got := setupFail(ctx, &stdout, headless.FormatJSON, "task", init, errors.New("state dir: boom")); got != headless.ExitCancelled {
+		t.Fatalf("cancelled setup = %d, want %d; stdout: %s", got, headless.ExitCancelled, stdout.String())
+	}
+	var res struct {
+		Type    string `json:"type"`
+		Subtype string `json:"subtype"`
+		IsError bool   `json:"is_error"`
+		Error   string `json:"error"`
+		Model   string `json:"model"`
+		Session string `json:"session_id"`
+	}
+	if err := json.Unmarshal([]byte(stdout.String()), &res); err != nil {
+		t.Fatalf("stdout is not a result object: %v; stdout: %q", err, stdout.String())
+	}
+	if res.Type != "result" || res.Subtype != "cancelled" || !res.IsError || res.Error != "cancelled" {
+		t.Errorf("result = %+v, want a cancelled result", res)
+	}
+	if res.Model != init.Model || res.Session != init.SessionID {
+		t.Errorf("result = %+v, want model %q and session %q", res, init.Model, init.SessionID)
+	}
+
+	// Without a signal the same failure is the setup error itself: exit 1.
+	var plain strings.Builder
+	if got := setupFail(context.Background(), &plain, headless.FormatJSON, "task", init, errors.New("state dir: boom")); got != headless.ExitError {
+		t.Fatalf("setup error = %d, want %d", got, headless.ExitError)
+	}
+	var errRes struct {
+		Subtype string `json:"subtype"`
+		Error   string `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(plain.String()), &errRes); err != nil {
+		t.Fatalf("stdout is not a result object: %v; stdout: %q", err, plain.String())
+	}
+	if errRes.Subtype != "error_during_execution" || errRes.Error != "state dir: boom" {
+		t.Errorf("result = %+v, want the setup error", errRes)
+	}
+}
+
+// TestUsageListsEveryRegisteredFlag keeps the hand-written usage texts in sync
+// with the flag sets: every flag that parses is a flag a user can read about.
+func TestUsageListsEveryRegisteredFlag(t *testing.T) {
+	setHome(t, t.TempDir())
+	var help strings.Builder
+	printHelp(&help)
+	var models modelsOptions
+	usages := []struct {
+		name  string
+		usage string
+		fs    *flag.FlagSet
+	}{
+		{"helpText", help.String(), newFlagSet(&options{})},
+		{"modelsUsage", modelsUsage, newModelsFlagSet(&models)},
+	}
+	for _, u := range usages {
+		t.Run(u.name, func(t *testing.T) {
+			u.fs.VisitAll(func(f *flag.Flag) {
+				if !mentionsFlag(u.usage, f.Name) {
+					t.Errorf("%s does not list -%s", u.name, f.Name)
+				}
+			})
+		})
+	}
+	if !strings.Contains(modelsUsage, "--config") {
+		t.Error("modelsUsage does not list --config")
+	}
+}
+
+// mentionsFlag reports whether a usage text lists a flag as the token "-x" for
+// a one-letter flag and "--name" otherwise, alone and not inside a longer flag
+// name (the "-v" of "--verbose" does not count as the flag -v).
+func mentionsFlag(usage, name string) bool {
+	token := "--" + name
+	if len(name) == 1 {
+		token = "-" + name
+	}
+	for i := 0; ; {
+		j := strings.Index(usage[i:], token)
+		if j < 0 {
+			return false
+		}
+		i += j
+		before, after := byte(' '), byte(' ')
+		if i > 0 {
+			before = usage[i-1]
+		}
+		if end := i + len(token); end < len(usage) {
+			after = usage[end]
+		}
+		if !flagNameChar(before) && !flagNameChar(after) {
+			return true
+		}
+		i += len(token)
+	}
+}
+
+// flagNameChar reports whether c can extend a flag name, so a token touching it
+// is part of a longer name.
+func flagNameChar(c byte) bool {
+	switch {
+	case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		return true
+	}
+	return c == '-' || c == '_'
 }
 
 // TestStrayArgumentAfterPromptIsUsageError checks the two ways a command line
