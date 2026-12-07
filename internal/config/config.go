@@ -13,6 +13,8 @@ import (
 	"strings"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/edunavata/torno/internal/netproxy"
 )
 
 //go:embed config.example.toml
@@ -32,6 +34,18 @@ type Config struct {
 	// SandboxNetwork gives the sandbox network access. User layer only.
 	Sandbox        string `toml:"sandbox"`
 	SandboxNetwork bool   `toml:"sandbox_network"`
+	// NetworkAllow is the user layer's network_allow list, as written: the
+	// destinations the sandbox may reach through torno's egress proxy. Empty or
+	// absent means no network.
+	NetworkAllow []string `toml:"network_allow"`
+	// Network is the effective policy for the proxy (T180): the user list
+	// narrowed by the project layer with Allow.And, never a union. Zero (allows
+	// nothing) when no layer set network_allow.
+	Network netproxy.Allow `toml:"-"`
+	// NetworkEnabled reports whether network through the proxy is on: the user
+	// list is non-empty and the project layer did not empty it with
+	// network_allow = []. Whether a given destination passes is Network's job.
+	NetworkEnabled bool `toml:"-"`
 	// Compaction holds the automatic history compaction settings. User layer only.
 	Compaction Compaction `toml:"compaction"`
 	// DefaultModelFromProject records that the project layer set default_model.
@@ -197,6 +211,24 @@ func decode(data []byte, c *Config, name string, project bool) error {
 	if l.MaxCost < 0 {
 		return fmt.Errorf("config %s: max_cost %v must be >= 0", name, l.MaxCost)
 	}
+	// network_allow is parsed per layer, so a bad entry names its file. The
+	// project layer may only narrow: the two lists are ANDed, never concatenated.
+	if md.IsDefined("network_allow") {
+		allow, err := parseAllow(l.NetworkAllow, name)
+		if err != nil {
+			return err
+		}
+		if project {
+			// An empty project list turns the network off; with no user list it
+			// changes nothing (the zero Allow allows nothing either way).
+			c.Network = c.Network.And(allow)
+			c.NetworkEnabled = len(c.NetworkAllow) > 0 && len(l.NetworkAllow) > 0
+		} else {
+			c.NetworkAllow = l.NetworkAllow
+			c.Network = allow
+			c.NetworkEnabled = len(l.NetworkAllow) > 0
+		}
+	}
 	c.merge(l)
 	// merge leaves max_cost alone. The user layer sets it as is; an untrusted
 	// project layer applies only when it lowers the budget (or there is none).
@@ -211,6 +243,16 @@ func decode(data []byte, c *Config, name string, project bool) error {
 		c.DefaultModelFromProject = true
 	}
 	return nil
+}
+
+// parseAllow parses one layer's network_allow list. The error names the file and
+// the offending entry (netproxy.ParseAllow's text).
+func parseAllow(entries []string, name string) (netproxy.Allow, error) {
+	a, err := netproxy.ParseAllow(entries)
+	if err != nil {
+		return netproxy.Allow{}, fmt.Errorf("config %s: %w", name, err)
+	}
+	return a, nil
 }
 
 // checkProject rejects what an untrusted project file must not set. c holds the
@@ -320,6 +362,11 @@ func (c *Config) validate() error {
 	}
 	if _, ok := c.Models[c.DefaultModel]; !ok {
 		return fmt.Errorf("config: default_model %q is not defined in [models]", c.DefaultModel)
+	}
+	// sandbox_network hands the sandbox the whole host network; network_allow
+	// routes it through the proxy. Asking for both is ambiguous.
+	if c.SandboxNetwork && len(c.NetworkAllow) > 0 {
+		return errors.New("config: sandbox_network = true and network_allow cannot be combined: keep one (network_allow for the egress proxy, sandbox_network for the full host network)")
 	}
 	for _, name := range sortedKeys(c.Providers) {
 		p := c.Providers[name]

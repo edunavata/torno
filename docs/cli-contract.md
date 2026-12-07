@@ -133,3 +133,4 @@ If `discarded` is true, the consumer drops the deltas received since the last `t
 - The keys and layers are in `internal/config/config.example.toml`, which is embedded as the defaults and is the reference.
 - Layers: defaults < `~/.config/torno/config.toml` (user, trusted) < `.torno/config.toml` (project, restricted, D-001/D-002/D-043) < flags.
 - API keys only come from environment variables.
+- `network_allow` (user layer, list of strings): destinations the sandbox may reach through torno's egress proxy. Entries are `host`, `*.suffix`, `host:port` or an IP literal, port 443 by default; empty or absent means no network. There are no default domains, and the proxy refuses local and private addresses. A project file may only narrow the list (the two are ANDed, never merged), and `network_allow = []` there turns the network off. `sandbox_network = true` with a non-empty list is a setup error. Accepted now, not yet used: the proxy is wired in T180.

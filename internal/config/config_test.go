@@ -600,3 +600,173 @@ func TestMaxCostProjectCanOnlyLower(t *testing.T) {
 		})
 	}
 }
+
+func TestNetworkAllowUser(t *testing.T) {
+	tests := []struct {
+		name, body  string
+		wantErr     string
+		wantAllow   map[string]bool // authority -> Allows
+		wantEnabled bool
+	}{
+		{"absent", "", "", map[string]bool{"github.com:443": false}, false},
+		{"empty list", "network_allow = []\n", "", map[string]bool{"github.com:443": false}, false},
+		{
+			name: "valid entries",
+			body: `network_allow = ["github.com", "*.githubusercontent.com", "example.com:8443", "203.0.113.7", "[2001:db8::1]:8443"]`,
+			wantAllow: map[string]bool{
+				"github.com:443":                true,
+				"GitHub.com:443":                true,  // hosts are lowercased
+				"api.github.com:443":            false, // a plain host matches itself only
+				"github.com:8443":               false, // port defaults to 443
+				"raw.githubusercontent.com:443": true,
+				"githubusercontent.com:443":     false, // a wildcard covers subdomains only
+				"example.com:8443":              true,
+				"example.com:443":               false,
+				"203.0.113.7:443":               true,
+				"203.0.113.7:8443":              false,
+				"[2001:db8::1]:8443":            true,
+				"evil.com:443":                  false,
+			},
+			wantEnabled: true,
+		},
+		{"bare wildcard", `network_allow = ["*"]`, `invalid network_allow entry "*"`, nil, false},
+		{"scheme", `network_allow = ["https://github.com"]`, `invalid network_allow entry "https://github.com"`, nil, false},
+		{"path", `network_allow = ["github.com/x"]`, `invalid network_allow entry "github.com/x"`, nil, false},
+		{"empty entry", `network_allow = [""]`, `invalid network_allow entry ""`, nil, false},
+		{"bad port", `network_allow = ["github.com:0"]`, `invalid network_allow entry "github.com:0"`, nil, false},
+		{"top-level wildcard", `network_allow = ["*.com"]`, `invalid network_allow entry "*.com"`, nil, false},
+		{"wrong type", `network_allow = "github.com"`, "parse config", nil, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := write(t, t.TempDir(), "u.toml", tt.body)
+			c, err := load(p, noProject)
+			if tt.wantErr != "" {
+				// The error names the file and the entry (ParseAllow's text).
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) || !strings.Contains(err.Error(), p) {
+					t.Fatalf("err = %v, want containing %q and %s", err, tt.wantErr, p)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.NetworkEnabled != tt.wantEnabled {
+				t.Errorf("NetworkEnabled = %v, want %v", c.NetworkEnabled, tt.wantEnabled)
+			}
+			for authority, want := range tt.wantAllow {
+				if got := c.Network.Allows(authority); got != want {
+					t.Errorf("Allows(%q) = %v, want %v", authority, got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestNetworkAllowProjectNarrowing(t *testing.T) {
+	tests := []struct {
+		name, user, project string
+		wantErr             string
+		wantEnabled         bool
+		wantAllow           map[string]bool
+	}{
+		{
+			"project narrows to a subset",
+			`network_allow = ["github.com", "example.com"]`,
+			`network_allow = ["github.com"]`,
+			"", true,
+			map[string]bool{"github.com:443": true, "example.com:443": false},
+		},
+		{
+			"project narrows a wildcard to one host",
+			`network_allow = ["*.example.com"]`,
+			`network_allow = ["api.example.com"]`,
+			"", true,
+			map[string]bool{"api.example.com:443": true, "other.example.com:443": false},
+		},
+		{
+			"disjoint project list adds nothing",
+			`network_allow = ["github.com"]`,
+			`network_allow = ["example.com"]`,
+			"", true,
+			map[string]bool{"github.com:443": false, "example.com:443": false},
+		},
+		{
+			"empty project list turns the network off",
+			`network_allow = ["github.com"]`,
+			`network_allow = []`,
+			"", false,
+			map[string]bool{"github.com:443": false},
+		},
+		{
+			"project list without a user list changes nothing",
+			"",
+			`network_allow = ["github.com"]`,
+			"", false,
+			map[string]bool{"github.com:443": false},
+		},
+		{
+			"user list without a project key",
+			`network_allow = ["github.com"]`,
+			"",
+			"", true,
+			map[string]bool{"github.com:443": true},
+		},
+		{
+			"no key in either layer",
+			"", "", "", false,
+			map[string]bool{"github.com:443": false},
+		},
+		{
+			"invalid project entry",
+			`network_allow = ["github.com"]`,
+			`network_allow = ["*"]`,
+			`invalid network_allow entry "*"`, false, nil,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			user := write(t, dir, "u.toml", tt.user)
+			project := write(t, dir, "p.toml", tt.project)
+			c, err := load(user, project)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) || !strings.Contains(err.Error(), project) {
+					t.Fatalf("err = %v, want containing %q and %s", err, tt.wantErr, project)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.NetworkEnabled != tt.wantEnabled {
+				t.Errorf("NetworkEnabled = %v, want %v", c.NetworkEnabled, tt.wantEnabled)
+			}
+			for authority, want := range tt.wantAllow {
+				if got := c.Network.Allows(authority); got != want {
+					t.Errorf("Allows(%q) = %v, want %v", authority, got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestSandboxNetworkConflictsWithNetworkAllow(t *testing.T) {
+	p := write(t, t.TempDir(), "u.toml", "sandbox_network = true\nnetwork_allow = [\"github.com\"]\n")
+	_, err := load(p, noProject)
+	if err == nil || !strings.Contains(err.Error(), "sandbox_network") ||
+		!strings.Contains(err.Error(), "network_allow") || !strings.Contains(err.Error(), "keep one") {
+		t.Fatalf("err = %v, want the sandbox_network/network_allow conflict", err)
+	}
+	// Each key alone is fine, and so is an empty list with sandbox_network.
+	for _, body := range []string{
+		"sandbox_network = true\n",
+		"network_allow = [\"github.com\"]\n",
+		"sandbox_network = true\nnetwork_allow = []\n",
+	} {
+		q := write(t, t.TempDir(), "u.toml", body)
+		if _, err := load(q, noProject); err != nil {
+			t.Errorf("%q: %v", body, err)
+		}
+	}
+}

@@ -22,6 +22,14 @@ max_turns = 50
 # sandbox_network = false # let the sandbox reach the network (X11 and other host
 #                         # sockets stay hidden). User layer only.
 
+# network_allow lists the hosts the sandbox may reach through torno's egress
+# proxy; empty or absent (the default) means no network. Entries: host, *.suffix,
+# host:port, or an IP literal; the port defaults to 443. No default domains: every
+# allowed domain is a way for the model to send data out. The proxy refuses local
+# and private addresses whatever the list says. User layer only, and a project
+# file may only narrow the list. Accepted but not used until the proxy is wired.
+# network_allow = ["github.com", "*.githubusercontent.com", "proxy.golang.org"]
+
 [providers.openrouter]
 base_url    = "https://openrouter.ai/api/v1"
 api_key_env = "OPENROUTER_API_KEY"
