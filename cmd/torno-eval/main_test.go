@@ -765,6 +765,36 @@ func TestRunPassesDefaultTornoArgs(t *testing.T) {
 	}
 }
 
+// TestDefaultTornoArgsAllowAskScript checks that the eval defaults let the
+// stdin-prompt scenario run the script it just wrote, and that the rule stays
+// as narrow as ask.sh (D-029).
+func TestDefaultTornoArgsAllowAskScript(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		want bool
+	}{
+		{"allow ask.sh", []string{"--allow", "Bash(bash ask.sh *)"}, true},
+		{"acceptEdits", []string{"--permission-mode", "acceptEdits"}, true},
+		{"no Bash(bash *)", []string{"Bash(bash *)"}, false},
+		{"no Bash(*)", []string{"Bash(*)"}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := consecutive(defaultTornoArgs, tt.args)
+			if tt.want {
+				if !got {
+					t.Errorf("defaultTornoArgs = %q, want it to contain the pair %q", defaultTornoArgs, tt.args)
+				}
+				return
+			}
+			if got {
+				t.Errorf("defaultTornoArgs = %q, want it to contain no entry %q", defaultTornoArgs, tt.args[0])
+			}
+		})
+	}
+}
+
 // TestDefaultJSONLPath checks the results file of a run that was not given
 // --jsonl, and that its directory is created before the file is written.
 func TestDefaultJSONLPath(t *testing.T) {
@@ -1361,6 +1391,20 @@ func writeFile(t *testing.T, path, content string) {
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// consecutive reports whether args contains want as a run of consecutive
+// entries.
+func consecutive(args, want []string) bool {
+	if len(want) == 0 {
+		return true
+	}
+	for i := 0; i+len(want) <= len(args); i++ {
+		if slices.Equal(args[i:i+len(want)], want) {
+			return true
+		}
+	}
+	return false
 }
 
 // readLines returns the non-empty trimmed lines of path.

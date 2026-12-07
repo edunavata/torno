@@ -59,11 +59,14 @@ const (
 
 // defaultTornoArgs are the arguments a run passes to torno when no --torno-arg
 // was given: the harness is unattended, so a scenario must be allowed to edit
-// its files and to run the Go toolchain without asking.
+// its files and to run the Go toolchain without asking. The stdin-prompt
+// scenario checks its fix to ask.sh by running it, so the eval defaults also
+// allow that one script, and nothing wider (D-029).
 var defaultTornoArgs = []string{
 	"--permission-mode", "acceptEdits",
 	"--allow", "Bash(go *)",
 	"--allow", "Bash(gofmt *)",
+	"--allow", "Bash(bash ask.sh *)",
 }
 
 // options is the parsed command line of one harness run.
