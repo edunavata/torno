@@ -197,9 +197,9 @@ TestParse` 3 (1).
 - Non-denial tool errors rose in eval, 3.85 to 8.50 per 100 tool calls (62 to 341), but
   most of the rise is task outcome, not tool breakage: 123 test-or-build-output and 109
   exit-code-only, from the harder scenarios imported after the milestone. The tool-level
-  part of the rise is 40 old_string-not-found and 33 read-before-write, and 33 of those 33
-  are on `/tmp` scratch paths (18 write, 15 edit), i.e. the same outside-cwd scratch
-  pattern.
+  part of the rise is 40 old_string-not-found and 33 read-before-write; `<tmp>` is the
+  eval working directory `/tmp/torno-eval-*`, so those 33 errors were on real project
+  files, not on `/tmp` scratch paths (correction added in T163, see "Milestone F").
 - Run-task, the column that is not a benchmark, is flat on errors (3.16 to 3.20 per 100
   tool calls, 209 to 18) with read-before-write down (94 to 5, 1.42 to 0.89 per 100) and
   exit-code-only still the largest class (1.60 per 100). The read-before-write gate works;
@@ -213,12 +213,139 @@ TestParse` 3 (1).
   it: 1275 of 3926 eval turns (32.5%) come after the first green `go test`/`make check`,
   against 305 of 1499 (20.3%) in BEFORE, with p90 11 to 13. Wasted turns are the metric
   the milestone did not move.
-- Worth a task: the outside-cwd scratch write. 21 eval denials and 33 errors (40
-  old_string-not-found on `<tmp>` included) come from the model writing verification files
-  into `/tmp` instead of a writable path inside the cwd; either give eval sandboxes a
-  scratch dir inside the working directory or teach the prompt where scratch files are
-  allowed.
+- Worth a task: the outside-cwd scratch write. 21 eval denials and 20 bash `No such file
+  or directory` errors on vanished `/tmp` paths (`cd` 12, `cp` 8) come from the model
+  writing verification files into `/tmp` instead of a writable path inside the cwd; either
+  give eval sandboxes a scratch dir inside the working directory or teach the prompt where
+  scratch files are allowed.
 - Worth a task: check the eval scenario set before repeating this measurement. AFTER eval
   is a different and harder mix (356 sessions, Exercism scenarios) than BEFORE (134,
   `dedupe.go`-style), so the eval error rate compares task difficulty as much as harness
   behaviour; a scenario-pinned rerun of the two periods would separate them.
+
+## Milestone F: before and after (T163)
+
+Measurement only. Numbers by `docs/ideas/logstats/friction.py`, which reuses impact.py's
+normalisation, denial texts and error classes and aftergreen.py's strict green rule. Rerun
+from the repository root:
+
+    python3 -I docs/ideas/logstats/friction.py <t162-full.jsonl> <t162-sit.jsonl> <t162-sit3.jsonl>
+
+Periods: AFTER (pre-F) is the eval baseline of this doc, frozen as in §1 (same snapshot
+2026-12-07T19:40:00Z, session set stopped at the newest first record it reports,
+2026-12-07T19:37:17Z). FRICTION is the T162 re-eval of milestone F: the 68 eval sessions
+(75 result rows minus the 7 setup failures with `turns` 0) listed in the three result
+files, run against the milestone F tree at `06d59b4` (T156, T157, T160, T161; `torno
+v0.1.1-0.20261207211309-06d59b4`). The model mix differs, so the rows
+are the two models present in both periods, `deepseek/deepseek-v4.1-flash` (`coder`) and
+`z-ai/glm-5.3-flash` (`glm-flash`), plus an all-models row per period.
+
+### 8. Tool calls, denials and non-denial errors
+
+Per 100 tool calls.
+
+| period | model | sessions | tool calls | denials | /100 | writes outside cwd | errors | /100 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| AFTER | deepseek/deepseek-v4.1-flash | 94 | 968 | 6 | 0.62 | 4 | 22 | 2.27 |
+| AFTER | z-ai/glm-5.3-flash | 94 | 809 | 3 | 0.37 | 3 | 94 | 11.62 |
+| AFTER | all models | 356 | 4033 | 24 | 0.60 | 22 | 341 | 8.46 |
+| FRICTION | deepseek/deepseek-v4.1-flash | 30 | 320 | 0 | 0.00 | 0 | 6 | 1.88 |
+| FRICTION | z-ai/glm-5.3-flash | 30 | 327 | 0 | 0.00 | 0 | 39 | 11.93 |
+| FRICTION | all models | 68 | 846 | 0 | 0.00 | 0 | 60 | 7.09 |
+
+### 9. Error classes and retry behaviour
+
+Per 100 tool calls in parentheses. `bash no such file` is a bash error line carrying both
+a `/tmp` path and `No such file or directory`; `whitespace-tolerant edits` are edit
+results whose text contains `whitespace-tolerant match`.
+
+| period | model | old_string not found | read-before-write | changed on disk | bash no such file (/tmp) | whitespace-tolerant edits |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| AFTER | deepseek/deepseek-v4.1-flash | 1 (0.10) | 7 (0.72) | 0 (0.00) | 1 (0.10) | 0 (0.00) |
+| AFTER | z-ai/glm-5.3-flash | 10 (1.24) | 21 (2.60) | 1 (0.12) | 20 (2.47) | 0 (0.00) |
+| AFTER | all models | 40 (0.99) | 33 (0.82) | 6 (0.15) | 30 (0.74) | 0 (0.00) |
+| FRICTION | deepseek/deepseek-v4.1-flash | 0 (0.00) | 2 (0.62) | 0 (0.00) | 0 (0.00) | 0 (0.00) |
+| FRICTION | z-ai/glm-5.3-flash | 1 (0.31) | 8 (2.45) | 1 (0.31) | 1 (0.31) | 0 (0.00) |
+| FRICTION | all models | 1 (0.12) | 10 (1.18) | 1 (0.12) | 1 (0.12) | 1 (0.12) |
+
+Retry: for every `old_string not found`, the next edit of the same file; for every
+read-before-write error, the next edit or write of the same file, split by whether a read
+of that file happened in between.
+
+| period | model | old_string errors | next edit, same file | of those, succeeded | read-before-write errors | succeeded without a read | needed a read first | retried, failed | no further edit/write |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| AFTER | deepseek/deepseek-v4.1-flash | 1 | 1 | 100.0% | 7 | 0 | 3 | 4 | 0 |
+| AFTER | z-ai/glm-5.3-flash | 10 | 9 | 66.7% | 21 | 2 | 19 | 0 | 0 |
+| AFTER | all models | 40 | 37 | 51.4% | 33 | 2 | 27 | 4 | 0 |
+| FRICTION | deepseek/deepseek-v4.1-flash | 0 | 0 | – | 2 | 1 | 1 | 0 | 0 |
+| FRICTION | z-ai/glm-5.3-flash | 1 | 1 | 100.0% | 8 | 8 | 0 | 0 | 0 |
+| FRICTION | all models | 1 | 1 | 100.0% | 10 | 9 | 1 | 0 | 0 |
+
+### 10. Strict turns after green
+
+Strict rule of aftergreen.py (the loose rule of internal/eval/green.go is §4). Share is
+turns after green over the period's turns.
+
+| period | model | sessions | reached green | turns | turns after green | share | median | p90 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| AFTER | deepseek/deepseek-v4.1-flash | 94 | 54 (57.4%) | 844 | 156 | 18.5 | 2 | 7 |
+| AFTER | z-ai/glm-5.3-flash | 94 | 37 (39.4%) | 857 | 108 | 12.6 | 1 | 13 |
+| AFTER | all models | 356 | 176 (49.4%) | 3950 | 631 | 16.0 | 2 | 9 |
+| FRICTION | deepseek/deepseek-v4.1-flash | 30 | 20 (66.7%) | 287 | 79 | 27.5 | 2 | 8 |
+| FRICTION | z-ai/glm-5.3-flash | 30 | 21 (70.0%) | 327 | 61 | 18.7 | 1 | 4 |
+| FRICTION | all models | 68 | 44 (64.7%) | 793 | 165 | 20.8 | 2 | 14 |
+
+### 11. Pass rate and cost per passed run
+
+From the T162 result files (FRICTION). The v0.1.0 row quotes docs/eval.md (T142) for the
+same models; those numbers are not recomputed here.
+
+| period | model | runs | passed | pass rate | total cost ($) | cost per passed run ($) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| FRICTION | deepseek/deepseek-v4.1-flash | 30 | 29 | 96.7% | 0.2511 | 0.0087 |
+| FRICTION | z-ai/glm-5.3-flash | 30 | 28 | 93.3% | 0.2257 | 0.0081 |
+| v0.1.0 (docs/eval.md) | coder (deepseek-v4.1-flash) | 49 | 46 | 93.9% | 0.3850 | 0.0084 |
+| v0.1.0 (docs/eval.md) | glm-flash (glm-5.3-flash) | 49 | 47 | 95.9% | 0.2352 | 0.0050 |
+
+### Caveats
+
+- Sample size and single run per scenario: FRICTION is 30 sessions per model (27 scenarios
+  once each, plus the three stream-idle-timeout variants of T161), AFTER is 94 sessions
+  per model but from many replays of the same scenarios. Pass rates carry one run per
+  scenario and no confidence interval.
+- The AFTER number of tool calls is 4033 here, not §1's 4011: the log directory kept
+  receiving records after §1 was written, so the same snapshot and session set now hold 22
+  more tool results and 24 more turns. §2's denials (24) and errors (341) and §7's classes
+  are reproduced exactly.
+- FRICTION setup failures (7 result rows with `turns` 0, models explorer, qwen and gemini)
+  are skipped; the two compared models have none.
+- Non-denial errors include the task outcome (failing tests are a tool error), so the error
+  rate per model measures the scenarios as much as the harness.
+- The strict green rule marks a `go test` printing `no test files` or a masked failure as
+  not green, which is why the reached-green shares here are below §4's loose numbers.
+
+### Findings
+
+- Denials and writes outside the working directory collapsed: AFTER 6 (deepseek) and 3
+  (glm), FRICTION 0 and 0; the all-models row moves from 24 denials, 22 of them write/edit
+  outside the cwd, to 0.
+- The vanished-`/tmp` bash errors are gone: 20 for glm and 30 overall in AFTER, 1 and 1 in
+  FRICTION (F1).
+- `old_string not found` fell from 10 to 1 (glm) and 40 to 1 (all), and the single FRICTION
+  one was retried with the next edit of the same file succeeding, against 51.4% in AFTER
+  (F2). One whitespace-tolerant edit was applied in FRICTION; neither of the two models
+  hit one.
+- read-before-write fell from 21 to 8 (glm) and 33 to 10 (all), and the retry no longer
+  needs a read: 9 of the 10 FRICTION errors are followed directly by a successful edit or
+  write of the same file, against 2 of 33 in AFTER (F3, T157).
+- The non-denial error rate is flat for glm (11.62 to 11.93 per 100 tool calls) and down
+  for deepseek (2.27 to 1.88); the rest of the all-models drop, 8.46 to 7.09, is the
+  vanished-`/tmp` errors and tool friction, not the tests.
+- Strict turns after green went the wrong way: 16.0% to 20.8% of turns, deepseek 18.5 to
+  27.5 and glm 12.6 to 18.7, p90 9 to 14. More sessions reach a real green (49.4% to
+  64.7%), but the waste after it is untouched (F5 is measured, not fixed).
+- Pass rate is 96.7% for deepseek (v0.1.0: 93.9%) and 93.3% for glm (v0.1.0: 95.9%), on one
+  run per scenario; cost per passed run is $0.0087 (was $0.0084) and $0.0081 (was $0.0050),
+  so glm is no longer the cheaper model per pass.
+- The milestone moved the tool friction it targeted (F1, F2, F3) and left the post-green
+  turns, the metric of F5, where it was.
