@@ -17,14 +17,28 @@ import (
 // permission.protectedSegments (internal/permission/permission.go); keep in sync.
 var protectedPaths = []string{".git", ".torno", ".claude", "AGENTS.md", "CLAUDE.md", ".envrc", ".github/workflows", ".vscode"}
 
-// goCache is where the Go build cache lives inside the sandbox: the host one is read-only there.
-const goCache = "/tmp/torno-go-build"
+// fallbackGoCache is the Go build cache inside the private /tmp, used when the
+// host cache directory cannot be created: it does not persist between commands.
+const fallbackGoCache = "/tmp/torno-go-build"
+
+// resolvConf is the resolver file bound back when the network is shared and
+// runDir the tmpfs it must live under to need that. Variables so a test can
+// point them elsewhere.
+var (
+	resolvConf = "/etc/resolv.conf"
+	runDir     = "/run"
+)
+
+// socketEnv are the variables that name host sockets: stripped inside the sandbox only.
+var socketEnv = []string{"DBUS_SESSION_BUS_ADDRESS", "SSH_AUTH_SOCK", "GPG_AGENT_INFO", "XDG_RUNTIME_DIR", "DISPLAY", "WAYLAND_DISPLAY"}
 
 // Bwrap runs commands like Local, inside a bubblewrap sandbox: the file system
-// is read-only except Root and /tmp, $HOME is an empty read-only tmpfs except
-// Root, the ReadDirs, the Go directories and the git directories of a worktree,
-// protected paths under Root stay read-only, and there is no network unless
-// Network is set.
+// is read-only except Root, /run is an empty tmpfs (no host sockets: D-Bus,
+// Docker) and /tmp is a private tmpfs per command, $HOME is an empty read-only
+// tmpfs except Root, the ReadDirs, the Go directories and the git directories
+// of a worktree, protected paths under Root stay read-only, and there is no
+// network unless Network is set. The Go build cache is a host directory under
+// the user cache dir, writable. The socket environment variables are stripped.
 type Bwrap struct {
 	Strip    []string // as Local.Strip
 	Root     string   // writable directory, normally the working directory
@@ -66,7 +80,8 @@ func (b Bwrap) Run(ctx context.Context, c Cmd) (Result, error) {
 	if path == "" {
 		path = hostPath
 	}
-	fs, err := bwrapArgs(home, root, path, b.ReadDirs)
+	cache := hostGoCache()
+	fs, err := bwrapArgs(home, root, path, b.ReadDirs, b.Network, cache)
 	if err != nil {
 		return Result{}, err
 	}
@@ -79,11 +94,29 @@ func (b Bwrap) Run(ctx context.Context, c Cmd) (Result, error) {
 	// Runs through Local (bash -c "exec bwrap ..."), so the process group,
 	// timeout, output cap and env handling stay in one place.
 	c.Command = "exec bwrap " + strings.Join(quoted, " ")
-	c.Env = append([]string{"GOCACHE=" + goCache}, c.Env...)
+	if cache == "" {
+		cache = fallbackGoCache
+	}
+	c.Env = append([]string{"GOCACHE=" + cache}, c.Env...)
 	if path != hostPath {
 		c.Env = append(c.Env, "PATH="+path)
 	}
-	return Local{Strip: b.Strip}.Run(ctx, c)
+	return Local{Strip: append(append([]string(nil), b.Strip...), socketEnv...)}.Run(ctx, c)
+}
+
+// hostGoCache returns the host directory of the Go build cache,
+// <user cache dir>/torno/go-build, created if missing, or "" when it cannot be
+// (the sandbox then uses a cache in its private /tmp).
+func hostGoCache() string {
+	base, err := os.UserCacheDir()
+	if err != nil || !filepath.IsAbs(base) {
+		return ""
+	}
+	dir := filepath.Join(base, "torno", "go-build")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return ""
+	}
+	return dir
 }
 
 // goBinPath returns path with the bin directory of goRoot prepended, so the
@@ -124,13 +157,27 @@ func bwrapHome() (string, error) {
 }
 
 // bwrapArgs returns the file system arguments of the sandbox: the whole host
-// read-only, /dev and /proc, /tmp writable, and, when home is a usable
-// directory, an empty read-only tmpfs over home with root, the extra
-// read-only directories and the protected paths re-exposed. home is the
-// resolved $HOME ("" disables the mask), root the resolved writable root,
-// path the PATH value and readDirs the extra read-only directories.
-func bwrapArgs(home, root, path string, readDirs []string) ([]string, error) {
-	args := []string{"--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--bind", "/tmp", "/tmp"}
+// read-only, /dev and /proc, an empty tmpfs over /run (and /var/run when it is
+// a real directory), a private tmpfs over /tmp, and, when home is a usable
+// directory, an empty read-only tmpfs over home with root, the extra read-only
+// directories and the protected paths re-exposed. Every bind whose destination
+// is under /run, /tmp or home comes after the tmpfs it lands in, so bwrap
+// creates its mount point inside it. home is the resolved $HOME ("" disables
+// the mask), root the resolved writable root, path the PATH value and readDirs
+// the extra read-only directories. With network, the file /etc/resolv.conf
+// resolves to is bound back when it lives under /run. goCache, when not empty,
+// is the host Go build cache directory, bound writable at its own path.
+func bwrapArgs(home, root, path string, readDirs []string, network bool, goCache string) ([]string, error) {
+	args := []string{"--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/run"}
+	if fi, err := os.Lstat("/var/run"); err == nil && fi.IsDir() {
+		args = append(args, "--tmpfs", "/var/run")
+	}
+	if network {
+		if target, err := filepath.EvalSymlinks(resolvConf); err == nil && within(runDir, target) {
+			args = append(args, "--ro-bind", target, target)
+		}
+	}
+	args = append(args, "--tmpfs", "/tmp")
 	mask := home != "" && home != root
 	if mask {
 		if fi, err := os.Lstat(home); err != nil || !fi.IsDir() {
@@ -139,13 +186,15 @@ func bwrapArgs(home, root, path string, readDirs []string) ([]string, error) {
 	}
 	if mask {
 		args = append(args, "--tmpfs", home)
-		binds, err := extraDirs(home, root, path, readDirs)
-		if err != nil {
-			return nil, err
-		}
-		for _, b := range binds {
-			args = append(args, "--ro-bind", b.src, b.dest)
-		}
+	} else {
+		home = ""
+	}
+	binds, err := extraDirs(home, root, path, readDirs)
+	if err != nil {
+		return nil, err
+	}
+	for _, b := range binds {
+		args = append(args, "--ro-bind", b.src, b.dest)
 	}
 	args = append(args, "--bind", root, root)
 	for _, p := range protectedPaths {
@@ -153,6 +202,9 @@ func bwrapArgs(home, root, path string, readDirs []string) ([]string, error) {
 		if _, err := os.Lstat(p); err == nil {
 			args = append(args, "--ro-bind", p, p)
 		}
+	}
+	if goCache != "" && !within(root, goCache) {
+		args = append(args, "--bind", goCache, goCache)
 	}
 	if mask {
 		// Last: bwrap creates the mount points of the binds above inside the
@@ -170,8 +222,9 @@ type bind struct {
 
 // extraDirs returns the read-only binds that re-expose part of a masked home:
 // the readDirs, the PATH entries and the git directories of root, resolved,
-// deduplicated and sorted, keeping only the entries under home and outside
-// root (the others are already visible or already writable).
+// deduplicated and sorted, keeping only the entries under home (when not "")
+// or under /tmp, and outside root (the others are already visible or already
+// writable).
 func extraDirs(home, root, path string, readDirs []string) ([]bind, error) {
 	var entries []string
 	for _, d := range readDirs {
@@ -194,7 +247,7 @@ func extraDirs(home, root, path string, readDirs []string) ([]bind, error) {
 		if err != nil {
 			continue
 		}
-		if !within(home, src) || src == home || within(root, src) {
+		if !(within(home, src) && src != home || within("/tmp", src) && src != "/tmp") || within(root, src) {
 			continue
 		}
 		key := src + "\x00" + dest

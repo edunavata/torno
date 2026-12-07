@@ -109,11 +109,13 @@ flowchart TD
 - **The sandbox** (`shell/bwrap_linux.go`):
   - Host `/` is read-only; `/dev` and `/proc` are fresh.
   - The working directory is writable, with its protected paths re-bound read-only.
-  - `/tmp` is the host's and writable → private (D-031).
+  - `/run` (and `/var/run`, when it is a real directory) is an empty tmpfs: no host sockets (user D-Bus, Docker). With `sandbox_network = true`, the file `/etc/resolv.conf` resolves to is bound back read-only when it lives under `/run`.
+  - `/tmp` is a private tmpfs per command; the working directory and any `--add-dir` under `/tmp` are bound back after it.
+  - The Go build cache is a host directory, `<user cache dir>/torno/go-build`, writable and bound at its own path (`GOCACHE` points to it). Without it, the cache lives in the private `/tmp` and does not persist.
+  - `DBUS_SESSION_BUS_ADDRESS`, `SSH_AUTH_SOCK`, `GPG_AGENT_INFO`, `XDG_RUNTIME_DIR`, `DISPLAY` and `WAYLAND_DISPLAY` are removed from the sandbox environment (D-031).
   - `$HOME` is an empty tmpfs except the working directory, `--add-dir`, GOROOT/GOMODCACHE, worktree git dirs and PATH entries (D-028).
   - `--unshare-all`, with `--share-net` only when `sandbox_network = true`.
   - `--new-session` and `--die-with-parent`.
-  - Everything under `/run` is reachable today, including the user D-Bus and `/run/docker.sock`. This is a known escape, fixed by T119 (D-031).
   - The run-task gate, close-task and the pre-push hook run `make check` on the host (→ `torno sandbox --`, D-044).
 - **Without usable bwrap,** torno refuses to start unless the user config says `sandbox = "off"` (D-016).
 - → D-030 replaces modes with profiles (`plan`, `ask`, `edit`): in `plan` and `edit`, bash runs inside the sandbox without asking, and the parser keeps only rule matching, compound splitting and the `ask` read-only list.

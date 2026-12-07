@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -76,7 +77,7 @@ func TestBwrapWrites(t *testing.T) {
 		want    int
 	}{
 		{"root", "echo x > " + filepath.Join(root, "f"), 0},
-		{"tmp", "echo x > " + tmpFile, 0},
+		{"private tmp", "echo x > " + tmpFile, 0},
 		{"home", "echo x > " + homeFile, 1},
 		{"git file", "echo x > " + filepath.Join(root, ".git", "f"), 1},
 		{"git dir", "mkdir " + filepath.Join(root, ".git", "d"), 1},
@@ -88,15 +89,13 @@ func TestBwrapWrites(t *testing.T) {
 			}
 		})
 	}
-	for _, p := range []string{homeFile, filepath.Join(root, ".git", "f")} {
+	for _, p := range []string{homeFile, tmpFile, filepath.Join(root, ".git", "f")} {
 		if _, err := os.Stat(p); err == nil {
 			t.Fatalf("%s was written", p)
 		}
 	}
-	for _, p := range []string{tmpFile, filepath.Join(root, "f")} {
-		if _, err := os.Stat(p); err != nil {
-			t.Fatalf("write not visible: %v", err)
-		}
+	if _, err := os.Stat(filepath.Join(root, "f")); err != nil {
+		t.Fatalf("write not visible: %v", err)
 	}
 }
 
@@ -188,8 +187,10 @@ func TestBwrapEnv(t *testing.T) {
 	for k, v := range map[string]string{"FOO_KEY": "s1", "gh_token": "s2", "PGPASSWORD": "s3", "KEEP_ME": "ok", "GOCACHE": "/host/cache"} {
 		t.Setenv(k, v)
 	}
+	cache := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cache)
 	res := bwrapRun(t, t.TempDir(), `echo "[$FOO_KEY|$gh_token|$PGPASSWORD|$KEEP_ME|$GOCACHE]"`, false)
-	if got, want := strings.TrimSpace(res.Output), "[|||ok|/tmp/torno-go-build]"; got != want {
+	if got, want := strings.TrimSpace(res.Output), "[|||ok|"+cache+"/torno/go-build]"; got != want {
 		t.Fatalf("got %q want %q", got, want)
 	}
 }
@@ -206,6 +207,7 @@ func TestBwrapHidesHome(t *testing.T) {
 	needBwrap(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", t.TempDir()) // else the cache mount point shows up in home
 	root := t.TempDir()
 	secret := filepath.Join(home, "secret.txt")
 	writeFile(t, secret, "topsecret\n")
@@ -471,9 +473,22 @@ func TestBwrapMountArgs(t *testing.T) {
 				t.Fatalf("docs not readable: %v", args)
 			}
 		}},
-		{"read dir outside home", home, []string{outside}, "", func(t *testing.T, args []string) {
-			if indexOf(args, "--ro-bind", outside, outside) >= 0 {
-				t.Fatalf("outside bound: %v", args)
+		{"read dir under tmp outside home", home, []string{outside}, "", func(t *testing.T, args []string) {
+			// base is under /tmp, which is a private tmpfs: it must be bound back.
+			tmp := indexOf(args, "--tmpfs", "/tmp")
+			bind := indexOf(args, "--ro-bind", outside, outside)
+			if tmp < 0 || bind < tmp {
+				t.Fatalf("outside not re-bound after the /tmp tmpfs: %v", args)
+			}
+		}},
+		{"read dir outside home and tmp", home, []string{"/usr"}, "", func(t *testing.T, args []string) {
+			if indexOf(args, "--ro-bind", "/usr", "/usr") >= 0 {
+				t.Fatalf("/usr bound: %v", args)
+			}
+		}},
+		{"run is a tmpfs", home, nil, "", func(t *testing.T, args []string) {
+			if indexOf(args, "--tmpfs", "/run") < 0 || indexOf(args, "--ro-bind", "/", "/") != 0 {
+				t.Fatalf("run not masked: %v", args)
 			}
 		}},
 		{"read dir inside root skipped", home, []string{sub}, "", func(t *testing.T, args []string) {
@@ -498,7 +513,7 @@ func TestBwrapMountArgs(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			args, err := bwrapArgs(tt.home, root, tt.path, tt.readDirs)
+			args, err := bwrapArgs(tt.home, root, tt.path, tt.readDirs, false, "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -506,7 +521,138 @@ func TestBwrapMountArgs(t *testing.T) {
 		})
 	}
 
-	if _, err := bwrapArgs(home, root, "", []string{"relative"}); err == nil {
+	if _, err := bwrapArgs(home, root, "", []string{"relative"}, false, ""); err == nil {
 		t.Fatal("relative read dir: want error")
+	}
+}
+
+func TestBwrapHidesRun(t *testing.T) {
+	needBwrap(t)
+	uid := os.Getuid()
+	cmd := fmt.Sprintf(`echo "user=[$(ls -A /run/user/%d 2>/dev/null)]"; for p in /run/docker.sock /run/dbus; do [ -e $p ] && echo "present $p"; done; echo done`, uid)
+	res := bwrapRun(t, t.TempDir(), cmd, false)
+	if got, want := res.Output, "user=[]\ndone\n"; got != want {
+		t.Fatalf("got %q want %q", got, want)
+	}
+}
+
+func TestBwrapStripsSocketEnv(t *testing.T) {
+	needBwrap(t)
+	var cmd string
+	for _, k := range socketEnv {
+		t.Setenv(k, "/host/socket")
+		cmd += fmt.Sprintf("printf '[%%s]' \"${%s-unset}\"; ", k)
+	}
+	res := bwrapRun(t, t.TempDir(), cmd, false)
+	if want := strings.Repeat("[unset]", len(socketEnv)); res.Output != want {
+		t.Fatalf("got %q want %q", res.Output, want)
+	}
+	// Local, with the sandbox off, keeps them.
+	local, err := Local{}.Run(context.Background(), Cmd{Command: `printf '%s' "$SSH_AUTH_SOCK"`})
+	if err != nil || local.Output != "/host/socket" {
+		t.Fatalf("local: %+v, %v", local, err)
+	}
+}
+
+func TestBwrapPrivateTmp(t *testing.T) {
+	needBwrap(t)
+	hostFile := filepath.Join(os.TempDir(), fmt.Sprintf("torno-private-%d", os.Getpid()))
+	writeFile(t, hostFile, "host\n")
+	defer os.Remove(hostFile)
+	root := t.TempDir()
+	docs := t.TempDir()
+	writeFile(t, filepath.Join(docs, "a.txt"), "hello\n")
+
+	tests := []struct {
+		name    string
+		command string
+		want    int
+		out     string
+	}{
+		{"host tmp file hidden", "cat " + hostFile, 1, ""},
+		{"tmp writable", "echo x > /tmp/f && cat /tmp/f", 0, "x\n"},
+		{"root under tmp writable", "echo x > " + filepath.Join(root, "f"), 0, ""},
+		{"add-dir under tmp readable", "cat " + filepath.Join(docs, "a.txt"), 0, "hello\n"},
+		{"add-dir under tmp read-only", "echo x > " + filepath.Join(docs, "b.txt"), 1, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := bwrapRunDirs(t, root, []string{docs}, tt.command)
+			if got.ExitCode != tt.want || (tt.out != "" && got.Output != tt.out) {
+				t.Fatalf("got %+v, want exit %d out %q", got, tt.want, tt.out)
+			}
+		})
+	}
+	if _, err := os.Stat("/tmp/f"); err == nil {
+		t.Fatal("sandbox wrote the host /tmp")
+	}
+}
+
+func TestBwrapGoCachePersists(t *testing.T) {
+	needBwrap(t)
+	cache := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cache)
+	root := t.TempDir()
+	want := filepath.Join(cache, "torno", "go-build")
+
+	if got := bwrapRun(t, root, `echo "$GOCACHE"`, false); strings.TrimSpace(got.Output) != want {
+		t.Fatalf("GOCACHE %q, want %q", got.Output, want)
+	}
+	if got := bwrapRun(t, root, `echo cached > "$GOCACHE/probe"`, false); got.ExitCode != 0 {
+		t.Fatalf("write cache: %+v", got)
+	}
+	if got := bwrapRun(t, root, `cat "$GOCACHE/probe"`, false); got.Output != "cached\n" {
+		t.Fatalf("second run: %+v", got)
+	}
+}
+
+func TestBwrapArgsResolv(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "resolv.conf")
+	writeFile(t, target, "nameserver 127.0.0.1\n")
+	link := filepath.Join(t.TempDir(), "resolv.conf")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(t.TempDir(), "resolv.conf")
+	writeFile(t, other, "nameserver 127.0.0.1\n")
+	oldResolv, oldRun := resolvConf, runDir
+	defer func() { resolvConf, runDir = oldResolv, oldRun }()
+	runDir = dir
+
+	idx := func(args []string, want ...string) int {
+		for i := 0; i+len(want) <= len(args); i++ {
+			if slices.Equal(args[i:i+len(want)], want) {
+				return i
+			}
+		}
+		return -1
+	}
+	tests := []struct {
+		name    string
+		resolv  string
+		network bool
+		want    bool
+	}{
+		{"network, target under run", link, true, true},
+		{"no network", link, false, false},
+		{"network, target outside run", other, true, false},
+		{"network, missing file", filepath.Join(t.TempDir(), "none"), true, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resolvConf = tt.resolv
+			args, err := bwrapArgs("", t.TempDir(), "", nil, tt.network, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			bind := idx(args, "--ro-bind", target, target)
+			if (bind >= 0) != tt.want {
+				t.Fatalf("ro-bind present=%v, want %v: %v", bind >= 0, tt.want, args)
+			}
+			if tt.want && bind < idx(args, "--tmpfs", "/run") {
+				t.Fatalf("resolv bind before the /run tmpfs: %v", args)
+			}
+		})
 	}
 }

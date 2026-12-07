@@ -105,9 +105,6 @@ Every event (`TextDelta`, `ToolCallStart`, `ToolResult`, `UsageUpdate`, `Compact
 
 ## Permissions & sandbox
 
-> [!CAUTION]
-> Known issue until T119: the bash sandbox does not hide host sockets under `/run`. A command, or a test the model wrote and `go test` runs, can reach the user D-Bus or the Docker socket and act outside the sandbox (root, if you are in the `docker` group). It also shares `/tmp` with the host (D-031). Do not run torno with write permissions before T119 lands.
-
 Permission model v2 (profiles `plan`/`ask`/`edit` over the sandbox, D-030) is planned in [docs/plan-core-polish.md](docs/plan-core-polish.md). Until then:
 
 > [!WARNING]

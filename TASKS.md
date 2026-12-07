@@ -191,14 +191,14 @@ T66 was split into T117 (`outline`) and T118 (`read` with `symbol`), both done. 
 
 ## P. Core polish (docs/plan-core-polish.md)
 
-> **BLOCK (Edu, 2026-12-07): until T119 is on main, do not launch `scripts/run-task.sh`, `torno-eval`, or `torno -p` with write permissions (`acceptEdits`, `bypass`, or any `--allow 'Bash(...)'` that runs code).** The bash sandbox reaches host sockets under `/run` (user D-Bus, Docker: D-031). The gate stays sandboxed only after T147–T148 (D-044).
+> T119 is on main: run-task, torno-eval and torno -p are unblocked. Until T148, the make check gate still runs outside the sandbox (D-044): review diffs before closing.
 
 Executors (Edu): Sonnet writes code only in T119, T128, T131, T134, T140, T143 and T144. Every other task goes through `scripts/run-task.sh --model coder` on `torno-stable`, with spec, diff review and close by the orchestrator. A task torno fails twice goes to Sonnet, with the reason logged in docs/decisions.md.
 
 Goals, paths, done criteria, risk, executor and turns per task are in docs/plan-core-polish.md §4. Decisions D-030 to D-044 (D-030, D-038 and D-041 accepted by Edu on 2026-12-07).
 
 Wave 0, security:
-* [ ] T119 shell: tmpfs over all of /run (D-Bus, Docker escapes), private /tmp, socket env stripped (D-031). N2, Sonnet.
+* [x] T119 shell: tmpfs over all of /run (D-Bus, Docker escapes), private /tmp, socket env stripped (D-031). N2, Sonnet.
 * [ ] T147 cmd/torno: `torno sandbox -- CMD` runs one command in the sandbox without network (D-044, after T119). N2, torno.
 * [ ] T148 scripts+hook: run-task gate, close-task and pre-push run `torno-stable sandbox -- make check` (D-044, after T147). N2, torno.
 
