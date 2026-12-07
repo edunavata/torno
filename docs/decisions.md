@@ -207,8 +207,8 @@ One entry per decision: date, task, context, decision, alternatives, why, revers
 - Known limits: the rest of the host stays readable (/etc, /run/user sockets, /tmp, other mounts); `~/.gitconfig` and `~/.config/go/env` are not visible; a toolchain installed elsewhere under $HOME is not visible; the gate of `run-task.sh` runs outside any sandbox. Differs from Codex and Claude Code, which read everything.
 - Reversible: yes. Drop the mask, or add a user-config option, without touching the checker.
 
-## D-029 2026-12-06 T115: allow `bash ask.sh` in the eval defaults only (proposed)
-- Status: proposed; no code change until it is approved.
+## D-029 2026-12-06 T115: allow `bash ask.sh` in the eval defaults only
+- Status: accepted.
 - Context: the stdin-prompt scenario asks the model to fix `ask.sh`, whose behaviour depends on standard input, so the only check is `bash ask.sh <<< 'y'`. T91 shows 38 `bash ask.sh` denials in 5 sessions, 0 `A` and 38 `N`, e.g. 4644602f t8 and 3aae7096 t8: `defaultTornoArgs` of `cmd/torno-eval` allows only the Go toolchain, and every attempt is a "no rule allows this call" denial that burns turns on variants.
 - Decision: append `--allow 'Bash(bash ask.sh *)'` to `defaultTornoArgs`, and nowhere else. The wildcard form also matches the bare `bash ask.sh`.
 - Alternatives: leave the scenario unable to run its own script; allow `Bash(bash *)` or `Bash(*)` in the eval defaults; widen `torno` defaults or `scripts/run-task.sh` too.
