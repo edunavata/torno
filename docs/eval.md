@@ -118,6 +118,21 @@ Pending: coder and glm-flash × 5 runs each (pass rate, median turns, input
 tokens, `outline` and `symbol` calls, whole-file reads). The runs need the live
 API and are made by Edu/Sonnet; T137 compares against this table.
 
+## Scenarios from real torno commits (T140, D-037)
+
+Each one reverts a real fix, cut down to a small stdlib-only module with no
+torno imports. `repo/` is the code before the fix, `solved/` after it, and the
+hidden test comes from the commit's own test.
+
+- `loop-detector` — T86 (86addff): three identical failing tool calls in a row
+  end the Run with `ReasonLoopDetected`; the rest of that turn is skipped.
+- `session-lock` — T24 (1c12481): a second `Open` of a session file fails with
+  `ErrInUse` (flock, Unix only), without truncating the other writer's line.
+- `context-length` — T41 (a807e6a): a 400 that says the request is over the
+  model window is a new `KindContextLength`; 5xx and other 400s keep theirs.
+- `stream-idle-timeout` — T25 (d1ff057): a header timeout and an idle timeout
+  on a stream, both retryable; a context cancel is not an idle error.
+
 ## Results 2026-12-06
 
 All 10 scenarios (the 5 starter and the 5 T67 ones) per model:

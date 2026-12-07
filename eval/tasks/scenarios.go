@@ -7,6 +7,7 @@ package tasks
 // Names lists the scenarios in this directory. Each one has the entries
 // described in the package comment.
 var Names = []string{
+	"context-length",
 	"dedupe-slice",
 	"exit-codes",
 	"fix-off-by-one",
@@ -16,8 +17,11 @@ var Names = []string{
 	"large-eval-shorten",
 	"large-models-search",
 	"large-verify-reason",
+	"loop-detector",
 	"multi-file-rename",
 	"provider-json",
+	"session-lock",
 	"stdin-prompt",
+	"stream-idle-timeout",
 	"wrap-errors",
 }
