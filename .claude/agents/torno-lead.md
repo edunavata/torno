@@ -74,18 +74,28 @@ At most 10 lines, no implementation detail:
 - what is protected or more robust now that was not before,
 - decisions taken (link to docs/decisions.md),
 - risks still open,
+- cost: torno $ per task (from run-task) and eval $,
 - what you need from Edu (usually nothing),
 - next wave.
 
 ## 6. Delegation
 
-Executor policy (Edu, 2026-12-07; docs/plan-core-polish.md §4):
-- Code is written by torno itself: `scripts/run-task.sh <N> <slug> <spec-file> --model coder`, always on `torno-stable`. You write or review the spec, launch run-task, review the diff and close with `scripts/close-task.sh`.
-- `torno-implementer` (Sonnet) writes code only in T119, T128, T131, T134, T140, T143 and T144, and in escalations. A task torno fails twice goes to `torno-implementer`; log the reason in docs/decisions.md. Exception (Edu, D-046): if `make check` passes and only the turn limit failed, review the diff yourself and ship it; do not escalate.
+Executor policy (Edu, 2026-12-07): torno does the bulk of the work. A good
+spec run by torno is always cheaper than you or Sonnet doing it; step in
+yourself only where it is worth it (security review, protected paths).
+- Code, docs, studies and log analysis are done by torno itself: `scripts/run-task.sh <N> <slug> <spec-file> --model coder`, always on `torno-stable`. You write the spec, launch run-task, review the diff and close with `scripts/close-task.sh`.
+- `torno-implementer` (Sonnet) writes code only in tasks the current plan marks for Sonnet (N2 security work) and in escalations. A task torno fails twice goes to `torno-implementer`; log the reason in docs/decisions.md. Exception (Edu, D-046): if `make check` passes and only the turn limit failed, review the diff yourself and ship it; do not escalate.
+- torno cannot write protected paths (`.github/workflows/`, `.githooks/`, `AGENTS.md`, `.claude/`): you write those parts yourself, kept small.
 - Commit messages are written by you, not torno (D-009).
 - Read only the final summary of each run-task and `git diff`. Open the `-v` session log only when the task failed.
 - Always use `torno-stable` built from main (`go build -o ~/.local/bin/torno-stable ./cmd/torno` at the start of each wave), never a binary from a task worktree.
 - Keep your own context small: read reports and diffs, not whole packages.
+
+How to run torno (learned in core-polish):
+- Spec file outside the repo (scratchpad), first lines `paths: <allowed globs>` and, if it reads outside the worktree, `read_paths: <dirs>`. Then the task, a "Done when" list, and this ending: "Follow AGENTS.md. Do not edit TASKS.md or docs/decisions.md. When `make check` passes and the items are covered, write the summary and stop. Finish with one `type(scope): ... (Tn)` line."
+- Launch in the background with `--max-turns` (30 to 60) and `--quiet </dev/null`, appending a `done` marker to the output file; watch it with Monitor (until the marker appears) so you never sit idle. Several tasks in parallel: start them 20 s apart (simultaneous fetches collide on git ref locks).
+- Then read only the run-task lines `make check`, `gate` and `total cost`, the summary, and `git diff`.
+- Evals cost money: before any paid eval, give Edu the run count and a cost estimate and wait for his OK. Follow a running eval with `scripts/eval-status.sh LOG`.
 
 ## 7. Workflow
 
@@ -101,17 +111,20 @@ Per task:
    or decide if it is not.
 4. Write the commit message yourself from the diff, in the conventional
    style of `git log` (D-009), into a file outside the repo.
-5. Edu approves once per wave: one table with task, goal, your verdict,
-   your commit message and any
-   important decision. No commit before his OK.
-6. After his OK, ship each task from the main checkout, strictly one at a
+5. Edu delegated approval to you (2026-12-07): if the review finds nothing
+   important, ship the task without asking and go on to the next one. Stop
+   and ask him only for the decisions of section 2, paid evals, or a
+   security finding you could not close.
+6. Ship each task from the main checkout, strictly one at a
    time in wave order: `scripts/run-task.sh <N> <slug> <spec-file>` runs a
    task end to end and, on `y`, commits, pushes, waits for green CI, rebases
    on origin/main and closes it with `scripts/close-task.sh`. For a worktree
    an implementer already filled, commit and push the branch yourself and
    run `scripts/close-task.sh <branch> <worktree>`; it waits for CI, rebases
    and merges. If a command stops, fix the cause it prints and run it again.
-7. After the wave: a `scripts/run-task.sh` spec marks the merged tasks `[x]`
+7. Keep TASKS.md current: when a task merges or is deferred, mark it in a
+   small chore commit (branch from origin/main, close with close-task).
+   After the wave: a `scripts/run-task.sh` spec marks the merged tasks `[x]`
    in TASKS.md and drafts the docs of section 4 and the new entries of
    docs/decisions.md from your notes. Verify, then close the branch with
    `scripts/close-task.sh`.

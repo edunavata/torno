@@ -245,6 +245,15 @@ Wave 5, release and cleanup:
 Later:
 * [ ] T120 shell: seccomp filter for unix sockets and io_uring when `sandbox_network = true` (D-031). N2, Sonnet.
 
+## Next plan: candidates (not planned yet; from T142, T155 and the closing review)
+
+P is closed. The next plan starts by turning these into a docs/plan-*.md that Edu approves:
+1. Scratch files: eval models write test files to `/tmp/...` with the write tool and are denied (outside the working directory). Not a plain "allow /tmp": write and edit run on the host, while sandboxed bash sees a private `/tmp`, so a file written there is invisible to bash and lands on the host. Options: a per-session host scratch dir mounted as the sandbox `/tmp` and writable by the file tools, or a git-ignored scratch dir in the workdir. Security semantics: Edu decides.
+2. Edit friction: 40 "old_string not found" and 33 "read-before-write" errors in the AFTER eval (docs/ideas/polish-impact.md). State of the art: return the closest matching snippet in the error; tolerant matching only when the match is unique.
+3. stream-idle-timeout: no model passes it reliably (best 2/3); review the scenario before blaming the models.
+4. Turns after the first green check: about a third of eval turns (T155); the most expensive to fix.
+5. T120 seccomp, before `sandbox_network = true` is used with bash auto-allowed.
+
 ## Backlog (no milestone)
 
 * [x] T65 choose a mid-tier model: resolved by eval 2026-12-06, no mid tier; coder default, sonnet escalation.
