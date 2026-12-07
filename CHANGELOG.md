@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-07
+
+### Added
+
+- A per-session scratch `/tmp`, shared by the file tools and the sandboxed bash, so a file written by one is visible to the other. Only with the bwrap sandbox.
+- A seccomp filter for every sandboxed command on amd64 and arm64: no `AF_UNIX` sockets, no `io_uring`, no new namespaces or mounts. On another architecture the sandbox still runs, without the filter, with one warning.
+
+### Changed
+
+- `edit`: when `old_string` is not found, the error shows the closest lines and whether `new_string` is already present, and a match that differs only in trailing whitespace or indentation is applied when it is unique.
+- The read-before-write error of `edit` and `write` includes the file's content and marks it read, so the retry needs no read.
+- `torno-eval`: `turns_after_green` no longer counts vacuous greens such as "no test files".
+- The `stream-idle-timeout` scenario has a wider timing margin.
+
+### Security
+
+- Inside the sandbox, programs that need unix sockets now fail: the seccomp filter denies `socket(AF_UNIX)` with `EPERM`.
+
 ## [0.1.0] - 2026-12-07
 
 First release. Linux only: the OS sandbox is bubblewrap on Linux.
@@ -47,4 +65,6 @@ First release. Linux only: the OS sandbox is bubblewrap on Linux.
 - Socket environment variables are stripped from the shell (`DBUS_SESSION_BUS_ADDRESS`, `SSH_AUTH_SOCK`, `GPG_AGENT_INFO`, `XDG_RUNTIME_DIR`, `DISPLAY`, `WAYLAND_DISPLAY`), together with secrets: `PGPASSWORD`, `MYSQL_PWD`, `CDPATH`, any `*_KEY`, `*_TOKEN`, `*_SECRET`, `*_PASSWORD`, `*_PASS`, `*_APIKEY`, `*_CREDENTIALS`, and `*_URL` values carrying credentials.
 - Permission rules are checked on resolved paths, so a symlink out of the working directory still asks or denies, and shell words, redirects, wrapper commands and file operations (`rm`, `mv`, `cp`, `mkdir`, `touch`) are decided before bash runs.
 
+[Unreleased]: https://github.com/edunavata/torno/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/edunavata/torno/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/edunavata/torno/releases/tag/v0.1.0

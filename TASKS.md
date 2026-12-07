@@ -264,9 +264,9 @@ Wave 2:
 Close:
 * [x] T166 docs: close wave 1 (tasks, D-052 to D-056, edit flow). N0, torno.
 * [x] T167 docs: close waves 1b and 2 (D-057 to D-059, sandbox diagram). N0, torno.
-* [ ] T162 re-eval of the affected scenarios (paid, Edu's OK). N0, lead.
-* [ ] T163 docs: polish-impact before and after (after T162). N0, torno.
-* [ ] T164 release: CHANGELOG for v0.2.0; Edu tags (D-033, D-041). N1, torno.
+* [x] T162 re-eval of the affected scenarios (paid, Edu's OK). N0, lead.
+* [x] T163 docs: polish-impact before and after (after T162). N0, torno.
+* [x] T164 release: CHANGELOG for v0.2.0; Edu tags (D-033, D-041). N1, torno.
 
 ## Backlog (no milestone)
 
