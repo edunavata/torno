@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/edunavata/torno/internal/llm"
@@ -18,10 +20,21 @@ const (
 
 const bashSchema = `{"type":"object","properties":{"command":{"type":"string","description":"Command to run with bash -c"},"timeout":{"type":"integer","description":"Timeout in seconds (default 120, max 600)"}},"required":["command"]}`
 
+// SandboxInfo describes the sandbox a bash command runs in. It is only used
+// to explain a non-zero exit that the sandbox caused; a nil value never adds a note.
+type SandboxInfo struct {
+	Profile  string
+	Writable []string // absolute paths the sandbox allows writing to
+	Network  bool
+}
+
 // Bash runs a shell command through a shell.Shell.
 type Bash struct {
 	root string
 	sh   shell.Shell
+
+	// Sandbox is optional: when set, failures caused by the sandbox are explained to the model.
+	Sandbox *SandboxInfo
 }
 
 // NewBash returns a bash tool that runs every command in root.
@@ -68,7 +81,99 @@ func (b *Bash) Run(ctx context.Context, input json.RawMessage) (tool.Result, err
 	case res.TimedOut:
 		return tool.Result{Content: fmt.Sprintf("%s\n[timed out after %s; process tree killed]", res.Output, timeout), IsError: true}, nil
 	case res.ExitCode != 0:
-		return tool.Result{Content: fmt.Sprintf("%s\n[exit code %d]", res.Output, res.ExitCode), IsError: true}, nil
+		content := fmt.Sprintf("%s\n[exit code %d]", res.Output, res.ExitCode)
+		if note := b.sandboxNote(res.Output); note != "" {
+			content += "\n" + note
+		}
+		return tool.Result{Content: content, IsError: true}, nil
 	}
 	return tool.Result{Content: res.Output}, nil
+}
+
+// sandboxNote returns one line explaining that the sandbox, not the command, caused
+// the failure, or "" when Sandbox is unset or the output matches none of the limits.
+func (b *Bash) sandboxNote(output string) string {
+	s := b.Sandbox
+	if s == nil || !s.hitLimit(output) {
+		return ""
+	}
+	network := "off"
+	if s.Network {
+		network = "on"
+	}
+	return fmt.Sprintf("sandbox: this command hit the %s sandbox limit (writable: %s; network: %s). Do not retry the same intent through another command.",
+		s.Profile, strings.Join(s.Writable, ", "), network)
+}
+
+// networkFailures are the messages a sandbox without network produces; they are only
+// explained when the sandbox really has no network.
+var networkFailures = []string{
+	"Network is unreachable",
+	"Temporary failure in name resolution",
+	"Could not resolve host",
+	"dial tcp",
+	"no such host",
+}
+
+func (s *SandboxInfo) hitLimit(output string) bool {
+	if strings.Contains(output, "Read-only file system") {
+		return true
+	}
+	for line := range strings.SplitSeq(output, "\n") {
+		if p, ok := deniedPath(line); ok && !s.writable(p) {
+			return true
+		}
+	}
+	if !s.Network {
+		for _, p := range networkFailures {
+			if strings.Contains(output, p) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// deniedPath returns the path named by a "Permission denied" line, if one can be parsed.
+func deniedPath(line string) (string, bool) {
+	const marker = "Permission denied"
+	i := strings.LastIndex(line, marker)
+	if i < 0 {
+		return "", false
+	}
+	rest := strings.TrimRight(line[:i], " \t")
+	rest = strings.TrimSuffix(rest, ":")
+	rest = strings.TrimRight(rest, " \t")
+	if j := strings.LastIndexByte(rest, '\''); j >= 0 {
+		// '<path>': Permission denied
+		if k := strings.LastIndexByte(rest[:j], '\''); k >= 0 && j > k+1 {
+			return rest[k+1 : j], true
+		}
+	}
+	// <path>: Permission denied
+	if j := strings.LastIndexAny(rest, " \t"); j >= 0 {
+		rest = rest[j+1:]
+	}
+	if rest == "" {
+		return "", false
+	}
+	return rest, true
+}
+
+// writable reports whether path is inside one of the sandbox writable paths.
+func (s *SandboxInfo) writable(path string) bool {
+	if !filepath.IsAbs(path) {
+		return false
+	}
+	p := filepath.Clean(path)
+	for _, w := range s.Writable {
+		if !filepath.IsAbs(w) {
+			continue
+		}
+		dir := filepath.Clean(w)
+		if p == dir || strings.HasPrefix(p, strings.TrimSuffix(dir, "/")+"/") {
+			return true
+		}
+	}
+	return false
 }
