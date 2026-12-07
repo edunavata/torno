@@ -16,7 +16,7 @@ func grepPatternChecker(t *testing.T, rules ...Rules) *Checker {
 	}
 	writeInDir(t, cwd, "f")
 	writeInDir(t, cwd, "src/app.go")
-	c, err := New(ModeDefault, registry(t), cwd, rules...)
+	c, err := New(ModeDefault, false, registry(t), cwd, rules...)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -9,7 +9,7 @@ import (
 )
 
 func TestBefore(t *testing.T) {
-	c, err := New(ModeDefault, registry(t), root, Rules{Deny: []string{"Bash(git push *)"}, Allow: []string{"Bash(go test *)"}})
+	c, err := New(ModeDefault, false, registry(t), root, Rules{Deny: []string{"Bash(git push *)"}, Allow: []string{"Bash(go test *)"}})
 	if err != nil {
 		t.Fatal(err)
 	}

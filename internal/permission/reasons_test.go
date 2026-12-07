@@ -23,7 +23,7 @@ func TestEchoExitStatusAllowed(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			c, err := New(ModeDefault, registry(t), cwd, tc.layers...)
+			c, err := New(ModeDefault, false, registry(t), cwd, tc.layers...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -54,7 +54,7 @@ func TestEchoOtherVarStillAsks(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			c, err := New(ModeDefault, registry(t), cwd)
+			c, err := New(ModeDefault, false, registry(t), cwd)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -89,7 +89,7 @@ func TestDenialReasonNamesSubcommand(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			c, err := New(ModeDefault, registry(t), cwd, tc.layers...)
+			c, err := New(ModeDefault, false, registry(t), cwd, tc.layers...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -109,7 +109,7 @@ func TestDenialReasonNamesSubcommand(t *testing.T) {
 		})
 	}
 	t.Run("whole call at fault has no prefix", func(t *testing.T) {
-		c, err := New(ModePlan, registry(t), cwd)
+		c, err := New(ModePlan, false, registry(t), cwd)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -132,7 +132,7 @@ func TestWriteModeDefaultReason(t *testing.T) {
 	}
 	for _, name := range []string{"edit", "write"} {
 		t.Run(name, func(t *testing.T) {
-			c, err := New(ModeDefault, registry(t), cwd)
+			c, err := New(ModeDefault, false, registry(t), cwd)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -153,7 +153,7 @@ func TestWriteModeDefaultReason(t *testing.T) {
 	}
 
 	t.Run("bash write redirect", func(t *testing.T) {
-		c, err := New(ModeDefault, registry(t), cwd)
+		c, err := New(ModeDefault, false, registry(t), cwd)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -164,7 +164,7 @@ func TestWriteModeDefaultReason(t *testing.T) {
 	})
 
 	t.Run("an allow rule still wins", func(t *testing.T) {
-		c, err := New(ModeDefault, registry(t), cwd, Rules{Allow: []string{"Edit", "Write"}})
+		c, err := New(ModeDefault, false, registry(t), cwd, Rules{Allow: []string{"Edit", "Write"}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -177,7 +177,7 @@ func TestWriteModeDefaultReason(t *testing.T) {
 	})
 
 	t.Run("other tools keep the plain reason", func(t *testing.T) {
-		c, err := New(ModeDefault, registry(t), cwd)
+		c, err := New(ModeDefault, false, registry(t), cwd)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -207,7 +207,7 @@ func TestProtectedPathReasonText(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			c, err := New(tc.mode, registry(t), cwd, allow...)
+			c, err := New(tc.mode, false, registry(t), cwd, allow...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -249,7 +249,7 @@ func TestCdReasonSaysWhatToDo(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			c, err := New(ModeAcceptEdits, registry(t), cwd)
+			c, err := New(ModeAcceptEdits, false, registry(t), cwd)
 			if err != nil {
 				t.Fatal(err)
 			}

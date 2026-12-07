@@ -41,7 +41,7 @@ func TestOutlineFollowsReadRules(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			c, err := New(tc.mode, outlineRegistry(t), root, tc.layers...)
+			c, err := New(tc.mode, false, outlineRegistry(t), root, tc.layers...)
 			if err != nil {
 				t.Fatal(err)
 			}

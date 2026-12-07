@@ -33,7 +33,7 @@ func TestCheckAfterCd(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			c, err := New(tc.mode, registry(t), cwd, tc.layers...)
+			c, err := New(tc.mode, false, registry(t), cwd, tc.layers...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -108,7 +108,7 @@ func TestCheckSymlinks(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			c, err := New(ModeAcceptEdits, registry(t), cwd)
+			c, err := New(ModeAcceptEdits, false, registry(t), cwd)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -142,7 +142,7 @@ func TestRelativeRulesNormalized(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			c, err := New(ModeDefault, registry(t), root, rules...)
+			c, err := New(ModeDefault, false, registry(t), root, rules...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -185,7 +185,7 @@ func TestBashReadOnlyThroughSymlink(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			c, err := New(ModeDefault, registry(t), cwd, tc.rules...)
+			c, err := New(ModeDefault, false, registry(t), cwd, tc.rules...)
 			if err != nil {
 				t.Fatal(err)
 			}

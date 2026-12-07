@@ -19,16 +19,23 @@ type Mode string
 const (
 	ModeDefault     Mode = "default"     // prompt before edits and non-read-only calls
 	ModeAcceptEdits Mode = "acceptEdits" // edit, write, and the file operations of bash run without prompting
-	ModePlan        Mode = "plan"        // read-only: anything else is denied
 	ModeBypass      Mode = "bypass"      // everything allowed; containers only
+
+	// The profiles of the permission model v2 (D-030): plan, ask and edit. They
+	// name an approval policy; the sandbox that goes with it is a separate
+	// capability the caller reports to New. The old modes above still work.
+	ModePlan Mode = "plan" // read-only: anything else is denied
+	ModeAsk  Mode = "ask"  // the default: edits ask, read-only calls run
+	ModeEdit Mode = "edit" // edits run inside the working directory
 )
 
-// ParseMode validates a mode name; the empty string means default.
+// ParseMode validates a mode name; the empty string means default. The three
+// profile names are accepted next to the old mode names, which still work.
 func ParseMode(s string) (Mode, error) {
 	switch m := Mode(s); m {
 	case "":
 		return ModeDefault, nil
-	case ModeDefault, ModeAcceptEdits, ModePlan, ModeBypass:
+	case ModeDefault, ModeAcceptEdits, ModePlan, ModeBypass, ModeAsk, ModeEdit:
 		return m, nil
 	}
 	return "", fmt.Errorf("unknown permission mode %q", s)
@@ -183,6 +190,7 @@ func wildcard(p, s string) bool {
 // Checker evaluates tool calls against a mode and rule layers.
 type Checker struct {
 	mode            Mode
+	sandboxed       bool // bash runs in a sandbox with its network off
 	tools           *tool.Registry
 	root            string   // working directory, as given
 	realRoot        string   // root with symlinks resolved
@@ -192,12 +200,13 @@ type Checker struct {
 
 // New builds a Checker for the working directory root. Rules of all layers are
 // pooled, so a deny in any layer beats an allow in another. A malformed rule is
-// an error.
-func New(mode Mode, tools *tool.Registry, root string, layers ...Rules) (*Checker, error) {
+// an error. sandboxed says a bash command runs in a sandbox whose network is
+// off, where the sandbox and not the parser is the boundary.
+func New(mode Mode, sandboxed bool, tools *tool.Registry, root string, layers ...Rules) (*Checker, error) {
 	if _, err := ParseMode(string(mode)); err != nil {
 		return nil, err
 	}
-	c := &Checker{mode: mode, tools: tools, root: root, realRoot: realPath(root, 0)}
+	c := &Checker{mode: mode, sandboxed: sandboxed, tools: tools, root: root, realRoot: realPath(root, 0)}
 	for _, l := range layers {
 		for _, dst := range []struct {
 			to   *[]rule
@@ -218,7 +227,9 @@ func New(mode Mode, tools *tool.Registry, root string, layers ...Rules) (*Checke
 
 // Check answers Allow, Ask or Deny for call. Bash commands are split into
 // subcommands and each one is decided on its own (see bash.go); the strongest
-// answer wins. An unknown tool asks: the executor reports it to the model anyway.
+// answer wins. Under a profile whose sandbox is the barrier (see autoBash) only
+// deny and ask rules decide a subcommand. An unknown tool asks: the executor
+// reports it to the model anyway.
 func (c *Checker) Check(call llm.ToolCall) Decision {
 	t, known := c.tools.Get(call.Name)
 	if !known {
@@ -237,10 +248,23 @@ func (c *Checker) Check(call llm.ToolCall) Decision {
 	if call.Name != bashTool {
 		return c.decide(name, key, t.ReadOnly())
 	}
+	if c.autoBash() {
+		return c.checkBashSandboxed(key)
+	}
+	// A profile whose sandbox does not auto-allow the call falls back to the ask
+	// profile's bash rules (today's default mode); the copy carries that mode into
+	// the path checks, which ask c.mode what to do. Profile plan is left alone so
+	// its read-only deny still applies.
+	bc := c
+	if m := c.bashMode(); m != c.mode {
+		cp := *c
+		cp.mode = m
+		bc = &cp
+	}
 	out := Decision{Kind: Allow}
 	// A relative path is checked against the root and against every directory a
 	// read-only cd seen so far goes to: the scope of cd (&&, ;, subshell) is not modelled.
-	bases := []string{c.root}
+	bases := []string{bc.root}
 	// afterLink: an earlier subcommand can leave a link that makes a path a later
 	// one is given resolve elsewhere than it does now, so those paths ask. It also
 	// reaches the path arguments of a read-only command: a symlink mv, cp or ln put
@@ -250,7 +274,7 @@ func (c *Checker) Check(call llm.ToolCall) Decision {
 	// later file operation asks. Direct literal cd targets also add bases below.
 	afterCd := false
 	for _, s := range subcommands(key) {
-		d := c.checkSubcommand(s, bases, afterLink, afterCd)
+		d := bc.checkSubcommand(s, bases, afterLink, afterCd)
 		// A write redirect names the edit where the command's own plain mode
 		// default ("no rule allows this call") does not, so it replaces that
 		// default when the two ask alike: `echo x > f` asks for the write.
@@ -259,12 +283,12 @@ func (c *Checker) Check(call llm.ToolCall) Decision {
 			out, own = d, true
 		}
 		for _, r := range s.reads {
-			if rd := c.decideRedirect("read", r, bases, afterLink).withSubcommand(s.text); rd.Kind > out.Kind || out.Reason == "" {
+			if rd := bc.decideRedirect("read", r, bases, afterLink).withSubcommand(s.text); rd.Kind > out.Kind || out.Reason == "" {
 				out = rd
 			}
 		}
 		for _, w := range s.writes {
-			wd := c.decideRedirect("write", w, bases, afterLink).withSubcommand(s.text)
+			wd := bc.decideRedirect("write", w, bases, afterLink).withSubcommand(s.text)
 			if wd.Kind > out.Kind || out.Reason == "" || (own && plain && wd.Kind == out.Kind) {
 				out = wd
 			}
@@ -273,13 +297,63 @@ func (c *Checker) Check(call llm.ToolCall) Decision {
 			afterLink = true
 		}
 		if s.cd && !afterLink {
-			bases = append(bases, c.cdDirs(s.args[0], bases)...)
+			bases = append(bases, bc.cdDirs(s.args[0], bases)...)
 		}
 		if stateChangingCommand(s) == "cd" {
 			afterCd = true
 		}
 	}
 	return out
+}
+
+// autoBash reports whether a bash call runs without asking because the sandbox
+// is the barrier: the sandbox is on with its network off and the profile is plan
+// or edit. The parser only matches deny and ask rules then.
+func (c *Checker) autoBash() bool {
+	return c.sandboxed && (c.mode == ModePlan || c.mode == ModeEdit)
+}
+
+// bashMode is the mode that decides a bash call the sandbox does not
+// auto-allow: the ask profile's rules, which are today's default mode. Profile
+// plan keeps its own mode so its read-only deny still applies.
+func (c *Checker) bashMode() Mode {
+	switch c.mode {
+	case ModeAsk, ModeEdit:
+		return ModeDefault
+	}
+	return c.mode
+}
+
+// checkBashSandboxed decides a bash command under a profile whose sandbox is the
+// barrier: every subcommand is allowed unless a deny or an ask rule matches it,
+// and the strongest answer wins. The read-only list, the path and redirect
+// checks and the plan read-only rule do not apply: the sandbox, not the parser,
+// bounds what the command can do.
+func (c *Checker) checkBashSandboxed(key string) Decision {
+	out := Decision{}
+	for _, s := range subcommands(key) {
+		if d := c.decideBashSandboxed(s); d.Kind > out.Kind {
+			out = d
+		}
+	}
+	if out.Reason == "" {
+		return Decision{Kind: Allow, Reason: reasonSandbox}
+	}
+	return out
+}
+
+// decideBashSandboxed decides one subcommand when the sandbox is the barrier:
+// the deny and ask rules see the same keys as anywhere else, and nothing else
+// can change the answer.
+func (c *Checker) decideBashSandboxed(s subcommand) Decision {
+	_, keys := bashRuleKeys(s)
+	if r, ok := first(c.den, bashTool, keys...); ok {
+		return Decision{Kind: Deny, Reason: "denied by rule " + r.src}.withSubcommand(s.text)
+	}
+	if r, ok := first(c.ask, bashTool, keys...); ok {
+		return Decision{Kind: Ask, Reason: "ask rule " + r.src}.withSubcommand(s.text)
+	}
+	return Decision{Kind: Allow, Reason: reasonSandbox}
 }
 
 func (c *Checker) checkSubcommand(s subcommand, bases []string, afterLink, afterCd bool) Decision {
@@ -333,15 +407,22 @@ func (c *Checker) cdDirs(target string, bases []string) []string {
 }
 
 func (c *Checker) decideBash(s subcommand) Decision {
-	// allow matches the full command only; deny and ask also see every suffix,
-	// so wrappers (exec, timeout 5, nice -n 5, builtin command) cannot hide it.
-	allowKey := s.text
-	keys := []string{s.text}
+	allowKey, keys := bashRuleKeys(s)
+	return c.decideKeys(bashTool, s.readOnly, allowKey, keys...)
+}
+
+// bashRuleKeys returns the key an allow rule must match (the full command, or
+// its path-qualified form) and the keys deny and ask rules see: the command and
+// every word suffix of it, so wrappers (exec, timeout 5, nice -n 5, builtin
+// command) cannot hide the real command.
+func bashRuleKeys(s subcommand) (allowKey string, keys []string) {
+	allowKey = s.text
+	keys = []string{s.text}
 	if s.rawText != "" {
 		allowKey = s.rawText
 		keys = append(keys, s.rawText)
 	}
-	return c.decideKeys(bashTool, s.readOnly, allowKey, append(keys, suffixes(s.text, s.rawText)...)...)
+	return allowKey, append(keys, suffixes(s.text, s.rawText)...)
 }
 
 // decideRedirect decides a redirect target (name is "read" or "write") like the
@@ -576,9 +657,9 @@ func (c *Checker) globCandidates(p string) (paths []string, ok bool) {
 }
 
 // decide order (deny and ask rules see the given and the symlink-resolved path,
-// allow rules only the resolved one): deny rules, plan mode, protected paths (ask, even in bypass),
-// bypass, ask rules, allow rules, outside working directory (ask), then the
-// mode default.
+// allow rules only the resolved one): deny rules, the plan profile, protected paths (ask, even in
+// bypass), bypass, ask rules, allow rules, outside working directory (ask), then
+// the mode default.
 func (c *Checker) decide(name, key string, readOnly bool) Decision {
 	if key == "" || !isPathTool(name) {
 		return c.decideKeys(name, readOnly, key, key)
@@ -594,7 +675,7 @@ func (c *Checker) decideKeys(name string, readOnly bool, allowKey string, keys .
 		return Decision{Kind: Deny, Reason: "denied by rule " + r.src}
 	}
 	if c.mode == ModePlan && !readOnly {
-		return Decision{Kind: Deny, Reason: "plan mode is read-only"}
+		return Decision{Kind: Deny, Reason: reasonPlan}
 	}
 	inside, protected := c.where(name, keys[0])
 	if protected {
@@ -619,6 +700,8 @@ func (c *Checker) decideKeys(name string, readOnly bool, allowKey string, keys .
 		return Decision{Kind: Allow, Reason: "read-only"}
 	case c.mode == ModeAcceptEdits && (name == "edit" || name == "write"):
 		return Decision{Kind: Allow, Reason: "acceptEdits mode"}
+	case c.mode == ModeEdit && (name == "edit" || name == "write"):
+		return Decision{Kind: Allow, Reason: reasonEditProfile}
 	case slices.Contains(writeTools, name):
 		return Decision{Kind: Ask, Reason: reasonNoEdits}
 	}
@@ -634,6 +717,18 @@ func modeDefault(d Decision) bool {
 
 // reasonNoRule is the mode default of a call no rule matches.
 const reasonNoRule = "no rule allows this call"
+
+// reasonPlan is the answer of the plan profile to a call that is not read-only:
+// the profile is read-only, so the call is denied.
+const reasonPlan = "plan profile is read-only"
+
+// reasonEditProfile is why the edit profile allows an edit or a write inside the
+// working directory.
+const reasonEditProfile = "edit profile allows edits in the working directory"
+
+// reasonSandbox is why a bash command runs without asking in a profile whose
+// sandbox is the barrier.
+const reasonSandbox = "bash runs in the sandbox"
 
 // reasonNoEdits is the mode default of a write (the edit and write tools, or
 // the target of a bash write redirect): the mode forbids the edit, so the same

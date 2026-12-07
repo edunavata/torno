@@ -51,7 +51,7 @@ func newChecker(reg *tool.Registry, cwd string, perms config.Permissions, modeFl
 	if err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
-	c, err := permission.New(mode, reg, cwd,
+	c, err := permission.New(mode, false, reg, cwd,
 		permission.Rules{Allow: perms.Allow, Ask: perms.Ask, Deny: perms.Deny},
 		permission.Rules{Allow: allow})
 	if err != nil {

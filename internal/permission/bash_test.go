@@ -37,7 +37,7 @@ func TestCheckRedirectGlobs(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			c, err := New(tc.mode, registry(t), cwd, tc.layers...)
+			c, err := New(tc.mode, false, registry(t), cwd, tc.layers...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -277,7 +277,7 @@ func TestCheckBash(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			c, err := New(tc.mode, registry(t), root, tc.layers...)
+			c, err := New(tc.mode, false, registry(t), root, tc.layers...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -312,7 +312,7 @@ func TestGitBranchReadOnly(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			c, err := New(ModeDefault, registry(t), cwd)
+			c, err := New(ModeDefault, false, registry(t), cwd)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -351,7 +351,7 @@ func TestGitLsFilesReadOnly(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			c, err := New(ModeDefault, registry(t), cwd)
+			c, err := New(ModeDefault, false, registry(t), cwd)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -392,7 +392,7 @@ func TestGitHistoryReadOnly(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			c, err := New(ModeDefault, registry(t), cwd)
+			c, err := New(ModeDefault, false, registry(t), cwd)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -429,7 +429,7 @@ func TestDotDotAfterSymlinkAsks(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			c, err := New(tc.mode, registry(t), cwd, tc.layers...)
+			c, err := New(tc.mode, false, registry(t), cwd, tc.layers...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -478,7 +478,7 @@ func TestBracketGlobInReadOnlyArgAsks(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			c, err := New(ModeDefault, registry(t), cwd, tc.layers...)
+			c, err := New(ModeDefault, false, registry(t), cwd, tc.layers...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -505,7 +505,7 @@ func TestShCWithAllowStillAsks(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.cmd, func(t *testing.T) {
-			c, err := New(ModeDefault, registry(t), t.TempDir(), rules...)
+			c, err := New(ModeDefault, false, registry(t), t.TempDir(), rules...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -530,7 +530,7 @@ func TestFindDeleteWithAllowAsks(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.cmd, func(t *testing.T) {
-			c, err := New(ModeDefault, registry(t), t.TempDir(), rules...)
+			c, err := New(ModeDefault, false, registry(t), t.TempDir(), rules...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -565,7 +565,7 @@ func TestNiceRmWithAllowChecksInner(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			c, err := New(ModeDefault, registry(t), cwd, tc.layers...)
+			c, err := New(ModeDefault, false, registry(t), cwd, tc.layers...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -598,7 +598,7 @@ func TestInnerDenyWinsOverWrapperAllow(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.cmd, func(t *testing.T) {
-			c, err := New(ModeDefault, registry(t), cwd, rules...)
+			c, err := New(ModeDefault, false, registry(t), cwd, rules...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -634,7 +634,7 @@ func TestWrappedLnThenReadAsks(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			c, err := New(tc.mode, registry(t), cwd, rules...)
+			c, err := New(tc.mode, false, registry(t), cwd, rules...)
 			if err != nil {
 				t.Fatal(err)
 			}

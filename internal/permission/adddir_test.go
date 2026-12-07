@@ -10,7 +10,7 @@ import (
 // addDirChecker builds a Checker rooted at cwd with dirs as --add-dir values.
 func addDirChecker(t *testing.T, mode Mode, cwd string, layers []Rules, dirs ...string) *Checker {
 	t.Helper()
-	c, err := New(mode, registry(t), cwd, layers...)
+	c, err := New(mode, false, registry(t), cwd, layers...)
 	if err != nil {
 		t.Fatal(err)
 	}

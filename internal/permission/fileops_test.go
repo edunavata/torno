@@ -18,7 +18,7 @@ func checkFileOps(t *testing.T, cwd string, mode Mode, cases []fileOpCase) {
 	t.Helper()
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			c, err := New(mode, registry(t), cwd, tc.layers...)
+			c, err := New(mode, false, registry(t), cwd, tc.layers...)
 			if err != nil {
 				t.Fatal(err)
 			}

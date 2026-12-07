@@ -11,7 +11,7 @@ func checkBashCmds(t *testing.T, cmds []string, want Kind) {
 	for _, f := range []string{"a.go", "b.go", "a.json", "a.txt"} {
 		mustWrite(t, filepath.Join(cwd, f))
 	}
-	c, err := New(ModeDefault, registry(t), cwd)
+	c, err := New(ModeDefault, false, registry(t), cwd)
 	if err != nil {
 		t.Fatal(err)
 	}

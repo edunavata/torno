@@ -79,7 +79,7 @@ func TestCheck(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			c, err := New(tc.mode, registry(t), root, tc.layers...)
+			c, err := New(tc.mode, false, registry(t), root, tc.layers...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -106,7 +106,7 @@ func TestNewErrors(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := New(tc.mode, registry(t), root, tc.rules); err == nil {
+			if _, err := New(tc.mode, false, registry(t), root, tc.rules); err == nil {
 				t.Fatal("want error")
 			}
 		})
@@ -114,7 +114,7 @@ func TestNewErrors(t *testing.T) {
 }
 
 func TestParseMode(t *testing.T) {
-	for in, want := range map[string]Mode{"": ModeDefault, "plan": ModePlan, "acceptEdits": ModeAcceptEdits, "bypass": ModeBypass} {
+	for in, want := range map[string]Mode{"": ModeDefault, "plan": ModePlan, "acceptEdits": ModeAcceptEdits, "bypass": ModeBypass, "ask": ModeAsk, "edit": ModeEdit} {
 		if got, err := ParseMode(in); err != nil || got != want {
 			t.Errorf("ParseMode(%q) = %q, %v", in, got, err)
 		}
@@ -190,7 +190,7 @@ func TestCheckPaths(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			c, err := New(tc.mode, registry(t), root, tc.layers...)
+			c, err := New(tc.mode, false, registry(t), root, tc.layers...)
 			if err != nil {
 				t.Fatal(err)
 			}

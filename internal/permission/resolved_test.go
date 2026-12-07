@@ -28,7 +28,7 @@ func TestRulesOnResolvedPaths(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			c, err := New(tc.mode, registry(t), cwd, tc.rules...)
+			c, err := New(tc.mode, false, registry(t), cwd, tc.rules...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -58,7 +58,7 @@ func TestRulesWithRootUnderSymlink(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			c, err := New(ModeDefault, registry(t), link, rules)
+			c, err := New(ModeDefault, false, registry(t), link, rules)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -93,7 +93,7 @@ func TestBashWrappedRules(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.cmd, func(t *testing.T) {
-			c, err := New(ModeDefault, registry(t), t.TempDir(), rules)
+			c, err := New(ModeDefault, false, registry(t), t.TempDir(), rules)
 			if err != nil {
 				t.Fatal(err)
 			}
