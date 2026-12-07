@@ -495,3 +495,26 @@ One entry per decision, in this format:
 - Alternatives: keep old names accepted until T134 (longer dual state); Sonnet for the three tasks (costlier, same review).
 - Why: main stays green between tasks; torno's cost per task stayed under $0.15.
 - Reversible: yes.
+
+## D-049 2026-12-07 eval: Exercism Go via Aider polyglot (T141)
+- Status: accepted (Edu, 2026-12-07): option "subset". Done in T153 with 10 exercises (markdown dropped: its starting code already passes).
+- Context: torno-eval scenarios are small offline Go modules. Aider's polyglot benchmark selects 39 Go exercises from exercism/go.
+- Findings:
+  - Licence: exercism/go is MIT (copyright Exercism); copies must keep the notice. The polyglot repo has no licence of its own and defers to Exercism's.
+  - Layout: per exercise a go.mod without requires (checked on 2 of 39), a stub, a test file, `.docs/instructions.md` and `.meta/example.go`.
+  - Mapping: stub to repo/, example to solved/, test hidden, instructions as prompt. Awkward: stubs are often a bare `package x`, so the prompt must give the signatures; some tests are large or check exact output.
+  - Difficulty: no Go-only leaderboard numbers; one unverified third-party run puts Go near the overall average. Cheap models will score well below frontier ones.
+- Proposal: import 10 to 12 stdlib-only exercises of mixed difficulty from exercism/go with a NOTICE file, after a scripted stdlib-only and offline check. Not all 39.
+- Alternatives: all 39 (noise, prompt work per exercise); none (keep only T140-style scenarios from torno's own fixes).
+- Why: external comparability with little licence overhead.
+- Reversible: yes.
+- Sources: github.com/Aider-AI/polyglot-benchmark, github.com/exercism/go/blob/main/LICENSE, aider.chat/docs/leaderboards/.
+
+## D-050 2026-12-07 tools: the reading-tool changes T137 and T138 are not merged; T139 is deferred
+- Status: accepted (orchestrator, by the D-036 gate).
+- Context: D-036 merges a reading change only when the eval shows fewer input tokens with an equal or better pass rate. Baseline and both A/Bs: 3 large-file scenarios, coder and glm-flash, 5 runs each, all 30/30 passing.
+- Results (sum of input tokens over 15 runs): T137 read hint, coder +13%, glm-flash -19%; T138 descriptions v2, coder +1%, glm-flash -5%, medians up for both. The hint gets outline used (0 to 12 calls), the descriptions do not.
+- Decision: neither merges; branches t137-read-hint and t138-descriptions-v2 stay on origin. T139 (prompt aligned with T137) is deferred until a reading change passes the gate. Numbers in docs/eval.md.
+- Alternatives: merge T137 for glm-flash only (per-model tool behaviour, not worth the complexity); more runs (cost for a small expected effect).
+- Why: coder is the model run-task uses, and it got more expensive.
+- Reversible: yes, the branches are kept.

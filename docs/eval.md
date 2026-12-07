@@ -168,6 +168,15 @@ hidden test comes from the commit's own test.
 - `stream-idle-timeout` — T25 (d1ff057): a header timeout and an idle timeout
   on a stream, both retryable; a context cancel is not an idle error.
 
+## Exercism Go (T153, D-049)
+
+Exercism Go (T153, D-049): `exercism-book-store`, `exercism-bowling`,
+`exercism-dominoes`, `exercism-pig-latin`, `exercism-say`, `exercism-sublist`,
+`exercism-transpose`, `exercism-two-bucket`,
+`exercism-variable-length-quantity`, `exercism-wordy`; adapted from exercism/go
+(commit 514d499, MIT, see [EXERCISM-NOTICE.md](../eval/tasks/EXERCISM-NOTICE.md))
+after Aider's polyglot benchmark, baseline pending.
+
 ## Results 2026-12-06
 
 All 10 scenarios (the 5 starter and the 5 T67 ones) per model:
@@ -216,3 +225,7 @@ JSONL row, next to `turns`, and is not a column of the summary table. The
 baseline above has a median of 1 turn after green for both models, so the eval
 scenarios show no over-verification; the waste seen in run-task tasks was
 addressed by T149's preamble.
+
+### A/B: tool descriptions v2 (T138)
+
+Same scenarios, models and limits as the baseline, outline, read symbol and bash descriptions rewritten (no behaviour change). All 30 runs pass. Median input tokens: coder 79246 (was 44968), glm-flash 40782 (was 33413); sum over 15 runs: coder +1%, glm-flash -5%. Calls: read by symbol 4, outline 0, read whole file 18. Not merged (D-050); branch `t138-descriptions-v2`.
