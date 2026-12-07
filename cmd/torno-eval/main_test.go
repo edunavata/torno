@@ -979,6 +979,12 @@ func TestParallelRespectsPerModelLimit(t *testing.T) {
 	t.Run("one run per model", func(t *testing.T) {
 		log := filepath.Join(t.TempDir(), "runs.log")
 		t.Setenv("FAKE_TORNO_LOG", log)
+		// The runs that go together are one a and one b: each waits for the
+		// other's start, so the overlap asserted below does not depend on the
+		// wall clock. The per-model cap of 1 is untouched by that wait — it is
+		// what forces a second wave — and perModel still holds each model to
+		// one run.
+		t.Setenv("FAKE_TORNO_WAIT_FOR", "2")
 
 		var stderr bytes.Buffer
 		code := run([]string{
@@ -1002,6 +1008,10 @@ func TestParallelRespectsPerModelLimit(t *testing.T) {
 	t.Run("one run in total", func(t *testing.T) {
 		log := filepath.Join(t.TempDir(), "runs.log")
 		t.Setenv("FAKE_TORNO_LOG", log)
+		// A run here waits for no other start: one run at a time is what the
+		// case proves, and a run waiting for a start that never comes would
+		// only slow the test down.
+		t.Setenv("FAKE_TORNO_WAIT_FOR", "1")
 
 		code := run([]string{
 			"--tasks", root, "--torno", bin, "--models", "a,b",
@@ -1023,6 +1033,11 @@ func TestParallelRespectsPerModelLimit(t *testing.T) {
 	t.Run("two runs of the same model", func(t *testing.T) {
 		log := filepath.Join(t.TempDir(), "runs.log")
 		t.Setenv("FAKE_TORNO_LOG", log)
+		// Each of the two runs holds until both have started, so the overlap
+		// --per-model 2 allows is not left to the wall clock: a harness that
+		// keeps the cap at 1 makes its run wait the whole ten seconds and then
+		// fail on the timestamps.
+		t.Setenv("FAKE_TORNO_WAIT_FOR", "2")
 
 		code := run([]string{
 			"--tasks", root, "--torno", bin, "--models", "a",
@@ -1341,6 +1356,13 @@ cat <<'JSON'
 // file named by FAKE_TORNO_LOG, sleeps for the dwell of the model — "a" is
 // slow, everything else fast — and prints one successful stream-json result
 // line. Two runs of the same model can only overlap if the harness lets them.
+//
+// After logging its start a run waits until the log holds FAKE_TORNO_WAIT_FOR
+// starts (one by default), so the overlap a case asserts does not depend on how
+// fast the machine starts processes: a loaded runner that dispatches the second
+// run after the first dwell has passed would otherwise see no overlap at all.
+// The wait gives up after ten seconds, so a case whose cap really did break
+// fails on the timestamps instead of hanging the test.
 func fakeTornoTimed(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "torno")
@@ -1359,6 +1381,20 @@ case "${model}" in
   *) dwell=0.05;;
 esac
 printf 'start %s %s\n' "${model}" "$(date +%s%N)" >> "${FAKE_TORNO_LOG}"
+# Wait until the runs the case expects in flight have all started, so their
+# overlap does not depend on how fast this machine starts processes. A start
+# that never comes is waited for at most ten seconds: the run carries on and
+# the case fails on the timestamps instead of hanging the test.
+wait_for="${FAKE_TORNO_WAIT_FOR:-1}"
+if (( wait_for > 1 )); then
+  deadline=$(( $(date +%s%N) + 10000000000 ))
+  while (( $(grep -c '^start ' "${FAKE_TORNO_LOG}" || true) < wait_for )); do
+    if (( $(date +%s%N) >= deadline )); then
+      break
+    fi
+    sleep 0.01
+  done
+fi
 sleep "${dwell}"
 printf 'end %s %s\n' "${model}" "$(date +%s%N)" >> "${FAKE_TORNO_LOG}"
 cat <<'JSON'
