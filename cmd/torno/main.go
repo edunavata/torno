@@ -33,11 +33,16 @@ func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
 // run parses args and runs the agent. A bad command line prints one error line
 // and a hint to stderr and returns headless.ExitUsage, before anything else is
-// touched. The only subcommand is "models", which lists the catalog or the
-// configured models.
+// touched. The subcommands are "models", which lists the catalog or the
+// configured models, and "sandbox", which runs one command in the bash sandbox.
 func run(args []string, stdout, stderr io.Writer) int {
-	if len(args) > 0 && args[0] == "models" {
-		return modelsCmd(args[1:], stdout, stderr)
+	if len(args) > 0 {
+		switch args[0] {
+		case "models":
+			return modelsCmd(args[1:], stdout, stderr)
+		case "sandbox":
+			return sandboxCmd(args[1:], stdout, stderr)
+		}
 	}
 	fs := flag.NewFlagSet("torno", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -155,6 +160,7 @@ const helpText = `torno: a coding agent.
 usage:
   torno -p TASK [flags]
   torno models [flags]      (torno models -h for its flags)
+  torno sandbox -- CMD        run one command in the bash sandbox (torno sandbox -h for usage)
   torno --version
 
 Task and session:

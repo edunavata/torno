@@ -458,3 +458,11 @@ One entry per decision, in this format:
   - CI runs on GitHub's runners, which is fine because they are disposable.
   - `go` needs every module in the read-only module cache. A missing module fails the gate instead of downloading.
 - Reversible: yes.
+
+## D-045 2026-12-07 shell: Cmd.Stream lets a script get untruncated output (T147)
+- Status: accepted (orchestrator, technical).
+- Context: `torno sandbox` feeds scripts (the gate, close-task, pre-push). `Shell.Run` keeps only 30000 bytes, head and tail, which is right for the model and wrong for a failing `make check`.
+- Decision: `shell.Cmd` gets an optional `Stream io.Writer`. When set, `Local.Run` (and so `Bwrap.Run`) writes the combined output there as it arrives and keeps no capped copy. Nil keeps today's behavior.
+- Alternatives: a second `Run` method on the Shell interface (changes a design interface); a larger cap (still truncates, costs model tokens).
+- Why: smallest change, no new interface, the bash tool is untouched.
+- Reversible: yes.

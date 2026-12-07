@@ -9,7 +9,7 @@ This is what scripts and the harness may rely on. Decisions: D-033 (no compatibi
 ```
 torno -p TASK [flags]          run one task headless (the only run mode)
 torno models [flags]           list the catalog and the configured aliases; never calls a model
-torno sandbox -- CMD [ARG...]  run one command in the bash sandbox, no network; exit code is the command's (T147, D-044)
+torno sandbox -- CMD [ARG...]  run one command in the bash sandbox, no network; exit code is the command's
 torno --version | -V           one line: torno <version> (<rev7>[, dirty])
 torno -h | --help              help to stdout, exit 0
 ```
@@ -39,6 +39,19 @@ Environment variables:
 - `XDG_STATE_HOME`, for sessions and logs.
 - `XDG_CONFIG_HOME`, for the user config **(T123)**.
 - `NO_COLOR`.
+
+## torno sandbox (stable)
+
+```
+torno sandbox -- CMD [ARG...]
+```
+
+Runs one CMD inside the same bubblewrap sandbox the bash tool gets (D-044): the working directory is writable, the rest of the file system is read-only, and there is no network, whatever `sandbox_network` says.
+
+- CMD and its arguments are passed as argv, with no shell interpretation.
+- stdout and stderr are the command's, untruncated.
+- Before the required `--` only `-h`/`--help` is accepted (usage to stdout, exit 0). A missing `--`, a missing CMD or an unknown flag prints `torno sandbox: <problem>` and `run 'torno sandbox -h' for usage` on stderr and exits 64.
+- Exit code: the command's own exit status, 0 to 255. 1 when the sandbox is off or unusable, in which case the command never runs on the host. 64 for a usage error.
 
 ## Output streams (stable)
 

@@ -199,7 +199,7 @@ Goals, paths, done criteria, risk, executor and turns per task are in docs/plan-
 
 Wave 0, security:
 * [x] T119 shell: tmpfs over all of /run (D-Bus, Docker escapes), private /tmp, socket env stripped (D-031). N2, Sonnet.
-* [ ] T147 cmd/torno: `torno sandbox -- CMD` runs one command in the sandbox without network (D-044, after T119). N2, torno.
+* [x] T147 cmd/torno: `torno sandbox -- CMD` runs one command in the sandbox without network (D-044, after T119). N2, torno.
 * [ ] T148 scripts+hook: run-task gate, close-task and pre-push run `torno-stable sandbox -- make check` (D-044, after T147). N2, torno.
 
 Wave 1, contract and correctness:

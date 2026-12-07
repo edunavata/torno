@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"time"
@@ -20,6 +21,9 @@ type Cmd struct {
 	Dir     string
 	Timeout time.Duration // 0 means no timeout
 	Env     []string      // extra KEY=VALUE entries on top of the inherited environment
+	// Stream, when non-nil, receives stdout and stderr as they arrive, however
+	// much there is; Result.Output stays empty. Nil keeps the capped copy.
+	Stream io.Writer
 }
 
 // Result is the outcome of a command that ran.

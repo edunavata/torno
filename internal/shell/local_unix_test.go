@@ -109,6 +109,32 @@ func TestHugeOutputKeepsHeadAndTail(t *testing.T) {
 	}
 }
 
+// TestRunStreamIsUncapped checks Cmd.Stream: the combined output goes to the
+// writer as it arrives, however much there is, and the Result keeps no copy.
+func TestRunStreamIsUncapped(t *testing.T) {
+	var got strings.Builder
+	res, err := Local{}.Run(context.Background(), Cmd{
+		Command: "echo out; echo err >&2; head -c 40000 /dev/zero | tr '\\0' a",
+		Stream:  &got,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.ExitCode != 0 {
+		t.Errorf("exit %d, want 0", res.ExitCode)
+	}
+	if res.Output != "" {
+		t.Errorf("Result.Output = %q, want empty with a Stream", res.Output)
+	}
+	out := got.String()
+	if !strings.Contains(out, "out\n") || !strings.Contains(out, "err\n") {
+		t.Fatalf("streamed output misses stdout or stderr")
+	}
+	if len(out) != 40000+8 {
+		t.Fatalf("streamed %d bytes, want 40008", len(out))
+	}
+}
+
 func TestCappedRing(t *testing.T) {
 	w := &capped{limit: 10}
 	for _, s := range []string{"abc", "defgh", "ijklmnop", "q"} {

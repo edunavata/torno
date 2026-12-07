@@ -65,6 +65,7 @@ func TestHelpListsAllExitCodes(t *testing.T) {
 		"Task and session:", "Safety and budget:", "Output:",
 		"--max-cost USD", "--max-turns N", "--permission-mode MODE", "--allow RULE", "--output-format FORMAT",
 		"-v, --verbose", "-V, --version", "one JSON event per line",
+		"torno sandbox -- CMD",
 		home + "/.config/torno/config.toml",
 	} {
 		if !strings.Contains(got, want) {
