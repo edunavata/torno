@@ -1,6 +1,6 @@
 # Architecture
 
-The state of the code at 2026-12-07 (HEAD 97cf7b9). The "why" lives in docs/design.md and docs/decisions.md, the external contract in docs/cli-contract.md. Planned changes are marked → with their D-entry.
+The state of the code at 2026-12-07 (HEAD ecfc84f). The "why" lives in docs/design.md and docs/decisions.md, the external contract in docs/cli-contract.md. Planned changes are marked → with their D-entry.
 
 ## Package graph
 
@@ -8,7 +8,7 @@ Only module-internal imports are shown. An arrow means "imports".
 
 ```mermaid
 flowchart TD
-    cmd_torno["cmd/torno: flags, wiring, models subcommand"]
+    cmd_torno["cmd/torno: flags, wiring, models and sandbox subcommands"]
     cmd_eval["cmd/torno-eval: flags, wiring"]
     eval["internal/eval: scenario runner (spawns torno -p)"]
     headless["internal/ui/headless: -p output, exit codes, -v"]
@@ -58,7 +58,8 @@ sequenceDiagram
     participant S as session (JSONL)
     C->>C: load config layers, catalog, AGENTS.md, pick shell (bwrap or refuse)
     C->>S: create or open + lock + repair
-    C->>H: Run(prompt)
+    C->>H: Run(prompt, Init: session, model, permission mode, cwd, build version)
+    H->>C: stream-json opens with the system/init line
     H->>A: Run(ctx, prompt) → event channel
     loop until stop, budget, loop, denied streak, cancel
         A->>A: compact if ≥ threshold of the window
@@ -67,9 +68,10 @@ sequenceDiagram
         A->>S: message + usage lines
         A->>X: each tool call: schema check → Before hook (allow/ask/deny)
         X->>T: run
+        X-->>A: denied call: typed result (llm.Message.Denied, tool_result.denied)
         T-->>A: Result (errors are results, never Go errors to the loop)
     end
-    A->>S: end line (reason, turns)
+    A->>S: end line (reason, turns, model, cost, tokens, denials, tool_errors, compactions)
     A-->>H: TurnEnd
     H-->>C: result object + exit code
 ```
@@ -89,6 +91,9 @@ sequenceDiagram
   - The cost budget is checked before each model call.
   - The compaction summary call is not a turn.
 - **Prompt caching:** system prompt and tool specs are byte-stable (no date, cwd or id). The working directory opens the first user message (`agent.WorkspaceNote`). Usage carries cached tokens. The session id is sent for provider-side caching.
+- **Headless output** (`ui/headless`): in `stream-json` the first line is the `system/init` event, built in `cmd/torno/main.go` from `headless.Init` (session id and path, model, permission mode, cwd, torno version). A denied call reaches the harness as a typed result: the tool message carries `llm.Message.Denied` and the event `tool_result` carries `denied: true`.
+- **End record:** `agent/agent.go` `endRecord` and `session/session.go` `End` hold the same JSON: reason, turns, the model that answered, `cost_usd`, input/output/cached token totals, `denials`, `tool_errors` and `compactions`. Denials are a subset of the tool errors.
+- **Setup and exit codes:** a setup error after flag parsing goes through `headless.Fail` (`cmd/torno/main.go` `setupFail`): the result object of the format in `json` and `stream-json`, exit 1. A bad `--resume`/`--continue` is decided before anything is read (`checkResumeFlags`) and exits 64; a signal that lands before the agent is built is reported as a cancelled run, exit 130.
 
 ## Permissions and sandbox (today)
 
@@ -116,14 +121,44 @@ flowchart TD
   - `$HOME` is an empty tmpfs except the working directory, `--add-dir`, GOROOT/GOMODCACHE, worktree git dirs and PATH entries (D-028).
   - `--unshare-all`, with `--share-net` only when `sandbox_network = true`.
   - `--new-session` and `--die-with-parent`.
-  - The run-task gate, close-task and the pre-push hook run `make check` on the host (→ `torno sandbox --`, D-044).
+  - The run-task gate, close-task and the pre-push hook run `make check` in the sandbox (D-044): see the two flows below.
+
+```mermaid
+flowchart TD
+    cli["torno sandbox -- CMD"] --> parse{"-- and CMD given?"}
+    parse -->|no| usage["stderr: torno sandbox: <problem> + hint; exit 64"]
+    parse -->|yes| cfg["config.Load(cwd); sandbox_network forced false"]
+    cfg --> pick{"pickShell: sandbox off or bwrap unusable?"}
+    pick -->|yes| refuse["stderr: reason; exit 1, never on the host"]
+    pick -->|no| run["shell.Bwrap.Run(Cmd{Stream: stdout})"]
+    run --> code["exit code of CMD, 0..255; killed by a signal: 1"]
+```
+
+- `cmd/torno/sandbox.go`: argv after the required `--` is POSIX single-quoted and run with `bash -c` inside `shell.Bwrap`, so nothing in it is interpreted; `Cmd.Stream` passes stdout and stderr through untruncated. Before `--` only `-h`/`--help` is accepted.
+- `pickShell` gets the config with `sandbox_network` forced to false, so a script never gets the network whatever the file says; the working directory is the sandbox root.
+- Exit codes: the command's own 0..255; 1 when the sandbox is off or unusable, in which case the command never runs on the host; 64 for a usage error; a command killed by a signal is 1.
+- The sandbox hides `/run` with an empty tmpfs and gives every command a private `/tmp`; `DBUS_SESSION_BUS_ADDRESS`, `SSH_AUTH_SOCK`, `GPG_AGENT_INFO`, `XDG_RUNTIME_DIR`, `DISPLAY` and `WAYLAND_DISPLAY` are stripped (`shell/bwrap_linux.go`).
+
+```mermaid
+flowchart LR
+    rt["scripts/run-task.sh steps()"] --> sb["torno-stable sandbox -- make check"]
+    ct["scripts/close-task.sh check_after_rebase()"] --> sb
+    pp[".githooks/pre-push"] --> has{"torno-stable on PATH?"}
+    has -->|yes| sb
+    has -->|no| host["make check on the host, with a warning"]
+```
+
+- The verification gate runs `make check` in the sandbox: `scripts/run-task.sh` (`steps`) and `scripts/close-task.sh` (`check_after_rebase`) call `"$TORNO_BIN" sandbox -- make check`, default `torno-stable`.
+- close-task treats a missing binary as a hard error: without it the check never falls back to the host.
+- The pre-push hook is the only fallback: with `torno-stable` not installed it warns on stderr and runs plain `make check`.
 - **Without usable bwrap,** torno refuses to start unless the user config says `sandbox = "off"` (D-016).
 - → D-030 replaces modes with profiles (`plan`, `ask`, `edit`): in `plan` and `edit`, bash runs inside the sandbox without asking, and the parser keeps only rule matching, compound splitting and the `ask` read-only list.
 
 ## Configuration
 
-- Layers: embedded `internal/config/config.example.toml` < `~/.config/torno/config.toml` < `.torno/config.toml` < flags.
-- The project layer can add deny/ask rules, set mode `default` or `plan`, set `default_model`, add new aliases on known providers, set `max_turns` (→ lower only, D-043) and lower `max_cost`. Anything else is a load error.
+- Layers: embedded `internal/config/config.example.toml` < the user file < `.torno/config.toml` < flags.
+- The user file is `config.UserPath()` (`internal/config/config.go`): `$XDG_CONFIG_HOME/torno/config.toml`, else `~/.config/torno/config.toml`.
+- The project layer can add deny/ask rules, set mode `default` or `plan`, set `default_model`, add new aliases on known providers, lower `max_turns` and lower `max_cost`. Anything else is a load error: `checkProject` rejects `sandbox`, `sandbox_network`, `permissions.allow`, `compaction.threshold`, a raise of `max_turns` and a `max_cost` above the budget below it, so an untrusted project file can only lower a budget.
 
 ## Session format
 
@@ -133,11 +168,11 @@ flowchart TD
 
 | type | data |
 | --- | --- |
-| `meta` | `torno` (version, → real build version), `model`, `cwd` |
-| `message` | `llm.Message`: role, content, reasoning, tool calls, tool_call_id, is_error (never sent to the provider), model, provider data |
+| `meta` | `torno` (build version), `model`, `cwd` |
+| `message` | `llm.Message`: role, content, reasoning, tool calls, tool_call_id, is_error (never sent to the provider), denied (a refused call; implies is_error, also never sent), model, provider data |
 | `compaction` | `summary`, `keeps_from` (line id of the first kept message) |
 | `usage` | `turn`, `model`, `input_tokens`, `output_tokens`, `cached_tokens`, `cost_usd` |
-| `end` | `reason`, `turns` (→ totals, D-039) |
+| `end` | `reason`, `turns`, `model`, `cost_usd`, `input_tokens`, `output_tokens`, `cached_tokens`, `denials`, `tool_errors`, `compactions` |
 
 - **Resume:** replays the messages after the last compaction. Repair closes tool calls that have no result, and adds a synthetic `[interrupted]` assistant message.
 - **Backups:** `<id>.backups/` with `index.jsonl` copies each file before edit/write; nothing restores them (→ removed, D-038).
@@ -145,6 +180,7 @@ flowchart TD
 ## Evaluation
 
 - `torno-eval` runs `torno -p --output-format stream-json` per scenario × model in a temporary git copy of `eval/tasks/<name>/repo`.
+- It records the `torno --version` output of the binary the runs start (`cmd/torno-eval/main.go` `tornoVersion`): the version is in the banner (`startLine`) and in every JSONL row as `torno_version` (`internal/eval/report.go`), so no result can come from a stale build.
 - It reads the final result line, then runs `verify.sh`, which writes the hidden `TestHidden*` tests and runs `go test` with `GOPROXY=off`.
 - Output is JSONL per run plus a summary table on stderr.
 - Runs go in parallel: `-j` and `--per-model`.
