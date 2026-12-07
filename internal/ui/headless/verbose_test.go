@@ -31,14 +31,14 @@ func TestVerboseWritesStderrOnly(t *testing.T) {
 		agent.TurnEnd{Usage: llm.Usage{InputTokens: 1, OutputTokens: 2, CostUSD: 0.0001}, Reason: "stop"},
 	)
 	code := Run(context.Background(), &stdout, nil, FormatStreamJSON, NewVerbose(&stderr, false),
-		run, "p", "m", "sid", "sp")
+		run, "p", testInit)
 	if code != ExitOK {
 		t.Fatalf("exit = %d, want %d", code, ExitOK)
 	}
 
 	// Every stdout line is one stream-json envelope, as before the flag.
 	lines := streamLines(t, stdout.Bytes())
-	if want := 5; len(lines) != want { // text, tool call, tool result, usage, result
+	if want := 6; len(lines) != want { // system, text, tool call, tool result, usage, result
 		t.Fatalf("stdout lines = %d, want %d:\n%s", len(lines), want, stdout.String())
 	}
 	for _, s := range []string{"assistant:", "▸", "✓", "turn 1 in="} {
@@ -78,7 +78,7 @@ func TestVerboseNoColorWhenNotTTY(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			var stderr bytes.Buffer
 			if code := Run(context.Background(), &bytes.Buffer{}, nil, FormatText,
-				NewVerbose(&stderr, tt.color), log, "p", "m", "sid", "sp"); code != ExitOK {
+				NewVerbose(&stderr, tt.color), log, "p", testInit); code != ExitOK {
 				t.Fatalf("exit = %d, want %d", code, ExitOK)
 			}
 			got := stderr.String()
@@ -109,7 +109,7 @@ func TestVerboseTruncates(t *testing.T) {
 		agent.TurnEnd{Usage: llm.Usage{InputTokens: 1, CostUSD: 0.0012}, Reason: "stop"},
 	)
 	if code := Run(context.Background(), &bytes.Buffer{}, nil, FormatText, NewVerbose(&stderr, false),
-		run, "p", "m", "sid", "sp"); code != ExitOK {
+		run, "p", testInit); code != ExitOK {
 		t.Fatalf("exit = %d, want %d", code, ExitOK)
 	}
 
@@ -173,7 +173,7 @@ func TestVerboseResultLineHasToolName(t *testing.T) {
 		agent.TurnEnd{Reason: "stop"},
 	)
 	if code := Run(context.Background(), &bytes.Buffer{}, nil, FormatText, NewVerbose(&stderr, false),
-		run, "p", "m", "sid", "sp"); code != ExitOK {
+		run, "p", testInit); code != ExitOK {
 		t.Fatalf("exit = %d, want %d", code, ExitOK)
 	}
 
@@ -197,7 +197,7 @@ func TestVerboseTurnLines(t *testing.T) {
 		agent.TurnEnd{Usage: llm.Usage{CostUSD: 0.003}, Reason: "stop"},
 	)
 	if code := Run(context.Background(), &bytes.Buffer{}, nil, FormatText, v,
-		run, "p", "m", "sid", "sp"); code != ExitOK {
+		run, "p", testInit); code != ExitOK {
 		t.Fatalf("exit = %d, want %d", code, ExitOK)
 	}
 
@@ -242,7 +242,7 @@ func TestVerboseShowsCachedPercent(t *testing.T) {
 			)
 			var stdout, stderr bytes.Buffer
 			if code := Run(context.Background(), &stdout, nil, FormatText, NewVerbose(&stderr, false),
-				run, "p", "m", "sid", "sp"); code != ExitOK {
+				run, "p", testInit); code != ExitOK {
 				t.Fatalf("exit = %d, want %d", code, ExitOK)
 			}
 			if !strings.Contains(stderr.String(), tt.want) {
@@ -252,7 +252,7 @@ func TestVerboseShowsCachedPercent(t *testing.T) {
 			// Without -v: same stdout, and no percentage anywhere.
 			var plain bytes.Buffer
 			if code := Run(context.Background(), &plain, nil, FormatText, nil,
-				run, "p", "m", "sid", "sp"); code != ExitOK {
+				run, "p", testInit); code != ExitOK {
 				t.Fatalf("plain exit = %d, want %d", code, ExitOK)
 			}
 			if stdout.String() != plain.String() {
@@ -313,7 +313,7 @@ func TestVerboseSkipsEmptyAssistant(t *testing.T) {
 		agent.TurnEnd{Reason: "stop"},
 	)
 	if code := Run(context.Background(), &bytes.Buffer{}, nil, FormatText, NewVerbose(&stderr, false),
-		run, "p", "m", "sid", "sp"); code != ExitOK {
+		run, "p", testInit); code != ExitOK {
 		t.Fatalf("exit = %d, want %d", code, ExitOK)
 	}
 
@@ -347,7 +347,7 @@ func TestVerboseSingleLinePerDenial(t *testing.T) {
 		agent.TurnEnd{Reason: "stop"},
 	)
 	if code := Run(context.Background(), &bytes.Buffer{}, nil, FormatText, NewVerbose(&stderr, false),
-		run, "p", "m", "sid", "sp"); code != ExitOK {
+		run, "p", testInit); code != ExitOK {
 		t.Fatalf("exit = %d, want %d", code, ExitOK)
 	}
 
@@ -376,12 +376,12 @@ func TestNoVerboseUnchanged(t *testing.T) {
 	}{
 		{"text", FormatText, 0, "final\n"},
 		{"json", FormatJSON, 1, ""},
-		{"stream-json", FormatStreamJSON, 3, ""}, // text_delta, usage_update and result
+		{"stream-json", FormatStreamJSON, 4, ""}, // system, text_delta, usage_update and result
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var out bytes.Buffer
-			if code := Run(context.Background(), &out, nil, tt.format, nil, answer, "p", "m", "sid", "sp"); code != ExitOK {
+			if code := Run(context.Background(), &out, nil, tt.format, nil, answer, "p", testInit); code != ExitOK {
 				t.Fatalf("exit = %d, want %d", code, ExitOK)
 			}
 			if tt.text != "" {
@@ -397,7 +397,7 @@ func TestNoVerboseUnchanged(t *testing.T) {
 			// The same run with verbose on keeps stdout byte for byte.
 			var out2, stderr bytes.Buffer
 			if code := Run(context.Background(), &out2, nil, tt.format, NewVerbose(&stderr, false),
-				answer, "p", "m", "sid", "sp"); code != ExitOK {
+				answer, "p", testInit); code != ExitOK {
 				t.Fatalf("verbose exit = %d, want %d", code, ExitOK)
 			}
 			if out2.String() != out.String() {

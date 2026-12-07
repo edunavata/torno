@@ -133,8 +133,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 		stop()
 	}()
 
+	cfg, err := config.Load(cwd)
+	if err != nil {
+		return fail(fmt.Errorf("load config: %w", err))
+	}
+
 	a, modelID, closeSession, err := build(ctx, buildOpts{
-		alias: *model, maxTurns: *maxTurns, maxCost: *maxCost, sessionID: sessionID, resumed: resumed, sessDir: sessDir,
+		cfg: cfg, alias: *model, maxTurns: *maxTurns, maxCost: *maxCost, sessionID: sessionID, resumed: resumed, sessDir: sessDir,
 		permMode: *permFlag, allow: allow, addDirs: readDirs,
 	})
 	if err != nil {
@@ -150,7 +155,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		verboseLog.Start(modelID, sessionPath)
 	}
 	defer closeSession()
-	return headless.Run(ctx, stdout, summary, *format, verboseLog, a.Run, *prompt, modelID, sessionID, sessionPath)
+	info, ok := debug.ReadBuildInfo()
+	return headless.Run(ctx, stdout, summary, *format, verboseLog, a.Run, *prompt, headless.Init{
+		SessionID: sessionID, SessionPath: sessionPath, Model: modelID,
+		PermissionMode: permMode(*permFlag, cfg.Permissions.Mode), Cwd: cwd,
+		TornoVersion: buildVersion(info, ok),
+	})
 }
 
 // helpText is the usage of torno. Its two %s are the default model and the
@@ -221,17 +231,25 @@ func defaultModelText(cwd string) string {
 	return cfg.DefaultModel
 }
 
+// buildVersion returns the module version of this build: "devel" when it
+// carries none.
+func buildVersion(info *debug.BuildInfo, ok bool) string {
+	if ok && info != nil {
+		if v := info.Main.Version; v != "" && v != "(devel)" {
+			return v
+		}
+	}
+	return "devel"
+}
+
 // versionLine returns the one-line output of --version: the module version
 // ("devel" when unknown) and the short vcs revision, marked dirty when the
 // tree had local changes.
 func versionLine(info *debug.BuildInfo, ok bool) string {
-	version := "devel"
+	version := buildVersion(info, ok)
 	var rev string
 	var dirty bool
 	if ok && info != nil {
-		if v := info.Main.Version; v != "" && v != "(devel)" {
-			version = v
-		}
 		for _, s := range info.Settings {
 			switch s.Key {
 			case "vcs.revision":
@@ -318,6 +336,7 @@ func fail(err error) int {
 }
 
 type buildOpts struct {
+	cfg       *config.Config // already loaded by the caller, which also reports the permission mode
 	alias     string
 	maxTurns  int
 	maxCost   float64 // --max-cost, 0 for config
@@ -343,19 +362,16 @@ func resolveAddDirs(dirs []string) ([]string, error) {
 	return out, nil
 }
 
-// build wires config, provider, catalog check, tools and the session into an
-// Agent. The session is opened last, so a failed build leaves no file behind.
-// The returned func closes the session.
+// build wires the already loaded config, provider, catalog check, tools and the
+// session into an Agent. The session is opened last, so a failed build leaves
+// no file behind. The returned func closes the session.
 func build(ctx context.Context, o buildOpts) (*agent.Agent, string, func(), error) {
 	alias, sessionID := o.alias, o.sessionID
 	cwd, err := os.Getwd()
 	if err != nil {
 		return nil, "", nil, fmt.Errorf("working directory: %w", err)
 	}
-	cfg, err := config.Load(cwd)
-	if err != nil {
-		return nil, "", nil, fmt.Errorf("load config: %w", err)
-	}
+	cfg := o.cfg
 	sh, err := pickShell(ctx, cfg, cwd, o.addDirs, shell.BwrapUsable)
 	if err != nil {
 		return nil, "", nil, err

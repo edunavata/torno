@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/edunavata/torno/internal/agent"
 	"github.com/edunavata/torno/internal/llm"
@@ -26,6 +27,13 @@ func events(es ...agent.Event) RunFunc {
 		close(ch)
 		return ch, nil
 	}
+}
+
+// testInit is the Init most tests hand to Run: the model and session the result
+// assertions expect, plus the fields only the system event carries.
+var testInit = Init{
+	SessionID: "sid", SessionPath: "sp", Model: "m",
+	PermissionMode: "default", Cwd: "/work", TornoVersion: "v0.0.0-test",
 }
 
 func TestRun(t *testing.T) {
@@ -96,7 +104,7 @@ func TestRun(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var buf bytes.Buffer
-			got := Run(context.Background(), &buf, nil, tt.format, nil, tt.run, "p", "m", "sid", "sp")
+			got := Run(context.Background(), &buf, nil, tt.format, nil, tt.run, "p", testInit)
 			if got != tt.wantExit {
 				t.Fatalf("exit = %d, want %d", got, tt.wantExit)
 			}
@@ -129,7 +137,7 @@ func TestRun(t *testing.T) {
 func runOnce(t *testing.T, format string, run RunFunc) (int, result) {
 	t.Helper()
 	var out bytes.Buffer
-	code := Run(context.Background(), &out, nil, format, nil, run, "p", "m", "sid", "sp")
+	code := Run(context.Background(), &out, nil, format, nil, run, "p", testInit)
 	if format == FormatText {
 		return code, result{}
 	}
@@ -141,22 +149,33 @@ func runOnce(t *testing.T, format string, run RunFunc) (int, result) {
 	return code, r
 }
 
-// denied builds a run that asks permission n times and ends with end, with a
-// fresh reply channel per call so the run can be replayed per format.
+// denied builds a run in which a deny rule refuses n calls and then end arrives:
+// the consumer only sees the denied ToolResult of each call.
 func denied(n int, end agent.Event) RunFunc {
-	return func(context.Context, string) (<-chan agent.Event, error) {
-		es := make([]agent.Event, 0, n+1)
-		for range n {
-			es = append(es, agent.PermissionRequest{Call: llm.ToolCall{Name: "bash"}, Reply: make(chan agent.Decision, 1)})
-		}
-		es = append(es, end)
-		ch := make(chan agent.Event, len(es))
-		for _, e := range es {
-			ch <- e
-		}
-		close(ch)
-		return ch, nil
+	es := make([]agent.Event, 0, n+1)
+	for range n {
+		es = append(es, agent.ToolResult{
+			Call:   llm.ToolCall{Name: "bash"},
+			Result: tool.Result{Content: `tool "bash" denied: not allowed`, IsError: true},
+			Denied: true,
+		})
 	}
+	return events(append(es, end)...)
+}
+
+// asked builds a run in which -p mode denies n calls after asking for approval,
+// with a fresh reply channel per call: the PermissionRequest and the denied
+// ToolResult that answers it.
+func asked(n int, end agent.Event) RunFunc {
+	es := make([]agent.Event, 0, 2*n+1)
+	for range n {
+		call := llm.ToolCall{Name: "bash"}
+		es = append(es,
+			agent.PermissionRequest{Call: call, Reply: make(chan agent.Decision, 1)},
+			agent.ToolResult{Call: call, Result: tool.Result{Content: `tool "bash" denied: -p mode`, IsError: true}, Denied: true},
+		)
+	}
+	return events(append(es, end)...)
 }
 
 // allFormats is the set every exit-code test walks, so text and both JSON
@@ -287,7 +306,7 @@ func TestExitCodeDeniedStreakIs5(t *testing.T) {
 func TestTextUsageLineOnStderr(t *testing.T) {
 	end := agent.TurnEnd{Usage: llm.Usage{InputTokens: 1, OutputTokens: 2, CostUSD: 0.5}, Reason: "stop"}
 	var out, sum bytes.Buffer
-	Run(context.Background(), &out, &sum, FormatText, nil, events(agent.TextDelta{Text: "the answer"}, end), "p", "m", "sid", "sp")
+	Run(context.Background(), &out, &sum, FormatText, nil, events(agent.TextDelta{Text: "the answer"}, end), "p", testInit)
 	if out.String() != "the answer\n" {
 		t.Errorf("stdout = %q, want exactly the answer", out.String())
 	}
@@ -343,19 +362,24 @@ func TestRunExitCodeCancelled(t *testing.T) {
 	}
 }
 
+// TestRunNumDenials covers both ways a tool result can be denied: a deny rule
+// refusing the call, and the ask of -p mode. Every denied result counts, and a
+// denial on its own never changes the exit code.
 func TestRunNumDenials(t *testing.T) {
 	tests := []struct {
 		name     string
+		deny     func(int, agent.Event) RunFunc
 		end      agent.Event
 		wantCode int
 	}{
-		{"denials do not change the code", agent.TurnEnd{Reason: "stop"}, ExitOK},
-		{"the end reason still decides", agent.TurnEnd{Reason: agent.ReasonMaxTurns}, ExitMaxTurns},
+		{"deny rule denials do not change the code", denied, agent.TurnEnd{Reason: "stop"}, ExitOK},
+		{"asked denials do not change the code", asked, agent.TurnEnd{Reason: "stop"}, ExitOK},
+		{"the end reason still decides", denied, agent.TurnEnd{Reason: agent.ReasonMaxTurns}, ExitMaxTurns},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			for _, format := range allFormats {
-				code, res := runOnce(t, format, denied(2, tt.end))
+				code, res := runOnce(t, format, tt.deny(2, tt.end))
 				if code != tt.wantCode {
 					t.Fatalf("%s: exit = %d, want %d", format, code, tt.wantCode)
 				}
@@ -370,7 +394,7 @@ func TestRunNumDenials(t *testing.T) {
 func TestRunJSONUsageAndTurns(t *testing.T) {
 	var buf bytes.Buffer
 	Run(context.Background(), &buf, nil, FormatJSON, nil, events(agent.UsageUpdate{}, agent.UsageUpdate{},
-		agent.TurnEnd{Usage: llm.Usage{InputTokens: 7, CostUSD: 0.25}, Reason: "stop"}), "p", "m", "s", "sp")
+		agent.TurnEnd{Usage: llm.Usage{InputTokens: 7, CostUSD: 0.25}, Reason: "stop"}), "p", Init{Model: "m", SessionID: "s", SessionPath: "sp"})
 	var r result
 	if err := json.Unmarshal(buf.Bytes(), &r); err != nil {
 		t.Fatal(err)
@@ -397,7 +421,7 @@ func TestRunModelFallbackAndErrorField(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var buf bytes.Buffer
-			Run(context.Background(), &buf, nil, FormatJSON, nil, tt.run, "p", "m", "sid", "sp")
+			Run(context.Background(), &buf, nil, FormatJSON, nil, tt.run, "p", testInit)
 			var r result
 			if err := json.Unmarshal(buf.Bytes(), &r); err != nil {
 				t.Fatal(err)
@@ -423,7 +447,7 @@ func TestRunModelFallbackLogsPrices(t *testing.T) {
 	code := Run(context.Background(), &out, nil, FormatText, nil,
 		events(agent.ModelFallback{From: "a", To: "b", FromPrice: 0, ToPrice: 0.2, Reason: errors.New("429")},
 			agent.TextDelta{Text: "ok"}, agent.TurnEnd{Reason: "stop"}),
-		"p", "a", "sid", "sp")
+		"p", testInit)
 	if code != ExitOK {
 		t.Fatalf("exit = %d", code)
 	}
@@ -452,7 +476,7 @@ func TestFailSameSchema(t *testing.T) {
 		return ks
 	}
 	var ok, fail bytes.Buffer
-	Run(context.Background(), &ok, nil, FormatJSON, nil, events(agent.TurnEnd{Reason: "stop"}), "p", "m", "sid", "sp")
+	Run(context.Background(), &ok, nil, FormatJSON, nil, events(agent.TurnEnd{Reason: "stop"}), "p", testInit)
 	if code := Fail(&fail, FormatJSON, errors.New("no usable model"), "m", "sid", "sp"); code != ExitError {
 		t.Fatalf("exit = %d", code)
 	}
@@ -485,7 +509,7 @@ func TestRunSummaryLine(t *testing.T) {
 			if tt.summary {
 				sw = &sum
 			}
-			Run(context.Background(), &out, sw, tt.format, nil, events(agent.TextDelta{Text: "x"}, end), "p", "m", "sid", "sp")
+			Run(context.Background(), &out, sw, tt.format, nil, events(agent.TextDelta{Text: "x"}, end), "p", testInit)
 			if sum.String() != tt.want {
 				t.Fatalf("summary = %q, want %q", sum.String(), tt.want)
 			}
@@ -498,7 +522,7 @@ func TestRunDeniesPermissionRequests(t *testing.T) {
 	run := events(agent.PermissionRequest{Call: llm.ToolCall{Name: "bash"}, Reply: reply},
 		agent.TextDelta{Text: "ok"}, agent.TurnEnd{Reason: "stop"})
 	var out, errw bytes.Buffer
-	if code := Run(context.Background(), &out, &errw, FormatText, nil, run, "p", "m", "s", "sp"); code != ExitOK {
+	if code := Run(context.Background(), &out, &errw, FormatText, nil, run, "p", Init{Model: "m", SessionID: "s", SessionPath: "sp"}); code != ExitOK {
 		t.Fatalf("exit = %d", code)
 	}
 	d := <-reply
@@ -516,7 +540,7 @@ func TestRunDenialForwardsReason(t *testing.T) {
 	run := events(agent.PermissionRequest{Call: llm.ToolCall{Name: "bash"}, Reason: why, Reply: reply},
 		agent.TurnEnd{Reason: "stop"})
 	var out bytes.Buffer
-	if code := Run(context.Background(), &out, nil, FormatText, nil, run, "p", "m", "s", "sp"); code != ExitOK {
+	if code := Run(context.Background(), &out, nil, FormatText, nil, run, "p", Init{Model: "m", SessionID: "s", SessionPath: "sp"}); code != ExitOK {
 		t.Fatalf("exit = %d", code)
 	}
 	if d := <-reply; !d.Deny || !strings.HasPrefix(d.Reason, why) {
@@ -540,7 +564,7 @@ func TestRunDenialHintNamesTheAlternative(t *testing.T) {
 			run := events(agent.PermissionRequest{Call: llm.ToolCall{Name: "bash"}, Reason: tt.reason, Reply: reply},
 				agent.TurnEnd{Reason: "stop"})
 			var out bytes.Buffer
-			if code := Run(context.Background(), &out, nil, FormatText, nil, run, "p", "m", "s", "sp"); code != ExitOK {
+			if code := Run(context.Background(), &out, nil, FormatText, nil, run, "p", Init{Model: "m", SessionID: "s", SessionPath: "sp"}); code != ExitOK {
 				t.Fatalf("exit = %d", code)
 			}
 			d := <-reply
@@ -594,12 +618,12 @@ func TestStreamJSONOneEventPerLine(t *testing.T) {
 	}
 	run := events(append(streamed, agent.TurnEnd{Reason: "stop"})...)
 	var out bytes.Buffer
-	if code := Run(context.Background(), &out, nil, FormatStreamJSON, nil, run, "p", "m", "sid", "sp"); code != ExitOK {
+	if code := Run(context.Background(), &out, nil, FormatStreamJSON, nil, run, "p", testInit); code != ExitOK {
 		t.Fatalf("exit = %d", code)
 	}
 
 	lines := streamLines(t, out.Bytes())
-	if want := len(streamed) + 1; len(lines) != want {
+	if want := len(streamed) + 2; len(lines) != want { // one line per event, the system event and the result
 		t.Fatalf("lines = %d, want %d:\n%s", len(lines), want, out.String())
 	}
 	var r result
@@ -616,7 +640,7 @@ func TestStreamJSONErrorResult(t *testing.T) {
 	var out bytes.Buffer
 	code := Run(context.Background(), &out, nil, FormatStreamJSON, nil,
 		events(agent.TextDelta{Text: "partial"}, agent.Error{Err: boom}, agent.TurnEnd{Reason: agent.ReasonError}),
-		"p", "m", "sid", "sp")
+		"p", testInit)
 	if code != ExitError {
 		t.Fatalf("exit = %d, want %d", code, ExitError)
 	}
@@ -633,7 +657,7 @@ func TestStreamJSONErrorResult(t *testing.T) {
 func TestStreamJSONCompaction(t *testing.T) {
 	var out bytes.Buffer
 	Run(context.Background(), &out, nil, FormatStreamJSON, nil,
-		events(agent.Compacted{Before: 1000, After: 200}, agent.TurnEnd{Reason: "stop"}), "p", "m", "sid", "sp")
+		events(agent.Compacted{Before: 1000, After: 200}, agent.TurnEnd{Reason: "stop"}), "p", testInit)
 
 	var compacted int
 	for _, line := range streamLines(t, out.Bytes()) {
@@ -661,7 +685,8 @@ func TestStreamJSONCompaction(t *testing.T) {
 func TestStreamJSONSessionPath(t *testing.T) {
 	var out bytes.Buffer
 	Run(context.Background(), &out, nil, FormatStreamJSON, nil,
-		events(agent.TextDelta{Text: "ok"}, agent.TurnEnd{Reason: "stop"}), "p", "m", "sid", "/state/sessions/p/sid.jsonl")
+		events(agent.TextDelta{Text: "ok"}, agent.TurnEnd{Reason: "stop"}), "p",
+		Init{Model: "m", SessionID: "sid", SessionPath: "/state/sessions/p/sid.jsonl"})
 
 	lines := streamLines(t, out.Bytes())
 	var r result
@@ -671,4 +696,168 @@ func TestStreamJSONSessionPath(t *testing.T) {
 	if want := "/state/sessions/p/sid.jsonl"; r.SessionPath != want {
 		t.Fatalf("session_path = %q, want %q", r.SessionPath, want)
 	}
+}
+
+// TestStreamJSONStartsWithSystem checks the system/init event that opens every
+// stream, one table case per contract field.
+func TestStreamJSONStartsWithSystem(t *testing.T) {
+	init := Init{
+		SessionID: "sid", SessionPath: "/state/sessions/p/sid.jsonl", Model: "m",
+		PermissionMode: "acceptEdits", Cwd: "/work", TornoVersion: "v1.2.3",
+	}
+	var out bytes.Buffer
+	Run(context.Background(), &out, nil, FormatStreamJSON, nil,
+		events(agent.TextDelta{Text: "ok"}, agent.TurnEnd{Reason: "stop"}), "p", init)
+
+	lines := streamLines(t, out.Bytes())
+	first := decodeLine(t, lines[0])
+	tests := []struct {
+		key  string
+		want any
+	}{
+		{"type", "system"},
+		{"subtype", "init"},
+		{"session_id", "sid"},
+		{"session_path", "/state/sessions/p/sid.jsonl"},
+		{"model", "m"},
+		{"permission_mode", "acceptEdits"},
+		{"cwd", "/work"},
+		{"torno_version", "v1.2.3"},
+	}
+	for _, tt := range tests {
+		if got := first[tt.key]; got != tt.want {
+			t.Errorf("system %s = %v, want %v", tt.key, got, tt.want)
+		}
+	}
+	if len(first) != len(tests) {
+		t.Errorf("system event = %v, want exactly %d fields", first, len(tests))
+	}
+	if last := decodeLine(t, lines[len(lines)-1]); last["type"] != "result" {
+		t.Errorf("last line = %v, want the result object", last)
+	}
+}
+
+// TestStreamJSONEventFields checks the contract fields of the events that carry
+// new or renamed ones, one table case per field.
+func TestStreamJSONEventFields(t *testing.T) {
+	call := llm.ToolCall{ID: "c1", Name: "bash"}
+	reply := make(chan agent.Decision, 1)
+	tests := []struct {
+		name string
+		ev   agent.Event
+		typ  string
+		want map[string]any
+		gone []string
+	}{
+		{
+			name: "reasoning_delta carries the text", ev: agent.ReasoningDelta{Text: "weighing it"},
+			typ: "reasoning_delta", want: map[string]any{"text": "weighing it"},
+		},
+		{
+			name: "tool_result carries denied", ev: agent.ToolResult{Call: call, Result: tool.Result{Content: "no", IsError: true}, Denied: true},
+			typ: "tool_result", want: map[string]any{"denied": true},
+		},
+		{
+			name: "tool_result denied is false when allowed", ev: agent.ToolResult{Call: call},
+			typ: "tool_result", want: map[string]any{"denied": false},
+		},
+		{
+			name: "retry carries wait_ms and error",
+			ev:   agent.Retry{Attempt: 2, Wait: 1500 * time.Millisecond, Discarded: true, Err: errors.New("429")},
+			typ:  "retry",
+			want: map[string]any{"attempt": float64(2), "wait_ms": float64(1500), "discarded": true, "error": "429"},
+			gone: []string{"wait", "err"},
+		},
+		{
+			name: "model_fallback carries error", ev: agent.ModelFallback{From: "a", To: "b", Reason: errors.New("429")},
+			typ: "model_fallback", want: map[string]any{"error": "429"}, gone: []string{"reason"},
+		},
+		{
+			name: "permission_request carries the ask reason",
+			ev:   agent.PermissionRequest{Call: call, Reason: "needs approval", Reply: reply},
+			typ:  "permission_request", want: map[string]any{"reason": "needs approval"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var out bytes.Buffer
+			Run(context.Background(), &out, nil, FormatStreamJSON, nil,
+				events(tt.ev, agent.TurnEnd{Reason: "stop"}), "p", testInit)
+			m := lineOfType(t, out.Bytes(), tt.typ)
+			for k, want := range tt.want {
+				if got := m[k]; got != want {
+					t.Errorf("%s.%s = %v, want %v", tt.typ, k, got, want)
+				}
+			}
+			for _, k := range tt.gone {
+				if _, ok := m[k]; ok {
+					t.Errorf("%s still has the old field %q: %v", tt.typ, k, m)
+				}
+			}
+		})
+	}
+}
+
+// TestRunExitCodeDenyRuleDenial checks a denial from a deny rule: counted, and
+// exit 0 because the run still ends on stop.
+func TestRunExitCodeDenyRuleDenial(t *testing.T) {
+	run := events(
+		agent.ToolResult{Call: llm.ToolCall{Name: "bash"}, Result: tool.Result{Content: `tool "bash" denied: not allowed`, IsError: true}, Denied: true},
+		agent.TextDelta{Text: "ok"}, agent.TurnEnd{Reason: "stop"})
+	for _, format := range allFormats {
+		code, res := runOnce(t, format, run)
+		if code != ExitOK {
+			t.Fatalf("%s: exit = %d, want %d", format, code, ExitOK)
+		}
+		if format != FormatText && (res.NumDenials != 1 || res.Subtype != "success" || res.IsError) {
+			t.Fatalf("%s: result = %+v", format, res)
+		}
+	}
+}
+
+// TestRunExitCodeUnknownFinishReason checks a provider finish reason that is
+// neither stop nor length: exit 1 with error_during_execution.
+func TestRunExitCodeUnknownFinishReason(t *testing.T) {
+	tests := []struct {
+		name   string
+		reason string
+	}{
+		{"content filter", "content_filter"},
+		{"tool calls left open", "tool_calls"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, format := range allFormats {
+				code, res := runOnce(t, format, events(agent.TurnEnd{Reason: tt.reason}))
+				if code != ExitError {
+					t.Fatalf("%s: exit = %d, want %d", format, code, ExitError)
+				}
+				if format != FormatText && (res.Subtype != "error_during_execution" || !res.IsError || res.Error == "") {
+					t.Fatalf("%s: result = %+v", format, res)
+				}
+			}
+		})
+	}
+}
+
+// decodeLine decodes one stream line into its fields.
+func decodeLine(t *testing.T, line json.RawMessage) map[string]any {
+	t.Helper()
+	var m map[string]any
+	if err := json.Unmarshal(line, &m); err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+// lineOfType returns the fields of the first stream line of type typ.
+func lineOfType(t *testing.T, b []byte, typ string) map[string]any {
+	t.Helper()
+	for _, line := range streamLines(t, b) {
+		if m := decodeLine(t, line); m["type"] == typ {
+			return m
+		}
+	}
+	t.Fatalf("no %q line in:\n%s", typ, b)
+	return nil
 }

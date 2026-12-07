@@ -2,7 +2,7 @@
 
 This is what scripts and the harness may rely on. Decisions: D-033 (no compatibility before the first tag), D-035 (this contract), D-041 (releases).
 
-**Stability:** from the first tag (`v0.1.0`), everything marked *stable* changes only in a new minor version and after one minor version of deprecation. *Unstable* items may change in any release. Before the first tag, the core-polish milestone may still change anything in this file. A line marked with a task id such as **(T121)** names the task in `docs/plan-core-polish.md` that brings the code in line with this document. Until that task is done, the code differs from this document on that point.
+**Stability:** from the first tag (`v0.1.0`), everything marked *stable* changes only in a new minor version and after one minor version of deprecation. *Unstable* items may change in any release. Before the first tag, the core-polish milestone may still change anything in this file. A line marked with a task id such as **(T122)** names the task in `docs/plan-core-polish.md` that brings the code in line with this document. Until that task is done, the code differs from this document on that point.
 
 ## Invocation
 
@@ -72,7 +72,7 @@ Runs one CMD inside the same bubblewrap sandbox the bash tool gets (D-044): the 
 | code | subtype in the result | meaning |
 | --- | --- | --- |
 | 0 | `success` | the model finished (`stop`) |
-| 1 | `error_during_execution` | provider, setup, session or output error; unknown finish reason **(T121)**; truncated response (`length`) |
+| 1 | `error_during_execution` | provider, setup, session or output error; unknown finish reason; truncated response (`length`) |
 | 2 | `error_max_turns` | `--max-turns` reached |
 | 3 | `error_max_cost` | `--max-cost` reached (checked before each model call; the last call may overrun) |
 | 4 | `error_loop_detected` | the same tool call failed with the same output 3 times in a row |
@@ -97,7 +97,7 @@ It is written for `json` and `stream-json` for every run, and for every error af
 ```
 
 - `error` is present only when `is_error` is true.
-- `num_denials` counts every denied tool result, from a deny rule or from an ask in `-p` **(T121: today only asks)**.
+- `num_denials` counts every denied tool result, from a deny rule or from an ask in `-p`.
 
 ## stream-json events
 
@@ -105,16 +105,16 @@ Each event is one line `{"type":"<snake_case>", …}`. Types are *stable*; extra
 
 | type | fields |
 | --- | --- |
-| `system` | `subtype:"init"`, `session_id`, `session_path`, `model`, `permission_mode`, `cwd`, `torno_version`. Always first **(T121)** |
+| `system` | `subtype:"init"`, `session_id`, `session_path`, `model`, `permission_mode`, `cwd`, `torno_version`. Always first |
 | `text_delta` | `text` |
-| `reasoning_delta` | `text` **(T121: not emitted today)** |
+| `reasoning_delta` | `text` |
 | `tool_call_start` | `call{id,name,input}` |
-| `tool_result` | `call`, `result{content,is_error}`, `denied` **(T121: `denied` missing today)** |
+| `tool_result` | `call`, `result{content,is_error}`, `denied` |
 | `usage_update` | `usage` (as in the result) |
 | `compacted` | `before`, `after` (estimated tokens) |
-| `retry` | `attempt`, `wait_ms`, `discarded`, `error` **(T121: today `wait` in ns and `err`)** |
-| `model_fallback` | `from`, `to`, `from_price`, `to_price` (USD per 1M output), `discarded`, `error` **(T121: today `reason`)** |
-| `permission_request` | `call`, `reason` **(T121: `reason` missing today)** |
+| `retry` | `attempt`, `wait_ms`, `discarded`, `error` |
+| `model_fallback` | `from`, `to`, `from_price`, `to_price` (USD per 1M output), `discarded`, `error` |
+| `permission_request` | `call`, `reason` |
 | `error` | `error` |
 | `result` | the result object; always last |
 
