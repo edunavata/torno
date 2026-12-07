@@ -642,7 +642,7 @@ const reasonLink = "a path may be a link made earlier in the command"
 
 // reasonCd is why a file operation asks after a read-only cd earlier in the
 // line: relative paths mean another directory from there on.
-const reasonCd = "a directory changed earlier in the command"
+const reasonCd = "a directory changed earlier in the command; run the file operation on its own with a path relative to the working directory instead of using cd"
 
 func first(rs []rule, name string, keys ...string) (rule, bool) {
 	for _, r := range rs {

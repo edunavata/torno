@@ -225,6 +225,50 @@ func TestProtectedPathReasonText(t *testing.T) {
 	}
 }
 
+// TestCdReasonSaysWhatToDo checks the message the model gets when a file
+// operation follows a cd: the ask is a security boundary, so it stays, but the
+// reason must tell the model the way out (run the operation on its own, with a
+// path relative to the working directory) instead of looking like a dead end.
+// The hint belongs to the cd path only: a plain operation, and a read-only one
+// after cd, are still allowed in acceptEdits.
+func TestCdReasonSaysWhatToDo(t *testing.T) {
+	cwd := t.TempDir()
+	mustWrite(t, filepath.Join(cwd, "sub", "ok.txt"))
+	tests := []struct {
+		name       string
+		cmd        string
+		want       Kind
+		wantReason string   // Reason, when the case is expected to carry the hint
+		parts      []string // all must appear in the message
+	}{
+		{"delete after cd", "cd sub && rm ok.txt", Ask, reasonCd,
+			[]string{"relative to the working directory", `subcommand "rm ok.txt"`}},
+		{"mkdir after cd with a semicolon", "cd sub; mkdir d", Ask, reasonCd, nil},
+		{"plain delete without cd", "rm sub/ok.txt", Allow, "", nil},
+		{"read-only after cd", "cd sub && ls", Allow, "", nil},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := New(ModeAcceptEdits, registry(t), cwd)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := c.Check(call("bash", bashCall(tc.cmd)))
+			if got.Kind != tc.want {
+				t.Fatalf("Check(%q) = %v (%s), want %v", tc.cmd, got.Kind, got.Message(), tc.want)
+			}
+			if tc.wantReason != "" && got.Reason != tc.wantReason {
+				t.Errorf("Reason = %q, want %q", got.Reason, tc.wantReason)
+			}
+			for _, p := range tc.parts {
+				if !strings.Contains(got.Message(), p) {
+					t.Errorf("Message() = %q, want it to contain %q", got.Message(), p)
+				}
+			}
+		})
+	}
+}
+
 func mustJSONPath(t *testing.T, path string) string {
 	t.Helper()
 	s, err := jsonPath(path)
