@@ -6,6 +6,8 @@ How a task (Tn in TASKS.md) is executed by the agent, and what the human does.
 
 - Build `torno` and `torno-eval` into `~/.local/bin`.
 - Never build binaries into the repo: no `torno`/`torno-eval` artifacts, no `bin/` in git.
+- An eval never runs the installed `torno`: build the tree's binary into a
+  temporary directory and pass it with `--torno` (D-037, docs/eval.md).
 
 ## Split of responsibilities
 
@@ -149,9 +151,10 @@ scripts/run-task.sh 55 run-task-script spec.md [--model M] [--max-turns T]
     [--escalate-model M] [--max-cost D] [--quiet]
 ```
 
-- Run from the main checkout. The script fetches, then creates `../torno-tN` on
-  branch `tN-<slug>` from `origin/main`, and stops if the directory or the branch
-  already exists.
+- Run from the main checkout. `N` is the task id: digits with an optional
+  trailing lowercase letter (`55`, `94b`), so the worktree is `../torno-tN` on
+  branch `tN-<slug>`. The script fetches, then creates the worktree from
+  `origin/main`, and stops if the directory or the branch already exists.
 - In the worktree it runs `torno -p <spec>` with `--permission-mode acceptEdits`,
   `--max-turns T`, `--allow 'Bash(make check)'`, `--allow 'Bash(make *)'`,
   `--allow 'Bash(gofmt *)'`, `--allow 'Bash(shellcheck *)'`, one `--allow` per
@@ -285,7 +288,8 @@ scripts/run-task.sh 55 run-task-script spec.md [--model M] [--max-turns T]
   `run 'scripts/run-task.sh -h' for usage` to stderr and exits 64 (EX_USAGE, the
   code torno itself returns for a bad command line), never the whole usage. The
   problems are `missing arguments: need N SLUG SPEC_FILE`,
-  `N must be a number: <n>`, `invalid SLUG: <slug> (lowercase letters, digits and
+  `N must be a task id: <n>` (anything but digits with an optional trailing
+  lowercase letter, e.g. `9x9`), `invalid SLUG: <slug> (lowercase letters, digits and
   -)`, `<opt> needs a value` (also for a value that starts with `-`),
   `--max-turns must be a positive integer: <v>`,
   `--max-cost must be a positive decimal: <v>` and `unknown option: <x>`;

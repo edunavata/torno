@@ -4,7 +4,8 @@
 # task or hand it to a stronger agent. Usage:
 #   scripts/run-task.sh N SLUG SPEC_FILE [--model M] [--max-turns T]
 #       [--escalate-model M] [--max-cost D] [--quiet]
-# N is the task number (55 for T55), SLUG the branch slug (t55-<slug>).
+# N is the task id (55 for T55, 94b for T94b), SLUG the branch slug
+# (t<N>-<slug>).
 #
 # The spec may start with the optional header lines "paths:", "tests:" and
 # "read_paths:", in any order and several times. read_paths names directories
@@ -25,7 +26,7 @@ LIB_PREFIX=run-task:
 usage() {
 	cat <<'EOF'
 usage: scripts/run-task.sh N SLUG SPEC_FILE [flags]
-  N                    task number, e.g. 55
+  N                    task id, e.g. 55 or 94b
   SLUG                 branch slug, e.g. run-task-script
   SPEC_FILE            file holding the task prompt
   --model M            model alias or raw vendor/name (default
@@ -108,7 +109,7 @@ while [ $# -gt 0 ]; do
 	esac
 done
 
-if ! [[ $n =~ ^[0-9]+$ ]]; then die "N must be a number: $n"; fi
+if ! [[ $n =~ ^[0-9]+[a-z]?$ ]]; then die "N must be a task id: $n"; fi
 if ! [[ $slug =~ ^[a-z0-9][a-z0-9-]*$ ]]; then
 	die "invalid SLUG: $slug (lowercase letters, digits and -)"
 fi

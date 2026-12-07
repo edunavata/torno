@@ -115,8 +115,16 @@ needed to choose between them.
 
 ## Running them
 
+An eval always runs a `torno` built from the tree (D-037): the installed
+binary may be older than the code being evaluated, and its flags and denial
+texts would be wrong. Build it into a temporary directory and pass it with
+`--torno`. `torno-eval` itself comes from `PATH`; `scripts/close-task.sh`
+rebuilds it from the tree next to the installed `torno` after a merge.
+
 ```bash
-torno-eval --models gemma-free,nemotron-free,coder --max-turns 30 --max-cost 1.00
+bin=$(mktemp -d)/torno
+go build -o "$bin" ./cmd/torno
+torno-eval --torno "$bin" --models gemma-free,nemotron-free,coder --max-turns 30 --max-cost 1.00
 ```
 
 See the Evaluation section of the [README](../README.md) for the flags and the

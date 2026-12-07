@@ -710,7 +710,8 @@ func TestRunTaskUsageExit64(t *testing.T) {
 	}{
 		{"no arguments", nil, "missing arguments: need N SLUG SPEC_FILE"},
 		{"two arguments", []string{"12", "slug"}, "missing arguments: need N SLUG SPEC_FILE"},
-		{"task number", []string{"x", "slug", "spec.md"}, "N must be a number: x"},
+		{"task id without digits", []string{"x", "slug", "spec.md"}, "N must be a task id: x"},
+		{"task id with a letter inside", []string{"9x9", "slug", "spec.md"}, "N must be a task id: 9x9"},
 		{"slug", []string{"12", "Bad Slug", "spec.md"}, "invalid SLUG: Bad Slug (lowercase letters, digits and -)"},
 		{"model value", []string{"12", "slug", "spec.md", "--model"}, "--model needs a value"},
 		{"max turns value", []string{"12", "slug", "spec.md", "--max-turns"}, "--max-turns needs a value"},
@@ -762,6 +763,134 @@ func TestRunTaskUsageExit64(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestRunTaskAlphanumericID checks the task id grammar of run-task.sh,
+// ^[0-9]+[a-z]?$: an id with a trailing lowercase letter (94b) is accepted and
+// runs, and a letter anywhere else (9x9) is a usage error (T127).
+func TestRunTaskAlphanumericID(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+
+	// An empty answer to the closing question leaves the worktree in place: the
+	// run itself is what this test checks.
+	_, stderr, code := f.run(t, "run-task.sh", []string{"94b", "alpha-id", f.spec}, "\n")
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
+	}
+	for _, want := range []string{
+		"run-task: run 1: deepseek/deepseek-v4.1-flash",
+		"left " + filepath.Join(f.base, "torno-t94b") + " on t94b-alpha-id",
+	} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr does not contain %q:\n%s", want, stderr)
+		}
+	}
+	if branch := f.git(t, f.root, "branch", "--list", "t94b-alpha-id"); branch == "" {
+		t.Errorf("run-task.sh did not create the branch t94b-alpha-id")
+	}
+	if _, err := os.Stat(filepath.Join(f.cache, "run-task", "t94b.txt")); err != nil {
+		t.Errorf("no report for the alphanumeric task id: %v", err)
+	}
+}
+
+// evalDocGoStub is the go of the eval command test: it logs its arguments and
+// writes an executable at the path after -o, so the command builds a real file.
+const evalDocGoStub = `#!/usr/bin/env bash
+set -euo pipefail
+
+printf '%s\n' "$*" >>"$GO_LOG"
+out=
+while [ "$#" -gt 0 ]; do
+	if [ "$1" = -o ] && [ "$#" -ge 2 ]; then out=$2; fi
+	shift
+done
+[ -n "$out" ] || exit 1
+printf '#!/bin/sh\nexit 0\n' >"$out"
+chmod +x "$out"
+`
+
+// evalDocTornoEvalStub is the torno-eval of the eval command test: it logs how
+// it was called and whether the --torno binary exists and is executable.
+const evalDocTornoEvalStub = `#!/usr/bin/env bash
+set -euo pipefail
+
+printf '%s\n' "$*" >>"$EVAL_LOG"
+torno=
+while [ "$#" -gt 0 ]; do
+	if [ "$1" = --torno ] && [ "$#" -ge 2 ]; then torno=$2; fi
+	shift
+done
+if [ -n "$torno" ] && [ -x "$torno" ]; then
+	printf 'executable %s\n' "$torno" >>"$EVAL_LOG"
+fi
+`
+
+// TestEvalDocBuildsTheTreeBinary runs the "Running them" command of docs/eval.md
+// with stubs for go and torno-eval: the documented command must build torno
+// from the tree into a temporary directory and hand that same path to
+// torno-eval as --torno, never the installed binary (D-037, T127).
+func TestEvalDocBuildsTheTreeBinary(t *testing.T) {
+	t.Parallel()
+	root, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	block := docCodeBlock(t, filepath.Join(root, "docs", "eval.md"), "## Running them")
+
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin")
+	work := filepath.Join(dir, "work")
+	if err := os.MkdirAll(work, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	goLog := filepath.Join(dir, "go-args.txt")
+	evalLog := filepath.Join(dir, "eval-args.txt")
+	writeFile(t, filepath.Join(bin, "go"), evalDocGoStub, 0o755)
+	writeFile(t, filepath.Join(bin, "torno-eval"), evalDocTornoEvalStub, 0o755)
+
+	cmd := exec.Command(bashPath(t), "-c", block)
+	cmd.Dir = work
+	cmd.Env = []string{
+		"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"GO_LOG=" + goLog,
+		"EVAL_LOG=" + evalLog,
+		"NO_COLOR=1",
+	}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("the documented eval command failed: %v\n%s%s", err, stdout.String(), stderr.String())
+	}
+
+	goArgs := readLines(t, goLog)
+	if len(goArgs) != 1 {
+		t.Fatalf("go ran %d times, want 1: %q", len(goArgs), goArgs)
+	}
+	fields := strings.Fields(goArgs[0])
+	built := ""
+	for i, f := range fields {
+		if f == "-o" && i+1 < len(fields) {
+			built = fields[i+1]
+		}
+	}
+	if built == "" {
+		t.Fatalf("the documented command did not build with -o: %q", goArgs[0])
+	}
+	if !slices.Contains(fields, "./cmd/torno") {
+		t.Errorf("the documented command did not build ./cmd/torno: %q", goArgs[0])
+	}
+	if strings.HasPrefix(built, root+string(os.PathSeparator)) {
+		t.Errorf("the documented command built into the repository: %q", built)
+	}
+	evalArgs := readLines(t, evalLog)
+	if want := "--torno " + built; len(evalArgs) == 0 || !strings.HasPrefix(evalArgs[0], want) {
+		t.Fatalf("torno-eval was not called with %q: %q", want, evalArgs)
+	}
+	if !slices.Contains(evalArgs, "executable "+built) {
+		t.Errorf("torno-eval did not get an executable --torno binary %q: %q", built, evalArgs)
+	}
 }
 
 func TestRunTaskVerboseDefault(t *testing.T) {
@@ -2599,6 +2728,43 @@ func readLines(t *testing.T, path string) []string {
 		}
 	}
 	return lines
+}
+
+// docCodeBlock returns the first fenced code block of the section of path that
+// starts at the given "## ..." heading, without the fences. A section without a
+// block fails the test.
+func docCodeBlock(t *testing.T, path, heading string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var block []string
+	inSection, inBlock := false, false
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(line, "## ") {
+			if inSection {
+				break
+			}
+			inSection = line == heading
+			continue
+		}
+		if !inSection {
+			continue
+		}
+		if strings.HasPrefix(line, "```") {
+			if inBlock {
+				return strings.Join(block, "\n")
+			}
+			inBlock = true
+			continue
+		}
+		if inBlock {
+			block = append(block, line)
+		}
+	}
+	t.Fatalf("%s: no code block under %q", path, heading)
+	return ""
 }
 
 // writeFile writes a fixture file, creating its directory.
