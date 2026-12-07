@@ -81,7 +81,7 @@ At most 10 lines, no implementation detail:
 
 Executor policy (Edu, 2026-12-07; docs/plan-core-polish.md §4):
 - Code is written by torno itself: `scripts/run-task.sh <N> <slug> <spec-file> --model coder`, always on `torno-stable`. You write or review the spec, launch run-task, review the diff and close with `scripts/close-task.sh`.
-- `torno-implementer` (Sonnet) writes code only in T119, T128, T131, T134, T140, T143 and T144, and in escalations. A task torno fails twice goes to `torno-implementer`; log the reason in docs/decisions.md.
+- `torno-implementer` (Sonnet) writes code only in T119, T128, T131, T134, T140, T143 and T144, and in escalations. A task torno fails twice goes to `torno-implementer`; log the reason in docs/decisions.md. Exception (Edu, D-046): if `make check` passes and only the turn limit failed, review the diff yourself and ship it; do not escalate.
 - Commit messages are written by you, not torno (D-009).
 - Read only the final summary of each run-task and `git diff`. Open the `-v` session log only when the task failed.
 - Always use `torno-stable` built from main (`go build -o ~/.local/bin/torno-stable ./cmd/torno` at the start of each wave), never a binary from a task worktree.

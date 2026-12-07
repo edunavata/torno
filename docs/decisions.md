@@ -466,3 +466,21 @@ One entry per decision, in this format:
 - Alternatives: a second `Run` method on the Shell interface (changes a design interface); a larger cap (still truncates, costs model tokens).
 - Why: smallest change, no new interface, the bash tool is untouched.
 - Reversible: yes.
+
+## D-046 2026-12-07 workflow: a turn-limit failure with a green make check is not an escalation (Edu)
+- Status: accepted.
+- Context: in wave 1, torno ended on the turn limit in 4 of 9 tasks (T121, T122, T124, T125) with `make check` green. In T121, T122 and T125 the Sonnet escalation found nothing to add: the code was complete and torno kept verifying. Each escalation cost 40k to 55k subagent tokens.
+- Decision:
+  - When `make check` passes and only the turn limit failed, the orchestrator reviews the diff against the spec and ships it; no escalation. A red `make check` or a missing spec item still goes to Sonnet after two failed runs.
+  - T149: the run-task preamble tells torno to write the summary and stop once `make check` passes and the spec is covered.
+  - T150: the eval measures turns after the first green check, then the prompt or the loop is fixed.
+- Alternatives: raise the turn cap (pays for the waste); keep escalating (pays Sonnet to re-read finished work).
+- Why: pillar 3, cost per correct result. The wasted work is on the verification side, so it is measured and cut there.
+- Reversible: yes.
+
+## D-047 2026-12-07 wave 1 log: escalations and one spec gap
+- Status: accepted (log).
+- T124: torno failed twice (unused import, missing end-record test). Sonnet fixed it. Reason: red `make check`.
+- T121, T122, T125: torno ran out of turns with `make check` green; Sonnet verified every spec item and added nothing (see D-046).
+- T123: merged green locally but red in CI, because GitHub runners set `XDG_CONFIG_HOME` and the cmd/torno tests wrote their config under `$HOME`. Cause: my spec listed only `internal/config`. Sonnet added `config.UserPath`, made cmd/torno use it and made the tests clear the variable. Rule: a spec that changes where something is read from lists every reader in its paths.
+- Reversible: n/a.

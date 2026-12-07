@@ -130,7 +130,7 @@ Classes: **fix**, **redesign**, **drop** (with reason), **done** (verified in co
 - `torno` runs through `scripts/run-task.sh` with `--model coder` (deepseek-v4.1-flash), always on `torno-stable`, the installed binary. The orchestrator (Claude Code) writes or reviews the spec, launches run-task, reviews the diff and closes with `close-task.sh`.
 - `Sonnet` writes code only in T119, T128, T131, T134, T140 and the `.github/` tasks (T143, T144). Studies without code (T141) also go to Sonnet.
 - Every other task goes through run-task, including T129, T147 and T148.
-- **Escalation:** if torno fails a task twice, the task goes to Sonnet, and the reason is logged in docs/decisions.md.
+- **Escalation:** if torno fails a task twice, the task goes to Sonnet, and the reason is logged in docs/decisions.md. Exception (D-046): when `make check` passes and only the turn limit failed, the orchestrator reviews the diff and does not escalate.
 
 **Parallelism:** tasks in the same wave can run in parallel unless they share a package. Where tasks share a package, their order is given.
 
@@ -249,6 +249,17 @@ Classes: **fix**, **redesign**, **drop** (with reason), **done** (verified in co
   - The documented eval command builds `torno` from the tree into a temporary bin and passes `--torno`.
   - Tests in `scripts_test.go`.
 - **Risk:** N1. **Executor:** torno. **Turns:** 40. **Depends on:** none.
+
+**T149 scripts: run-task preamble stops at green (D-046)**
+- **Paths:** `scripts/run-task.sh`, `scripts/scripts_test.go`, docs/workflow.md.
+- **Done when:** the preamble says "when `make check` passes and the spec items are covered, write the summary and stop"; the test pins it in every run's prompt.
+- **Risk:** N1. **Executor:** torno. **Turns:** 25. **Depends on:** none.
+
+**T150 eval+agent: torno keeps verifying after the work is done (D-046)**
+- **Paths:** `internal/eval/*`, `cmd/torno-eval/*`, `internal/agent/*` or the system prompt (decided after the measurement).
+- **Changes:** the eval records, per run, the turns after the first green `make check` (or the verify command of the scenario). A first commit measures; a second fixes it in the prompt or the loop, whichever the numbers support.
+- **Done when:** the JSONL has `turns_after_green`; a baseline on the existing scenarios is written to docs/eval.md; the fix lowers it without lowering the pass rate.
+- **Risk:** N1. **Executor:** torno. **Turns:** 40. **Depends on:** T149.
 
 ### Wave 2: permission model v2 (D-030); needs Edu's OK on D-030
 

@@ -193,7 +193,7 @@ T66 was split into T117 (`outline`) and T118 (`read` with `symbol`), both done. 
 
 > The T119, T147 and T148 block is lifted (D-044): the gate runs `torno-stable sandbox -- make check`. N2 diffs still get a strong review.
 
-Executors (Edu): Sonnet writes code only in T119, T128, T131, T134, T140, T143 and T144. Every other task goes through `scripts/run-task.sh --model coder` on `torno-stable`, with spec, diff review and close by the orchestrator. A task torno fails twice goes to Sonnet, with the reason logged in docs/decisions.md.
+Executors (Edu): Sonnet writes code only in T119, T128, T131, T134, T140, T143 and T144. Every other task goes through `scripts/run-task.sh --model coder` on `torno-stable`, with spec, diff review and close by the orchestrator. A task torno fails twice goes to Sonnet, with the reason logged in docs/decisions.md. If `make check` passes and only the turn limit failed, the orchestrator reviews the diff itself and does not escalate (D-046).
 
 Goals, paths, done criteria, risk, executor and turns per task are in docs/plan-core-polish.md §4. Decisions D-030 to D-044 (D-030, D-038 and D-041 accepted by Edu on 2026-12-07).
 
@@ -203,14 +203,15 @@ Wave 0, security:
 * [x] T148 scripts+hook: run-task gate, close-task and pre-push run `torno-stable sandbox -- make check` (D-044, after T147). N2, torno.
 
 Wave 1, contract and correctness:
-* [ ] T121 headless: contract v1 events and counts (D-035). N1, torno.
-* [ ] T122 cmd/torno: setup errors as results, exit 64/130, build version in meta, help in sync (after T121). N1, torno.
-* [ ] T123 config: project layer only lowers max_turns, XDG_CONFIG_HOME, example in sync (D-043). N1, torno.
-* [ ] T124 agent: end record with totals, exported streak constants (D-039). N1, torno.
-* [ ] T125 llm+agent: denied tool results are typed (after T124). N1, torno.
-* [ ] T126 eval: "1 run" plural, torno version in banner and JSONL (D-037). N0, torno.
-* [ ] T127 scripts: alphanumeric task ids, evals use the tree's binary. N1, torno.
-* [ ] T143 ci: split jobs, govulncheck on main and weekly, darwin build check (D-040, D-034). N1, Sonnet.
+* [x] T121 headless: contract v1 events and counts (D-035). N1, torno.
+* [x] T122 cmd/torno: setup errors as results, exit 64/130, build version in meta, help in sync (after T121). N1, torno.
+* [x] T123 config: project layer only lowers max_turns, XDG_CONFIG_HOME, example in sync (D-043). N1, torno.
+* [x] T124 agent: end record with totals, exported streak constants (D-039). N1, torno.
+* [x] T125 llm+agent: denied tool results are typed (after T124). N1, torno.
+* [x] T126 eval: "1 run" plural, torno version in banner and JSONL (D-037). N0, torno.
+* [x] T127 scripts: alphanumeric task ids, evals use the tree's binary. N1, torno.
+* [x] T143 ci: split jobs, govulncheck on main and weekly, darwin build check (D-040, D-034). N1, Sonnet.
+* [ ] T149 scripts: run-task preamble says to stop when make check passes and the spec is covered (D-046). N1, torno.
 
 Wave 2, permission model v2 (D-030):
 * [ ] T131 shell: plan profile mounts the working directory read-only. N2, Sonnet.
@@ -227,6 +228,7 @@ Wave 3, reading tools, each gated by an A/B eval (D-036):
 * [ ] T137 builtin read: truncate unguided large reads with an outline/symbol hint (after T136). N1, torno.
 * [ ] T138 builtin: outline, symbol and bash descriptions v2 (after T137). N1, torno.
 * [ ] T139 agent prompt and run-task preamble aligned (after T138). N1, torno.
+* [ ] T150 eval+agent: measure turns after the first green make check; fix in the prompt or the loop (D-046, after T149). N1, torno.
 
 Wave 4, eval that separates models (D-037):
 * [ ] T140 eval: four scenarios from real torno commits. N0, Sonnet.
