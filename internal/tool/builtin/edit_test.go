@@ -322,12 +322,13 @@ func TestWrite(t *testing.T) {
 	})
 }
 
-// TestUnreadErrorNamesTheReadTool checks the error a model gets when it changes
-// a file the session never read with the read tool: it must say so and name the
-// read tool, because a model that only saw the file through bash tends to retry
-// the same edit, or to read it through bash again, instead of calling read.
-func TestUnreadErrorNamesTheReadTool(t *testing.T) {
-	const want = "; use the read tool on it first"
+// TestUnreadErrorShowsHeaderAndContent checks the error a model gets when it
+// changes a file the session never read with the read tool: it must say so, then
+// show the current content under a header that tells the model the file is now
+// marked as read and the change can be retried without another read call. The
+// content is last, so a model that only skims the tail still sees the file.
+func TestUnreadErrorShowsHeaderAndContent(t *testing.T) {
+	const want = "Current content (now marked as read; retry the change without reading it again):\n     1\told"
 	tests := []struct {
 		name string
 		tool func(root string) tool.Tool

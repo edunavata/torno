@@ -37,20 +37,27 @@ func (s *FileState) recordData(path string, data []byte) {
 	s.record(path, sum[:])
 }
 
-// verify checks that data, the current content of path, is what the session last saw.
+// verify checks that data, the current content of path, is what the session last
+// saw. On failure the error names the reason and then ends with data under a
+// header saying the file is now marked as read, so the model can retry the change
+// without another read call; the file is recorded with the hash of data.
 func (s *FileState) verify(path string, data []byte) error {
+	var want [sha256.Size]byte
+	ok := false
 	if s != nil {
 		s.mu.Lock()
-		want, ok := s.seen[path]
+		want, ok = s.seen[path]
 		s.mu.Unlock()
-		if ok {
-			if sha256.Sum256(data) != want {
-				return fmt.Errorf("%s changed on disk since it was read; read it again before changing it", path)
-			}
+		if ok && sha256.Sum256(data) == want {
 			return nil
 		}
 	}
-	return fmt.Errorf("%s has not been read in this session; read it before changing it; use the read tool on it first", path)
+	s.recordData(path, data)
+	const header = "Current content (now marked as read; retry the change without reading it again):"
+	if ok {
+		return fmt.Errorf("%s changed on disk since it was read; read it again before changing it\n%s\n%s", path, header, readContent(data))
+	}
+	return fmt.Errorf("%s has not been read in this session; read it before changing it\n%s\n%s", path, header, readContent(data))
 }
 
 // realFile follows symlinks so state and writes use the file that really exists.

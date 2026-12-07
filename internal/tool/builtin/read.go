@@ -218,6 +218,28 @@ func ambiguousSymbol(name string, matches []symbol) string {
 	return fmt.Sprintf("symbol %q is ambiguous: %s; %s", name, b.String(), hint)
 }
 
+// readContent renders data the way the read tool shows a file read without
+// offset or limit: numbered lines, at most maxReadLines of them, cut at
+// maxLineChars, and the same byte cap. When lines are left out it ends with a
+// note saying how many and how to read them. It is used to show a file in an
+// error message; read itself streams the file instead.
+func readContent(data []byte) string {
+	if len(data) == 0 {
+		return "(empty file)"
+	}
+	lines := splitLines(data)
+	shown := min(len(lines), maxReadLines)
+	var b strings.Builder
+	for i := range shown {
+		b.WriteString(numberedLine(i+1, lines[i]))
+	}
+	out := strings.TrimSuffix(b.String(), "\n")
+	if shown < len(lines) {
+		out += fmt.Sprintf("\n[%d of %d lines shown, %d left out; read with offset/limit shows the rest]", shown, len(lines), len(lines)-shown)
+	}
+	return tool.Truncate(out, tool.MaxOutput)
+}
+
 // numberedLine formats one line the way read shows it: its real line number, a
 // tab and its text, cut at maxLineChars. line may end in "\n".
 func numberedLine(n int, line string) string {
