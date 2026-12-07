@@ -16,7 +16,7 @@ func TestBuiltinSchemas(t *testing.T) {
 	tools := []tool.Tool{
 		builtin.NewRead(root, files), builtin.NewGlob(root), builtin.NewGrep(root),
 		builtin.NewOutline(root),
-		builtin.NewEdit(root, files, nil), builtin.NewWrite(root, files, nil),
+		builtin.NewEdit(root, files), builtin.NewWrite(root, files),
 		builtin.NewBash(root, shell.Local{}),
 	}
 	examples := map[string]string{

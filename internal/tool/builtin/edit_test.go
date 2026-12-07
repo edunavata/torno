@@ -1,9 +1,7 @@
 package builtin
 
 import (
-	"context"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,18 +10,6 @@ import (
 
 	"github.com/edunavata/torno/internal/tool"
 )
-
-type fakeSnap struct {
-	got     []string
-	content []string // file content at snapshot time
-	err     error
-}
-
-func (s *fakeSnap) Snapshot(_ context.Context, path string) error {
-	b, _ := os.ReadFile(path)
-	s.got, s.content = append(s.got, path), append(s.content, string(b))
-	return s.err
-}
 
 func put(t *testing.T, root, name, content string) string {
 	t.Helper()
@@ -102,7 +88,7 @@ func TestEdit(t *testing.T) {
 				tc.mutate(p)
 			}
 			tc.in["path"] = "f.txt"
-			res := run(t, NewEdit(root, st, nil), j(tc.in))
+			res := run(t, NewEdit(root, st), j(tc.in))
 			if (tc.wantErr != "") != res.IsError || !strings.Contains(res.Content, tc.wantErr) {
 				t.Errorf("result = %+v, want error containing %q", res, tc.wantErr)
 			}
@@ -119,7 +105,7 @@ func TestEdit(t *testing.T) {
 func TestEditMissingAndDir(t *testing.T) {
 	root := t.TempDir()
 	put(t, root, "d/x", "x")
-	e := NewEdit(root, NewFileState(), nil)
+	e := NewEdit(root, NewFileState())
 	if res := run(t, e, `{"path":"nope","old_string":"a","new_string":"b"}`); !res.IsError || !strings.Contains(res.Content, "does not exist") {
 		t.Errorf("missing: %+v", res)
 	}
@@ -134,10 +120,10 @@ func TestWriteNewFileInSymlinkedDirThenEdit(t *testing.T) {
 		t.Skip("symlinks unavailable:", err)
 	}
 	st := NewFileState()
-	if res := run(t, NewWrite(root, st, nil), `{"path":"link/new.txt","content":"one"}`); res.IsError {
+	if res := run(t, NewWrite(root, st), `{"path":"link/new.txt","content":"one"}`); res.IsError {
 		t.Fatal(res.Content)
 	}
-	if res := run(t, NewEdit(root, st, nil), `{"path":"link/new.txt","old_string":"one","new_string":"two"}`); res.IsError {
+	if res := run(t, NewEdit(root, st), `{"path":"link/new.txt","old_string":"one","new_string":"two"}`); res.IsError {
 		t.Fatal(res.Content)
 	}
 	if got := get(t, filepath.Join(real, "new.txt")); got != "two" {
@@ -150,7 +136,7 @@ func TestEditChainsWithoutReread(t *testing.T) {
 	p := put(t, root, "f.txt", "one two three")
 	st := NewFileState()
 	run(t, NewRead(root, st), `{"path":"f.txt"}`)
-	e := NewEdit(root, st, nil)
+	e := NewEdit(root, st)
 	for _, in := range []string{
 		`{"path":"f.txt","old_string":"one","new_string":"1"}`,
 		`{"path":"f.txt","old_string":"two","new_string":"2"}`,
@@ -169,7 +155,7 @@ func TestEditAfterPartialRead(t *testing.T) {
 	put(t, root, "f.txt", "l1\nl2\nl3\nl4\n")
 	st := NewFileState()
 	run(t, NewRead(root, st), `{"path":"f.txt","offset":2,"limit":1}`)
-	if res := run(t, NewEdit(root, st, nil), `{"path":"f.txt","old_string":"l4","new_string":"L4"}`); res.IsError {
+	if res := run(t, NewEdit(root, st), `{"path":"f.txt","old_string":"l4","new_string":"L4"}`); res.IsError {
 		t.Errorf("partial read should count as read: %s", res.Content)
 	}
 }
@@ -178,7 +164,7 @@ func TestStateIsPerInstance(t *testing.T) {
 	root := t.TempDir()
 	put(t, root, "f.txt", "a")
 	run(t, NewRead(root, NewFileState()), `{"path":"f.txt"}`)
-	res := run(t, NewEdit(root, NewFileState(), nil), `{"path":"f.txt","old_string":"a","new_string":"b"}`)
+	res := run(t, NewEdit(root, NewFileState()), `{"path":"f.txt","old_string":"a","new_string":"b"}`)
 	if !res.IsError {
 		t.Error("a read in one state must not count in another")
 	}
@@ -196,7 +182,7 @@ func TestEditKeepsModeAndSymlink(t *testing.T) {
 	}
 	st := NewFileState()
 	run(t, NewRead(root, st), `{"path":"link.sh"}`)
-	if res := run(t, NewEdit(root, st, nil), `{"path":"link.sh","old_string":"a","new_string":"b"}`); res.IsError {
+	if res := run(t, NewEdit(root, st), `{"path":"link.sh","old_string":"a","new_string":"b"}`); res.IsError {
 		t.Fatal(res.Content)
 	}
 	if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
@@ -207,33 +193,6 @@ func TestEditKeepsModeAndSymlink(t *testing.T) {
 	}
 	if fi, _ := os.Stat(target); fi.Mode().Perm() != 0o755 {
 		t.Errorf("mode = %v", fi.Mode().Perm())
-	}
-}
-
-func TestEditSnapshot(t *testing.T) {
-	root := t.TempDir()
-	p := put(t, root, "f.txt", "old")
-	st := NewFileState()
-	run(t, NewRead(root, st), `{"path":"f.txt"}`)
-	snap := &fakeSnap{}
-	if res := run(t, NewEdit(root, st, snap), `{"path":"f.txt","old_string":"old","new_string":"new"}`); res.IsError {
-		t.Fatal(res.Content)
-	}
-	if len(snap.got) != 1 || snap.content[0] != "old" {
-		t.Errorf("snapshot taken before write: got %v content %v", snap.got, snap.content)
-	}
-	if got := get(t, p); got != "new" {
-		t.Errorf("content = %q", got)
-	}
-
-	// A failing snapshot blocks the write.
-	snap.err = errors.New("disk full")
-	res := run(t, NewEdit(root, st, snap), `{"path":"f.txt","old_string":"new","new_string":"newer"}`)
-	if !res.IsError || !strings.Contains(res.Content, "disk full") {
-		t.Errorf("result = %+v", res)
-	}
-	if got := get(t, p); got != "new" {
-		t.Errorf("file modified despite snapshot failure: %q", got)
 	}
 }
 
@@ -250,7 +209,7 @@ func TestEditWriteFailureLeavesOriginal(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
-	if res := run(t, NewEdit(root, st, nil), `{"path":"ro/f.txt","old_string":"keep","new_string":"lost"}`); !res.IsError {
+	if res := run(t, NewEdit(root, st), `{"path":"ro/f.txt","old_string":"keep","new_string":"lost"}`); !res.IsError {
 		t.Fatal("want error")
 	}
 	if got := get(t, p); got != "keep" {
@@ -264,22 +223,18 @@ func TestEditWriteFailureLeavesOriginal(t *testing.T) {
 func TestWrite(t *testing.T) {
 	t.Run("new file creates parents without a read", func(t *testing.T) {
 		root := t.TempDir()
-		snap := &fakeSnap{}
-		res := run(t, NewWrite(root, NewFileState(), snap), `{"path":"a/b/new.txt","content":"hi\n"}`)
+		res := run(t, NewWrite(root, NewFileState()), `{"path":"a/b/new.txt","content":"hi\n"}`)
 		if res.IsError {
 			t.Fatal(res.Content)
 		}
 		if got := get(t, filepath.Join(root, "a/b/new.txt")); got != "hi\n" {
 			t.Errorf("content = %q", got)
 		}
-		if len(snap.got) != 1 || snap.content[0] != "" {
-			t.Errorf("new file must be snapshotted while absent: %v %v", snap.got, snap.content)
-		}
 	})
 	t.Run("existing file must be read first", func(t *testing.T) {
 		root := t.TempDir()
 		p := put(t, root, "f.txt", "old")
-		res := run(t, NewWrite(root, NewFileState(), nil), `{"path":"f.txt","content":"new"}`)
+		res := run(t, NewWrite(root, NewFileState()), `{"path":"f.txt","content":"new"}`)
 		if !res.IsError || !strings.Contains(res.Content, "has not been read") {
 			t.Errorf("result = %+v", res)
 		}
@@ -287,19 +242,16 @@ func TestWrite(t *testing.T) {
 			t.Error("file modified")
 		}
 	})
-	t.Run("overwrite after read, snapshot taken, CRLF adopted", func(t *testing.T) {
+	t.Run("overwrite after read, CRLF adopted", func(t *testing.T) {
 		root := t.TempDir()
 		p := put(t, root, "f.txt", "a\r\nb\r\n")
-		st, snap := NewFileState(), &fakeSnap{}
+		st := NewFileState()
 		run(t, NewRead(root, st), `{"path":"f.txt"}`)
-		if res := run(t, NewWrite(root, st, snap), `{"path":"f.txt","content":"x\ny\n"}`); res.IsError {
+		if res := run(t, NewWrite(root, st), `{"path":"f.txt","content":"x\ny\n"}`); res.IsError {
 			t.Fatal(res.Content)
 		}
 		if got := get(t, p); got != "x\r\ny\r\n" {
 			t.Errorf("content = %q", got)
-		}
-		if len(snap.got) != 1 || snap.content[0] != "a\r\nb\r\n" {
-			t.Errorf("snapshot = %v %v", snap.got, snap.content)
 		}
 	})
 	t.Run("stale", func(t *testing.T) {
@@ -308,7 +260,7 @@ func TestWrite(t *testing.T) {
 		st := NewFileState()
 		run(t, NewRead(root, st), `{"path":"f.txt"}`)
 		_ = os.WriteFile(p, []byte("someone else"), 0o644)
-		res := run(t, NewWrite(root, st, nil), `{"path":"f.txt","content":"new"}`)
+		res := run(t, NewWrite(root, st), `{"path":"f.txt","content":"new"}`)
 		if !res.IsError || !strings.Contains(res.Content, "changed on disk") {
 			t.Errorf("result = %+v", res)
 		}
@@ -316,7 +268,7 @@ func TestWrite(t *testing.T) {
 	t.Run("directory", func(t *testing.T) {
 		root := t.TempDir()
 		put(t, root, "d/x", "x")
-		if res := run(t, NewWrite(root, NewFileState(), nil), `{"path":"d","content":"x"}`); !res.IsError {
+		if res := run(t, NewWrite(root, NewFileState()), `{"path":"d","content":"x"}`); !res.IsError {
 			t.Error("want error")
 		}
 	})
@@ -325,7 +277,7 @@ func TestWrite(t *testing.T) {
 		put(t, root, "e.txt", "")
 		st := NewFileState()
 		run(t, NewRead(root, st), `{"path":"e.txt"}`)
-		if res := run(t, NewWrite(root, st, nil), `{"path":"e.txt","content":"x"}`); res.IsError {
+		if res := run(t, NewWrite(root, st), `{"path":"e.txt","content":"x"}`); res.IsError {
 			t.Error(res.Content)
 		}
 	})
@@ -342,9 +294,9 @@ func TestUnreadErrorNamesTheReadTool(t *testing.T) {
 		tool func(root string) tool.Tool
 		in   string
 	}{
-		{"edit", func(root string) tool.Tool { return NewEdit(root, NewFileState(), nil) },
+		{"edit", func(root string) tool.Tool { return NewEdit(root, NewFileState()) },
 			`{"path":"f.txt","old_string":"old","new_string":"new"}`},
-		{"write", func(root string) tool.Tool { return NewWrite(root, NewFileState(), nil) },
+		{"write", func(root string) tool.Tool { return NewWrite(root, NewFileState()) },
 			`{"path":"f.txt","content":"new"}`},
 	}
 	for _, tc := range tests {
@@ -366,7 +318,7 @@ func TestUnreadErrorNamesTheReadTool(t *testing.T) {
 }
 
 func TestEditWritePermissionKey(t *testing.T) {
-	for _, tl := range []tool.Tool{NewEdit("/work", nil, nil), NewWrite("/work", nil, nil)} {
+	for _, tl := range []tool.Tool{NewEdit("/work", nil), NewWrite("/work", nil)} {
 		if got := tl.PermissionKey(json.RawMessage(`{"path":"a/../b.go"}`)); got != "/work/b.go" {
 			t.Errorf("%s key = %q", tl.Spec().Name, got)
 		}

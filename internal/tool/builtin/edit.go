@@ -17,12 +17,11 @@ const editSchema = `{"type":"object","properties":{"path":{"type":"string","desc
 type Edit struct {
 	root  string
 	state *FileState
-	snap  Snapshotter
 }
 
-// NewEdit returns an edit tool. snap may be nil.
-func NewEdit(root string, state *FileState, snap Snapshotter) *Edit {
-	return &Edit{root: root, state: state, snap: snap}
+// NewEdit returns an edit tool.
+func NewEdit(root string, state *FileState) *Edit {
+	return &Edit{root: root, state: state}
 }
 
 type editInput struct {
@@ -98,7 +97,7 @@ func (e *Edit) Run(ctx context.Context, input json.RawMessage) (tool.Result, err
 		limit = -1
 	}
 	updated := strings.Replace(content, old, repl, limit)
-	if err := commit(ctx, file, []byte(updated), info.Mode().Perm(), e.state, e.snap); err != nil {
+	if err := commit(file, []byte(updated), info.Mode().Perm(), e.state); err != nil {
 		return errResult("%v", err)
 	}
 	return tool.Result{Content: fmt.Sprintf("edited %s (%d replacement(s))", file, n)}, nil

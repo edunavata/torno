@@ -303,7 +303,7 @@ func TestReadSymbolRecordsFileState(t *testing.T) {
 	writeSymbolFile(t, root, "a.go", readSymbolGoSrc)
 	state := NewFileState()
 	editIn := `{"path":"a.go","old_string":"// footer line","new_string":"// footer!"}`
-	edit := NewEdit(root, state, nil)
+	edit := NewEdit(root, state)
 	if res := run(t, edit, editIn); !res.IsError || !strings.Contains(res.Content, "has not been read") {
 		t.Fatalf("edit without read: got %+v", res)
 	}

@@ -281,7 +281,7 @@ func TestOutlineDoesNotMarkFileRead(t *testing.T) {
 	if res := run(t, NewOutline(root), `{"path":"a.go"}`); res.IsError {
 		t.Fatalf("outline: got %+v", res)
 	}
-	edit := NewEdit(root, state, nil)
+	edit := NewEdit(root, state)
 	in := `{"path":"a.go","old_string":"package a","new_string":"package b"}`
 	if res := run(t, edit, in); !res.IsError || !strings.Contains(res.Content, "has not been read") {
 		t.Fatalf("edit after outline: got %+v", res)

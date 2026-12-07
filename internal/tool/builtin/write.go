@@ -17,12 +17,11 @@ const writeSchema = `{"type":"object","properties":{"path":{"type":"string","des
 type Write struct {
 	root  string
 	state *FileState
-	snap  Snapshotter
 }
 
-// NewWrite returns a write tool. snap may be nil.
-func NewWrite(root string, state *FileState, snap Snapshotter) *Write {
-	return &Write{root: root, state: state, snap: snap}
+// NewWrite returns a write tool.
+func NewWrite(root string, state *FileState) *Write {
+	return &Write{root: root, state: state}
 }
 
 type writeInput struct {
@@ -76,7 +75,7 @@ func (w *Write) Run(ctx context.Context, input json.RawMessage) (tool.Result, er
 	}
 	// A new file under a symlinked directory is recorded under its real path, the one edit looks up.
 	file = filepath.Join(realFile(filepath.Dir(file)), filepath.Base(file))
-	if err := commit(ctx, file, []byte(content), mode, w.state, w.snap); err != nil {
+	if err := commit(file, []byte(content), mode, w.state); err != nil {
 		return errResult("%v", err)
 	}
 	verb := "created"

@@ -487,11 +487,10 @@ func build(ctx context.Context, o buildOpts) (*agent.Agent, string, func(), erro
 	if err != nil {
 		return nil, "", nil, err
 	}
-	snap := snaps.Tool()
 	for _, t := range []tool.Tool{
 		builtin.NewRead(cwd, files), builtin.NewGlob(cwd), builtin.NewGrep(cwd),
 		builtin.NewOutline(cwd),
-		builtin.NewEdit(cwd, files, snap), builtin.NewWrite(cwd, files, snap),
+		builtin.NewEdit(cwd, files), builtin.NewWrite(cwd, files),
 		builtin.NewBash(cwd, sh),
 	} {
 		if err := reg.Register(t); err != nil {
