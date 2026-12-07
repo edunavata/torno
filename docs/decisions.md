@@ -484,3 +484,14 @@ One entry per decision, in this format:
 - T121, T122, T125: torno ran out of turns with `make check` green; Sonnet verified every spec item and added nothing (see D-046).
 - T123: merged green locally but red in CI, because GitHub runners set `XDG_CONFIG_HOME` and the cmd/torno tests wrote their config under `$HOME`. Cause: my spec listed only `internal/config`. Sonnet added `config.UserPath`, made cmd/torno use it and made the tests clear the variable. Rule: a spec that changes where something is read from lists every reader in its paths.
 - Reversible: n/a.
+
+## D-048 2026-12-07 wave 2: profiles land in two steps, torno writes the security tasks
+- Status: accepted (orchestrator; executor change follows Edu's note of 2026-12-07: torno does the bulk, the orchestrator reviews security).
+- Context: T128 was planned to reject the old mode names, which would leave main red until T129 wired config and cmd. T128, T129 and T131 were assigned to Sonnet.
+- Decision:
+  - T128 added plan, ask and edit next to the old modes; T129 made ParseMode reject the old names and wired everything in one commit. The old constants and their logic stay until T134 deletes them.
+  - Without the sandbox, `plan` denies bash that is not read-only instead of asking. Stricter than "fall back to ask" in D-030; in `-p` both end as a denial.
+  - T128, T129 and T131 were written by torno from detailed specs, with an N2 review by the orchestrator: real bwrap tests for T131, a profile × sandbox × call table for T128, and a manual check that `plan` sets `ReadOnlyRoot` in T129. T129 needed a gofmt fix and a second short torno run for scripts tests and docs.
+- Alternatives: keep old names accepted until T134 (longer dual state); Sonnet for the three tasks (costlier, same review).
+- Why: main stays green between tasks; torno's cost per task stayed under $0.15.
+- Reversible: yes.

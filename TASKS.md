@@ -215,21 +215,21 @@ Wave 1, contract and correctness:
 * [x] T149 scripts: run-task preamble says to stop when make check passes and the spec is covered (D-046). N1, torno.
 
 Wave 2, permission model v2 (D-030):
-* [ ] T131 shell: plan profile mounts the working directory read-only. N2, Sonnet.
-* [ ] T128 permission: profiles plan/ask/edit, bash auto-allowed inside the sandbox when the network is off (after T119, T131). N2, Sonnet.
-* [ ] T129 config+cmd/torno+torno-eval+scripts: wire profiles in one step, `edit` in run-task and eval, supersede D-029 (after T128, T122, T123). N1, torno.
+* [x] T131 shell: plan profile mounts the working directory read-only. N2, Sonnet.
+* [x] T128 permission: profiles plan/ask/edit, bash auto-allowed inside the sandbox when the network is off (after T119, T131). N2, Sonnet.
+* [x] T129 config+cmd/torno+torno-eval+scripts: wire profiles in one step, `edit` in run-task and eval, supersede D-029 (after T128, T122, T123). N1, torno.
 * T130 merged into T129.
-* [ ] T132 builtin bash: explain sandbox failures to the model (D-032). N1, torno.
+* [x] T132 builtin bash: explain sandbox failures to the model (D-032). N1, torno.
 * [ ] T133 headless: per-profile denial hint, streak constants (after T129, T124). N1, torno.
 * [ ] T134 permission: delete code that only served acceptEdits auto-allow (after T128, T129). N2, Sonnet.
 * [ ] T135 docs: profiles everywhere (after T134). N0, torno.
 
 Wave 3, reading tools, each gated by an A/B eval (D-036):
-* [ ] T136 eval: three large-file scenarios and a baseline. N0, torno.
+* [ ] T136 eval: three large-file scenarios and a baseline (scenarios on main; baseline pending, Edu runs it). N0, torno.
 * [ ] T137 builtin read: truncate unguided large reads with an outline/symbol hint (after T136). N1, torno.
 * [ ] T138 builtin: outline, symbol and bash descriptions v2 (after T137). N1, torno.
 * [ ] T139 agent prompt and run-task preamble aligned (after T138). N1, torno.
-* [ ] T150 eval+agent: measure turns after the first green make check; fix in the prompt or the loop (D-046, after T149). N1, torno.
+* [ ] T150 eval+agent: measure turns after the first green make check (measurement on main, `turns_after_green`); fix in the prompt or the loop (D-046, after T149). N1, torno.
 
 Wave 4, eval that separates models (D-037):
 * [ ] T140 eval: four scenarios from real torno commits. N0, Sonnet.
@@ -238,8 +238,8 @@ Wave 4, eval that separates models (D-037):
 
 Wave 5, release and cleanup:
 * [ ] T144 release: CHANGELOG, release workflow, install docs; Edu tags v0.1.0 (D-041). N1, Sonnet.
-* [ ] T145 builtin+cmd: stop backing up files (D-038, if accepted). N1, torno.
-* [ ] T146 session+checkpoint+agent: delete snapshots and checkpoints (after T145, T125). N1, torno.
+* [x] T145 builtin+cmd: stop backing up files (D-038, if accepted). N1, torno.
+* [x] T146 session+checkpoint+agent: delete snapshots and checkpoints (after T145, T125). N1, torno.
 
 Later:
 * [ ] T120 shell: seccomp filter for unix sockets and io_uring when `sandbox_network = true` (D-031). N2, Sonnet.
