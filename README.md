@@ -15,14 +15,34 @@
 - **Permissions *and* an OS sandbox.** Profiles (`plan`, `ask`, `edit`) plus `deny`/`ask`/`allow` rules decide what runs; bubblewrap is the boundary that actually contains bash.
 - **Built for automation.** `-p` runs unattended with semantic exit codes and `text`, `json` or `stream-json` output — the format the evaluation harness consumes. Every run reports tokens and dollar cost.
 
-## Quick start
+## Install
 
-Requires Go 1.27+, an OpenRouter API key, and [bubblewrap](https://github.com/containers/bubblewrap) on Linux (torno refuses to start without a usable sandbox; see [Permissions & sandbox](#permissions--sandbox)).
+Linux only: the sandbox is [bubblewrap](https://github.com/containers/bubblewrap) on Linux, so no macOS or Windows builds are published (D-034). Either build with the Go toolchain or download a release binary.
+
+With Go 1.27+:
 
 ```bash
 go install github.com/edunavata/torno/cmd/torno@latest
 go install github.com/edunavata/torno/cmd/torno-eval@latest   # optional: the eval harness
+```
 
+From the GitHub release page (`v0.1.0`): `torno-linux-amd64` and `torno-linux-arm64`, with `SHA256SUMS`.
+
+```bash
+curl -LO https://github.com/edunavata/torno/releases/download/v0.1.0/torno-linux-amd64
+curl -LO https://github.com/edunavata/torno/releases/download/v0.1.0/SHA256SUMS
+sha256sum -c SHA256SUMS --ignore-missing
+chmod +x torno-linux-amd64
+mkdir -p ~/.local/bin && mv torno-linux-amd64 ~/.local/bin/torno   # or anywhere in PATH
+```
+
+The binary needs bubblewrap installed: torno refuses to start without a usable sandbox (see [Permissions & sandbox](#permissions--sandbox)).
+
+## Quick start
+
+Needs an OpenRouter API key.
+
+```bash
 export OPENROUTER_API_KEY=sk-or-...
 torno -p "what does this repo do?"
 ```
@@ -67,9 +87,9 @@ From a clone, `make check` runs exactly what CI runs (gofmt, vet, build for Linu
 | Model catalog with a 24 h on-disk cache, browsable with `torno models` | done | `internal/llm/catalog`, `cmd/torno` |
 | Fallback chains, opt-in free→paid under a $0.40/1M output ceiling | done | `internal/agent`, `internal/config` |
 | Tools: `read`, `glob`, `grep`, `edit`, `write`, `bash` | done | `internal/tool/builtin` |
-| Permission modes and `deny`/`ask`/`allow` rules | done | `internal/permission` |
+| Permission profiles and `deny`/`ask`/`allow` rules | done | `internal/permission` |
 | OS sandbox for bash (bubblewrap, Linux) | done; macOS Seatbelt planned | `internal/shell` |
-| Sessions: append-only JSONL, `--resume`, `--continue`, file backups | done | `internal/session` |
+| Sessions: append-only JSONL, `--resume`, `--continue` | done | `internal/session` |
 | Automatic compaction and context-length recovery | done | `internal/compact`, `internal/agent` |
 | `AGENTS.md` project instructions | done | `internal/instructions` |
 | Headless `text` / `json` / `stream-json`, semantic exit codes | done | `internal/ui/headless` |
@@ -84,7 +104,7 @@ From a clone, `make check` runs exactly what CI runs (gofmt, vet, build for Linu
 ```mermaid
 flowchart TD
     A["torno -p prompt"] --> B["Load config + AGENTS.md"]
-    B --> C["Open or resume session (JSONL + backups)"]
+    B --> C["Open or resume session (JSONL)"]
     C --> D{"Context near the window?"}
     D -- "yes" --> E["Summarize older turns, append compaction line"]
     E --> F["Call the model (OpenRouter, SSE, retries, fallback)"]
@@ -101,7 +121,7 @@ flowchart TD
     M --> N["Session JSONL, usage and cost"]
 ```
 
-Every event (`TextDelta`, `ToolCallStart`, `ToolResult`, `UsageUpdate`, `Compacted`, `Retry`, `ModelFallback`, `PermissionRequest`, `Error`, `TurnEnd`) is consumed by headless mode (torno-eval runs `torno -p --output-format stream-json` and reads its output); `internal/ui/*` depends on `internal/agent`, never the reverse. Sessions live under `$XDG_STATE_HOME/torno/sessions/<slugified-cwd>/<id>.jsonl` (a meta line, then one JSON line per message, compaction, usage or run end), with file backups in `<id>.backups` (proposed for removal, D-038). Each usage line records the tokens and cost of one model call, and `--resume` and `--continue` append to the same file, so a session's totals stay cumulative.
+Every event (`TextDelta`, `ToolCallStart`, `ToolResult`, `UsageUpdate`, `Compacted`, `Retry`, `ModelFallback`, `PermissionRequest`, `Error`, `TurnEnd`) is consumed by headless mode (torno-eval runs `torno -p --output-format stream-json` and reads its output); `internal/ui/*` depends on `internal/agent`, never the reverse. Sessions live under `$XDG_STATE_HOME/torno/sessions/<slugified-cwd>/<id>.jsonl` (a meta line, then one JSON line per message, compaction, usage or run end). Each usage line records the tokens and cost of one model call, and `--resume` and `--continue` append to the same file, so a session's totals stay cumulative.
 
 ## Permissions & sandbox
 
@@ -284,7 +304,7 @@ Out of scope: the TUI, subagents, routing and escalation. These belong to the se
 <details>
 <summary><b>Development</b></summary>
 
-- `make check` — gofmt, `go vet`, `go build ./...`, `go build` for Windows (to become darwin, T143), `go test -race ./...`. This is what CI runs, plus `govulncheck`.
+- `make check` — shellcheck, gofmt, `go vet`, `go build ./...`, `GOOS=darwin go build ./...`, `go test -race ./...`. CI runs the same checks as separate lint, test and build jobs, plus `govulncheck`.
 - `make fmt` — `gofmt -w .`
 - `docs/workflow.md` — how a task in `TASKS.md` is run with torno itself.
 - `scripts/run-task.sh N SLUG SPEC_FILE [--model M] [--max-turns T] [--escalate-model M] [--max-cost D] [--quiet]` — worktree, torno sessions, `make check`, report. torno streams `-v` by default; `--quiet` prints the session log path and a heartbeat instead, and `--max-cost` caps each torno run in dollars (exit 3). Every prompt starts with a fixed preamble saying this is a real task in a real repository, not a benchmark, and asks the model to end its summary with a `commit: <conventional commit message> (TN)` line, which the script reads to propose the commit.

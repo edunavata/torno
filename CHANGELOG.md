@@ -1,0 +1,50 @@
+# Changelog
+
+All notable user-visible changes to torno are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-07
+
+First release. Linux only: the OS sandbox is bubblewrap on Linux.
+
+### Added
+
+- Headless runs: `torno -p "task"` with `text`, `json` or `stream-json` output, semantic exit codes (0, 1, 2, 3, 4, 5, 64, 130) and per-run token and dollar totals.
+- `stream-json` contract v1: one JSON event per line (`text_delta`, `reasoning_delta`, `tool_call_start`, `tool_result`, `usage_update`, `compacted`, `retry`, `model_fallback`, `permission_request`, `error`), a `system`/`init` line with the session id and path, model, permission profile, working directory and version, and a final `result` object with `num_turns`, `num_denials`, `num_compactions` and `session_path`.
+- `torno sandbox -- CMD`: run one command inside the bash sandbox (working directory writable, the rest read-only, no network) and exit with the command's own status. The same sandbox the `bash` tool uses.
+- `torno models`: browse the model catalog and the configured aliases, read-only.
+- Tools: `read` (a whole file or one symbol by name), `glob`, `grep`, `edit`, `write`, `bash` and `outline` (symbols with their line ranges).
+- Permission profiles `plan`, `ask` and `edit`, `--allow RULE` rules, `--add-dir` for extra read-only directories, and protected paths (`.git/`, `.torno/`, `.claude/`, `AGENTS.md`, `CLAUDE.md`, `.envrc`, `.github/workflows`, `.vscode`) that always ask.
+- Layered TOML config: embedded defaults, user config, a restricted project `.torno/config.toml`, then flags. Model aliases with fallback chains, per-model `reasoning_effort`, `max_turns`, `max_cost`, `allow_paid_fallback` under a price ceiling, a compaction threshold and `[permissions]` rules.
+- Sessions: append-only JSONL under `$XDG_STATE_HOME`, `--resume <id>` and `--continue`, an end record with the reason and the run totals, and repair of a turn interrupted mid-tool.
+- Project instructions: the global `AGENTS.md` and every `AGENTS.md` from the repo root down to the working directory are loaded into the system prompt.
+- Automatic compaction near the model's context window, configurable threshold, with the summary kept in the session under a `Summary of the conversation so far:` prefix, plus one compact-and-retry on a context-length rejection.
+- Provider handling: SSE streaming with retries and classified errors (429, 5xx, mid-stream stall, invalid payload, context length), fallback chains between aliases, and paid fallback only when enabled and under $0.40 per 1M output tokens.
+- `-v` / `--verbose`: one compact line per event on stderr, never on stdout.
+- `torno-eval`: the evaluation harness, with bundled Go scenarios, hidden checks, parallel runs, JSONL and a summary table.
+- `torno --version` and hand-written `--help`.
+
+### Changed
+
+- Permissions: profiles are now `plan` (read-only, bash in a read-only sandbox), `ask` (default; edits and non-read-only bash ask) and `edit` (edits and bash run without asking, inside the sandbox). They replace the old `default`, `acceptEdits`, `plan` and `bypass` modes; an old name is a usage error on the flag (exit 64) and a setup error in the config. Breaking change.
+- Configuration: the user config is read from `$XDG_CONFIG_HOME/torno/config.toml`, and the project layer may only lower limits (extra deny/ask rules, `max_turns`, mode `plan` or `ask`, `default_model`, and new aliases on providers that already exist).
+- Denial reasons, help text, usage errors and error messages are plain English and name the rule that decided a call.
+- A setup that cannot run the sandbox fails before the first model call, as a result object and a clear message.
+
+### Removed
+
+- File backups and checkpoints: no `<session>.backups` directory, no per-turn checkpoints and no snapshot/restore API. Git and the worktree are the undo.
+- The `bypass` mode and the automatic `acceptEdits` allowances.
+
+### Security
+
+- Bash runs under `bwrap --unshare-all`: writes only in the working directory and `/tmp`, protected paths read-only, network off unless `sandbox_network = true`. Without a usable bwrap torno refuses to start unless the user config opts out with `sandbox = "off"`.
+- The sandbox hides `/run` (D-Bus and container sockets) and gives the command a private `/tmp`.
+- Socket environment variables are stripped from the shell (`DBUS_SESSION_BUS_ADDRESS`, `SSH_AUTH_SOCK`, `GPG_AGENT_INFO`, `XDG_RUNTIME_DIR`, `DISPLAY`, `WAYLAND_DISPLAY`), together with secrets: `PGPASSWORD`, `MYSQL_PWD`, `CDPATH`, any `*_KEY`, `*_TOKEN`, `*_SECRET`, `*_PASSWORD`, `*_PASS`, `*_APIKEY`, `*_CREDENTIALS`, and `*_URL` values carrying credentials.
+- Permission rules are checked on resolved paths, so a symlink out of the working directory still asks or denies, and shell words, redirects, wrapper commands and file operations (`rm`, `mv`, `cp`, `mkdir`, `touch`) are decided before bash runs.
+
+[0.1.0]: https://github.com/edunavata/torno/releases/tag/v0.1.0

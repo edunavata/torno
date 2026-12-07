@@ -237,7 +237,7 @@ Wave 4, eval that separates models (D-037):
 * [ ] T142 full re-eval on the tree's binary (after waves 2–3, T140). N0, Edu/Sonnet.
 
 Wave 5, release and cleanup:
-* [ ] T144 release: CHANGELOG, release workflow, install docs; Edu tags v0.1.0 (D-041). N1, Sonnet.
+* [ ] T144 release: CHANGELOG, release workflow, install docs; Edu tags v0.1.0 (D-041). Files on main; tag pending (Edu). N1, Sonnet.
 * [x] T145 builtin+cmd: stop backing up files (D-038, if accepted). N1, torno.
 * [x] T146 session+checkpoint+agent: delete snapshots and checkpoints (after T145, T125). N1, torno.
 
