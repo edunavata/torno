@@ -254,14 +254,16 @@ Wave 1 (parallel):
 * [x] T159 measure: turns and cost after the first green check, per scenario and model (F5; the fix is Edu's decision). N0, torno.
 
 Wave 1b:
-* [ ] T160 scratch /tmp for file tools and sandboxed bash, semantics chosen by Edu (F1, after T156, T157). N2, Sonnet.
+* [x] T160 scratch /tmp for file tools and sandboxed bash, semantics chosen by Edu (F1, after T156, T157). N2, Sonnet.
 * [x] T161 eval: stream-idle-timeout: widen the one load-sensitive timing margin (T158 verdict: model limit, not ambiguous) (F6). N0, torno.
 * [x] T165 eval: turns_after_green ignores vacuous greens (no test files, masked FAIL, build errors). N1, torno.
 
 Wave 2:
-* [ ] T120 shell: seccomp filter inside bwrap: AF_UNIX, io_uring, namespaces, mount (F4, D-031, after T160). N2, Sonnet.
+* [x] T120 shell: seccomp filter inside bwrap: AF_UNIX, io_uring, namespaces, mount (F4, D-031, after T160). N2, Sonnet.
 
 Close:
+* [x] T166 docs: close wave 1 (tasks, D-052 to D-056, edit flow). N0, torno.
+* [x] T167 docs: close waves 1b and 2 (D-057 to D-059, sandbox diagram). N0, torno.
 * [ ] T162 re-eval of the affected scenarios (paid, Edu's OK). N0, lead.
 * [ ] T163 docs: polish-impact before and after (after T162). N0, torno.
 * [ ] T164 release: CHANGELOG for v0.2.0; Edu tags (D-033, D-041). N1, torno.
@@ -270,3 +272,6 @@ Close:
 
 * [x] T65 choose a mid-tier model: resolved by eval 2026-12-06, no mid tier; coder default, sonnet escalation.
 * T64 free tiers (Groq, OpenCode DeepSeek): moved to the harness backlog (D-042).
+* T168 shell: strip GIT_* variables from the sandboxed environment (a hook-exported GIT_DIR points git inside the sandbox at the host repository, read-only there). N1, torno.
+* T169 builtin bash: recognise a seccomp EPERM ("Operation not permitted" on a socket) in the sandbox-limit note, and say when seccomp is off on an unsupported arch. N1, torno.
+* T170 permission: bash auto-allow with sandbox_network = true now that seccomp is on (D-030); security semantics, Edu decides. N2.

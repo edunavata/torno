@@ -157,11 +157,30 @@ flowchart TD
 - Rules come from the config layers and are matched `deny` then `ask` then `allow`; a deny in any layer beats an allow in another.
 - When the sandbox refuses a command, the bash tool appends one note naming the limit (T132).
 
+### File tool call on a /tmp path (milestone F)
+
+```mermaid
+flowchart TD
+    call["tool call: path from the model"] --> maps{"Maps? under /tmp, not under the working directory or an --add-dir"}
+    maps -->|no| normal["normal rules (decide)"]
+    maps -->|yes| resolve["Resolve: symlinks resolved, must stay inside the scratch directory"]
+    resolve -->|outside| deny["Deny"]
+    resolve -->|inside| decide["decided like a working-directory path under the profile"]
+    decide --> run["the tool runs on the host path"]
+    run --> show["host paths in the result are shown as /tmp"]
+```
+
+- The directory is created 0700 per session only when bash runs in bwrap, and removed at the end (`withScratch` and `scratch.Dir.Close` in `cmd/torno/main.go`).
+- bwrap binds it at `/tmp` (`Bwrap.Scratch`, `bwrapArgs`), so a file written by a file tool is visible to bash and the other way round.
+- The seccomp filter denies AF_UNIX sockets, io_uring, namespace creation and mount (D-058), and is off, with a warning, on architectures other than amd64 and arm64.
+- A deny comes from `Resolve` (`internal/scratch/scratch.go`): inside is `decideKeys` with the mapped path (`decideTool`, `internal/permission/permission.go`), and the result text goes back through `Show`.
+
 - **The sandbox** (`shell/bwrap_linux.go`):
   - Host `/` is read-only; `/dev` and `/proc` are fresh.
   - The working directory is writable, with its protected paths re-bound read-only.
   - `/run` (and `/var/run`, when it is a real directory) is an empty tmpfs: no host sockets (user D-Bus, Docker). With `sandbox_network = true`, the file `/etc/resolv.conf` resolves to is bound back read-only when it lives under `/run`.
-  - `/tmp` is a private tmpfs per command; the working directory and any `--add-dir` under `/tmp` are bound back after it.
+  - `/tmp` is the session's scratch directory, shared with the file tools, when the session has one (T160); otherwise (`torno sandbox`) it is a private tmpfs per command. The working directory and any `--add-dir` under `/tmp` are bound back on top of it.
+  - Every sandboxed command runs under a seccomp filter (`shell/seccomp_linux.go`, D-058): AF_UNIX sockets, io_uring, namespace creation and mount are refused.
   - The Go build cache is a host directory, `<user cache dir>/torno/go-build`, writable and bound at its own path (`GOCACHE` points to it). Without it, the cache lives in the private `/tmp` and does not persist.
   - `DBUS_SESSION_BUS_ADDRESS`, `SSH_AUTH_SOCK`, `GPG_AGENT_INFO`, `XDG_RUNTIME_DIR`, `DISPLAY` and `WAYLAND_DISPLAY` are removed from the sandbox environment (D-031).
   - `$HOME` is an empty tmpfs except the working directory, `--add-dir`, GOROOT/GOMODCACHE, worktree git dirs and PATH entries (D-028).

@@ -560,3 +560,24 @@ One entry per decision, in this format:
 - Decision: T156 stays as merged: it covers the whitespace steps (trailing whitespace and uniform indentation, unique match only) and Aider's closest-lines hint. Unicode punctuation normalisation is added only if the T162 re-eval shows residual failures of that kind. No code was copied, so no attribution is needed. T157 stays and is judged by T163: the content in the error is what the read the model must make anyway would return, so it saves a turn at about the same tokens; if T163 shows no gain, it is reverted.
 - Alternatives: rewrite T156 as a Codex port (rework without data showing the gap); revert T157 now (no data either way).
 - Reversible: yes.
+
+## D-057 2026-12-07 agent: no explicit finish mechanism for now (Edu)
+- Task: F5 (T159, T165). Context: with the strict first-green rule, 15.9% of eval turns and 18.0% of eval cost come after the first real green check, median 2 turns; of 77 sessions that edit after green, 2 end red.
+- Decision: build nothing. Keep the strict turns_after_green metric and watch it in every eval; reopen if it rises above about 25%.
+- Alternatives: an explicit submit/done tool as in SWE-agent (a new tool interface for part of 18%); the harness stops at the first green as in Agentless and mini-swe-agent (would cut real work: the green is often on the model's own tests).
+- Why: most turns after green are real work; the waste left is small.
+- Reversible: yes.
+
+## D-058 2026-12-07 shell: seccomp inside bwrap (T120)
+- Context: D-031 left unix sockets, io_uring and namespaces open inside the sandbox; needed before bash is auto-allowed with network (D-030).
+- Decision: a classic BPF program generated in Go (stdlib only) for amd64 and arm64, passed to `bwrap --seccomp 3` through a pipe in a new `Cmd.ExtraFiles`. EPERM for AF_UNIX socket/socketpair, io_uring_*, unshare, setns, mount, umount2, pivot_root and clone with CLONE_NEW* flags; ENOSYS for clone3; x32 syscalls refused; a foreign arch is killed (a 32-bit binary dies instead of looping on EPERM). CLONE_NEWTIME is not in the clone mask because clone(2) reads those bits as the exit signal. Other architectures run without a filter and log one warning.
+- Checked first: go test, go build, gofmt and read-only git need no unix socket inside the sandbox (strace, and make check passes under the filter).
+- Open: AF_NETLINK and other families, the new mount API, bpf, perf_event_open, userfaultfd and keyctl are not denied (the mount calls need capabilities the sandbox dropped); with network on, TCP loopback services stay reachable. Follow-ups T168, T169, T170 in the backlog.
+- Reversible: yes.
+
+## D-059 2026-12-07 architecture: internal/scratch is a leaf package shared by tools and permission (T160)
+- Context: D-052 needs one mapping of /tmp paths used by both the file tools and the permission checker.
+- Decision: a new leaf package internal/scratch (Dir: New, Maps, Resolve, Show, Close; Wrap decorates a tool). cmd/torno creates it only for a bwrap shell, wraps the six path tools and calls Checker.SetScratch. Resolve resolves symlinks on the deepest existing prefix and refuses anything outside the directory, dangling links included.
+- Alternatives: mapping inside internal/tool/builtin (the checker would need a second copy); inside permission (tools would import permission).
+- Remaining risk: check then use, the same window the working directory has; not reachable today because tool calls run one at a time and bash's pid namespace ends with each command. Upgrade path: os.Root.
+- Reversible: yes.
