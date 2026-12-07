@@ -37,6 +37,7 @@ func (l Local) Run(ctx context.Context, c Cmd) (Result, error) {
 	}
 	cmd := exec.CommandContext(rctx, "bash", "-c", c.Command)
 	cmd.Dir = c.Dir
+	cmd.ExtraFiles = c.ExtraFiles
 	cmd.Env = append(append(l.environ(os.Environ()), nonInteractive...), c.Env...)
 	cmd.Stdout, cmd.Stderr = out, out
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 )
@@ -77,6 +78,24 @@ func (b Bwrap) Run(ctx context.Context, c Cmd) (Result, error) {
 		return Result{}, err
 	}
 	args := []string{"--die-with-parent", "--new-session", "--unshare-all"}
+	// The seccomp program travels in a pipe: bwrap reads it from fd 3, the first
+	// of ExtraFiles, until EOF.
+	if prog, ok := seccompFor(runtime.GOARCH); ok {
+		r, w, err := os.Pipe()
+		if err != nil {
+			return Result{}, fmt.Errorf("seccomp pipe: %w", err)
+		}
+		defer r.Close()
+		_, err = w.Write(prog) // far below the pipe buffer: never blocks
+		if cerr := w.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			return Result{}, fmt.Errorf("write seccomp program: %w", err)
+		}
+		c.ExtraFiles = []*os.File{r}
+		args = append(args, "--seccomp", "3")
+	}
 	if b.Network {
 		args = append(args, "--share-net")
 	}

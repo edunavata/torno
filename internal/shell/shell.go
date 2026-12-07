@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -24,6 +25,8 @@ type Cmd struct {
 	// Stream, when non-nil, receives stdout and stderr as they arrive, however
 	// much there is; Result.Output stays empty. Nil keeps the capped copy.
 	Stream io.Writer
+	// ExtraFiles are inherited by the process as fds 3, 4, ... (as exec.Cmd).
+	ExtraFiles []*os.File
 }
 
 // Result is the outcome of a command that ran.
