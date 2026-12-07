@@ -211,7 +211,8 @@ Wave 1, contract and correctness:
 * [x] T126 eval: "1 run" plural, torno version in banner and JSONL (D-037). N0, torno.
 * [x] T127 scripts: alphanumeric task ids, evals use the tree's binary. N1, torno.
 * [x] T143 ci: split jobs, govulncheck on main and weekly, darwin build check (D-040, D-034). N1, Sonnet.
-* [ ] T149 scripts: run-task preamble says to stop when make check passes and the spec is covered (D-046). N1, torno.
+* [ ] T151 eval: TestParallelRespectsPerModelLimit is flaky on CI (timing overlap); make it deterministic. N0, torno.
+* [x] T149 scripts: run-task preamble says to stop when make check passes and the spec is covered (D-046). N1, torno.
 
 Wave 2, permission model v2 (D-030):
 * [ ] T131 shell: plan profile mounts the working directory read-only. N2, Sonnet.
