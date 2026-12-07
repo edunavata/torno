@@ -136,6 +136,7 @@ Order: T46 | T47 | T48, T50 in parallel | T49 | T51.
 - [x] T88 scripts: `run-task.sh` tells the model this is a real task.
 - [x] T89 ui: skip empty verbose assistant lines and duplicate denial lines.
 - [x] T90 agent: stop `-p` after repeated permission denials.
+- [x] T91 audit session logs for wasted turns, including `diff -r` and `grep -r` following symlinks — done (T92 digest, T110 plan, T111–T115 fixes).
 - [x] T91a fix(agent): cut wasted turns: edit-tools hint, read-only git branch, verify tools in run-task.
 - [x] T91b fix(scripts): tell the second session to finish, not search.
 - [x] T92 scripts: `run-task.sh` always proposes a commit message.
@@ -143,13 +144,21 @@ Order: T46 | T47 | T48, T50 in parallel | T49 | T51.
 - [x] T95 agent: pass the workspace note as a `Config` field.
 - [x] T97 feat(cli): CLI contract polish: `--version`, exit code 5 for denied streak, hand-written help, clearer usage errors.
 - [x] T98 feat(scripts): clearer run-task output and stable rebuild.
-- [ ] T77 torno-eval UX.
-- [ ] T78 session cost.
-- [ ] T91 audit session logs for wasted turns, including `diff -r` and `grep -r` following symlinks — T91a and T91b done, the log audit is still pending.
+- [x] T77 torno-eval UX.
+- [x] T78 session cost.
+- [x] T91 audit session logs for wasted turns, including `diff -r` and `grep -r` following symlinks — T91a and T91b done, the log audit is still pending.
 - [ ] T99 `torno eval` subcommand (optional, with T77).
-- [ ] T105 cli+permission: read-only `--add-dir` and spec `read_paths:`, grep pattern path fix, and no-change run-2 handover.
-- [ ] T106 scripts: narrow `Bash(go *)` allow rules in `run-task.sh` to safe subcommands.
-- [ ] T107 sandbox: hide `$HOME` in `bwrap` except root, `--add-dir`, Go dirs and worktree git dirs (after T105).
+- [x] T105 cli+permission: read-only `--add-dir` and spec `read_paths:`, grep pattern path fix, and no-change run-2 handover.
+- [x] T106 scripts: narrow `Bash(go *)` allow rules in `run-task.sh` to safe subcommands.
+- [x] T107 sandbox: hide `$HOME` in `bwrap` except root, `--add-dir`, Go dirs and worktree git dirs (after T105).
+- [x] T108 — feat(scripts): check close preconditions before committing
+- [x] T109 fix(shell): prepend GOROOT/bin to PATH inside bwrap.
+- [x] T110 docs(audit): digest and remediation plan for 314 historical sessions (T91).
+- [x] T111 fix(headless): tell the model a -p denial is final and what to use instead.
+- [x] T112 fix(scripts): preamble forbids scratch files, bash writes and whole-file reads.
+- [x] T113 fix(permission): reasonCd tells the model to drop the cd.
+- [x] T114 feat(agent): record why each run ended in the session file (`TypeEnd`).
+- [x] T115 fix(eval): allow `bash ask.sh` in the eval defaults for stdin-prompt (D-029).
 
 ## H6. Efficient reading for cheap models (docs/design.md §4 H6)
 Enters only if an A/B eval shows fewer tokens at an equal pass rate.
