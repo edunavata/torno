@@ -17,7 +17,7 @@ func results() []Result {
 	return []Result{
 		{
 			Scenario: "fix-off-by-one", Model: "gemma-free", Pass: true,
-			Turns: 2, Compactions: 1, Usage: llm.Usage{InputTokens: 10, OutputTokens: 5, CachedTokens: 3, CostUSD: 0.001},
+			Turns: 2, TurnsAfterGreen: 3, Compactions: 1, Usage: llm.Usage{InputTokens: 10, OutputTokens: 5, CachedTokens: 3, CostUSD: 0.001},
 			Duration: 2 * time.Second, SessionPath: "/tmp/a.jsonl",
 		},
 		{
@@ -48,7 +48,7 @@ func TestWriteJSONL(t *testing.T) {
 	}
 	want := map[string]any{
 		"scenario": "fix-off-by-one", "model": "gemma-free", "pass": true,
-		"turns": float64(2), "compactions": float64(1),
+		"turns": float64(2), "turns_after_green": float64(3), "compactions": float64(1),
 		"input_tokens": float64(10), "output_tokens": float64(5), "cached_tokens": float64(3),
 		"cost_usd": 0.001, "duration_ms": float64(2000), "session_path": "/tmp/a.jsonl",
 	}

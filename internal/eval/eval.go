@@ -65,15 +65,21 @@ type Options struct {
 
 // Result is the outcome of one scenario against one model.
 type Result struct {
-	Scenario    string
-	Model       string
-	Pass        bool
-	Cancelled   bool // the harness interrupted the run; neither a pass nor a failure
-	Turns       int
-	Compactions int
-	Usage       llm.Usage
-	Duration    time.Duration // how long torno ran
-	SessionPath string
+	Scenario  string
+	Model     string
+	Pass      bool
+	Cancelled bool // the harness interrupted the run; neither a pass nor a failure
+	Turns     int
+	// TurnsAfterGreen is how many assistant messages the run spent after the
+	// work was already verified: the first bash call running "make check" or
+	// "go test" that did not fail, and the assistant messages after its result.
+	// It is -1 when the run made no such call, or when its session could not be
+	// read (D-046).
+	TurnsAfterGreen int
+	Compactions     int
+	Usage           llm.Usage
+	Duration        time.Duration // how long torno ran
+	SessionPath     string
 	// TornoVersion is the one-line output of "<torno> --version" for the
 	// binary this run used, stamped by the harness so every JSONL row records
 	// which build produced it (D-037). It is empty on a run that never started.
@@ -92,7 +98,9 @@ const ErrCostBudget = "cost budget exceeded"
 const ErrCancelled = "cancelled"
 
 // Run runs sc against every model in opt, one after another, and returns one
-// Result per model. A scenario that fails never stops the others.
+// Result per model. A scenario that fails never stops the others. Every result
+// also carries the turns the run spent after its first green check, measured
+// from its session file (D-046).
 func Run(ctx context.Context, sc Scenario, opt Options) []Result {
 	models := opt.Models
 	if len(models) == 0 {
@@ -100,7 +108,11 @@ func Run(ctx context.Context, sc Scenario, opt Options) []Result {
 	}
 	rs := make([]Result, 0, len(models))
 	for _, m := range models {
-		rs = append(rs, runOne(ctx, sc, opt, m))
+		res := runOne(ctx, sc, opt, m)
+		// How much of the run was spent after the work was already verified is
+		// measured from the session file, which never fails the run (D-046).
+		res.TurnsAfterGreen = turnsAfterGreen(res.SessionPath)
+		rs = append(rs, res)
 	}
 	return rs
 }

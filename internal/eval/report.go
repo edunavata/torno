@@ -22,32 +22,34 @@ const (
 
 // jsonResult is one line of the JSONL report.
 type jsonResult struct {
-	Scenario     string  `json:"scenario"`
-	Model        string  `json:"model"`
-	Pass         bool    `json:"pass"`
-	Cancelled    bool    `json:"cancelled,omitempty"`
-	Turns        int     `json:"turns"`
-	Compactions  int     `json:"compactions"`
-	InputTokens  int     `json:"input_tokens"`
-	OutputTokens int     `json:"output_tokens"`
-	CachedTokens int     `json:"cached_tokens"`
-	CostUSD      float64 `json:"cost_usd"`
-	DurationMS   int64   `json:"duration_ms"`
-	SessionPath  string  `json:"session_path"`
-	TornoVersion string  `json:"torno_version"`
-	Error        string  `json:"error,omitempty"`
+	Scenario  string `json:"scenario"`
+	Model     string `json:"model"`
+	Pass      bool   `json:"pass"`
+	Cancelled bool   `json:"cancelled,omitempty"`
+	Turns     int    `json:"turns"`
+	// TurnsAfterGreen is -1 when the run made no green check (D-046).
+	TurnsAfterGreen int     `json:"turns_after_green"`
+	Compactions     int     `json:"compactions"`
+	InputTokens     int     `json:"input_tokens"`
+	OutputTokens    int     `json:"output_tokens"`
+	CachedTokens    int     `json:"cached_tokens"`
+	CostUSD         float64 `json:"cost_usd"`
+	DurationMS      int64   `json:"duration_ms"`
+	SessionPath     string  `json:"session_path"`
+	TornoVersion    string  `json:"torno_version"`
+	Error           string  `json:"error,omitempty"`
 }
 
-// WriteJSONL writes one line per run with pass or fail, turns, tokens, cached
-// tokens, cost, duration, session path, compactions and the torno version of the
-// binary that ran it. A run the harness interrupted carries "cancelled": true
-// instead of a failure.
+// WriteJSONL writes one line per run with pass or fail, turns, turns after the
+// first green check, tokens, cached tokens, cost, duration, session path,
+// compactions and the torno version of the binary that ran it. A run the
+// harness interrupted carries "cancelled": true instead of a failure.
 func WriteJSONL(w io.Writer, rs []Result) error {
 	enc := json.NewEncoder(w)
 	for _, r := range rs {
 		line := jsonResult{
 			Scenario: r.Scenario, Model: r.Model, Pass: r.Pass, Cancelled: r.Cancelled,
-			Turns: r.Turns, Compactions: r.Compactions,
+			Turns: r.Turns, TurnsAfterGreen: r.TurnsAfterGreen, Compactions: r.Compactions,
 			InputTokens: r.Usage.InputTokens, OutputTokens: r.Usage.OutputTokens,
 			CachedTokens: r.Usage.CachedTokens, CostUSD: r.Usage.CostUSD,
 			DurationMS: r.Duration.Milliseconds(), SessionPath: r.SessionPath,

@@ -153,3 +153,15 @@ torno-eval --torno "$bin" --models gemma-free,nemotron-free,coder --max-turns 30
 See the Evaluation section of the [README](../README.md) for the flags and the
 result format. `go test ./eval/tasks/...` runs the layout and fail/pass checks
 from `make check`.
+
+## Turns after the first green check (T150)
+
+`turns_after_green` is how many assistant messages a run spent after its work
+was already verified: the harness reads the run's session file, finds the first
+`bash` call whose command contains `make check` or `go test` and whose result is
+not an error, and counts the assistant messages after that result. A run that
+never made such a call, or whose session file cannot be read, gets `-1`, so
+"never checked" is not mistaken for "checked and stopped". The field is in every
+JSONL row, next to `turns`, and is not a column of the summary table. The
+baseline is pending: Edu runs the models with the live API and records the
+numbers here (D-046).
