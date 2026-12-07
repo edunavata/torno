@@ -44,8 +44,9 @@ func TestEdit(t *testing.T) {
 		read    bool           // read the file first
 		mutate  func(p string) // change the file after the read
 		in      map[string]any
-		want    string // expected content afterwards
-		wantErr string // substring of the error; empty means success
+		want    string   // expected content afterwards
+		wantErr string   // substring of the error; empty means success
+		wantMsg []string // further substrings of the result
 	}{
 		{name: "single replacement", content: "a\nb\nc\n", read: true,
 			in: map[string]any{"old_string": "b", "new_string": "B"}, want: "a\nB\nc\n"},
@@ -71,10 +72,43 @@ func TestEdit(t *testing.T) {
 			in:     map[string]any{"old_string": "a", "new_string": "b"}, want: "b\n"},
 		{name: "CRLF kept", content: "a\r\nb\r\nc\r\n", read: true,
 			in: map[string]any{"old_string": "a\nb", "new_string": "a\nB\nB2"}, want: "a\r\nB\r\nB2\r\nc\r\n"},
+		{name: "CRLF kept with a tolerant match", content: "a\r\nx   \r\nb\r\n", read: true,
+			in:   map[string]any{"old_string": "x\nb", "new_string": "X\nY"},
+			want: "a\r\nX\r\nY\r\n", wantMsg: []string{"whitespace-tolerant match"}},
 		{name: "CRLF single line gets CRLF new text", content: "a\r\nb\r\n", read: true,
 			in: map[string]any{"old_string": "b", "new_string": "x\ny"}, want: "a\r\nx\r\ny\r\n"},
 		{name: "LF kept", content: "a\nb\n", read: true,
 			in: map[string]any{"old_string": "a\nb", "new_string": "a\nB"}, want: "a\nB\n"},
+		{name: "trailing whitespace only, applied once", content: "x\na   \nb\n", read: true,
+			in:   map[string]any{"old_string": "a\nb", "new_string": "A\nB"},
+			want: "x\nA\nB\n", wantMsg: []string{"whitespace-tolerant match", "(1 replacement"}},
+		{name: "indentation only, the file's indentation is kept", content: "func f() {\n    if x {\n        y()\n    }\n}\n", read: true,
+			in:   map[string]any{"old_string": "if x {\n    y()\n}", "new_string": "if x {\n    z()\n}"},
+			want: "func f() {\n    if x {\n        z()\n    }\n}\n", wantMsg: []string{"whitespace-tolerant match"}},
+		{name: "tolerant match ambiguous", content: "a  \nb\na  \nb\n", read: true,
+			in:   map[string]any{"old_string": "a\nb", "new_string": "A\nB"},
+			want: "a  \nb\na  \nb\n", wantErr: "regions match ignoring trailing whitespace"},
+		{name: "near miss, one changed token is only reported", content: "one\ntwo three four\nfive\n", read: true,
+			in:      map[string]any{"old_string": "two THREE four", "new_string": "TWO"},
+			want:    "one\ntwo three four\nfive\n",
+			wantErr: "closest match (similarity 0.64), lines 2-2",
+			wantMsg: []string{"\n     2\ttwo three four\n", "\n     3\tfive"}},
+		{name: "new_string already applied", content: "alpha\nbeta\ngamma\n", read: true,
+			in:   map[string]any{"old_string": "betaX", "new_string": "alpha"},
+			want: "alpha\nbeta\ngamma\n", wantErr: "new_string already appears in the file"},
+		{name: "nothing above the threshold", content: "aaaa\nbbbb\ncccc\ndddd\neeee\n", read: true,
+			in:   map[string]any{"old_string": "vvvvv", "new_string": "w"},
+			want: "aaaa\nbbbb\ncccc\ndddd\neeee\n", wantErr: "no similar lines found"},
+		{name: "large file skips the similarity search", content: strings.Repeat("line\n", 2001), read: true,
+			in:      map[string]any{"old_string": "zzz", "new_string": "w"},
+			want:    strings.Repeat("line\n", 2001),
+			wantErr: "similarity search skipped: the file is 2001 lines (over 2000)"},
+		{name: "long old_string skips the similarity search", content: "a\nb\n", read: true,
+			in:   map[string]any{"old_string": strings.Repeat("x\n", 201), "new_string": "w"},
+			want: "a\nb\n", wantErr: "similarity search skipped: old_string is 201 lines (over 200)"},
+		{name: "big old_string skips the similarity search", content: "a\nb\n", read: true,
+			in:   map[string]any{"old_string": strings.Repeat("x", 4097), "new_string": "w"},
+			want: "a\nb\n", wantErr: "similarity search skipped: old_string is 4097 bytes (over 4096)"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -91,6 +125,11 @@ func TestEdit(t *testing.T) {
 			res := run(t, NewEdit(root, st), j(tc.in))
 			if (tc.wantErr != "") != res.IsError || !strings.Contains(res.Content, tc.wantErr) {
 				t.Errorf("result = %+v, want error containing %q", res, tc.wantErr)
+			}
+			for _, sub := range tc.wantMsg {
+				if !strings.Contains(res.Content, sub) {
+					t.Errorf("result = %q, want it to contain %q", res.Content, sub)
+				}
 			}
 			if got := get(t, p); got != tc.want {
 				t.Errorf("content = %q, want %q", got, tc.want)

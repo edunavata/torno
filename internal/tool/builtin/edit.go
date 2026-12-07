@@ -86,10 +86,25 @@ func (e *Edit) Run(ctx context.Context, input json.RawMessage) (tool.Result, err
 		old = toStyle(old, crlf)
 		n = strings.Count(content, old)
 	}
-	switch {
-	case n == 0:
-		return errResult("old_string not found in %s; it must match exactly, whitespace and indentation included", file)
-	case n > 1 && !in.ReplaceAll:
+	if n == 0 {
+		tolerant, err := findTolerant(ctx, content, in.OldString)
+		if err != nil {
+			return tool.Result{}, err
+		}
+		if tolerant.regions == 1 {
+			updated := tolerant.apply(content, in.NewString, crlf)
+			if err := commit(file, []byte(updated), info.Mode().Perm(), e.state); err != nil {
+				return errResult("%v", err)
+			}
+			return tool.Result{Content: fmt.Sprintf("edited %s (%d replacement(s), whitespace-tolerant match)", file, 1)}, nil
+		}
+		msg, err := editNotFound(ctx, file, content, in.OldString, in.NewString, crlf, tolerant.regions)
+		if err != nil {
+			return tool.Result{}, err
+		}
+		return errResult("%s", tool.Truncate(msg, tool.MaxOutput))
+	}
+	if n > 1 && !in.ReplaceAll {
 		return errResult("%d matches in %s; add more context or use replace_all", n, file)
 	}
 	limit := 1
