@@ -518,3 +518,11 @@ One entry per decision, in this format:
 - Alternatives: merge T137 for glm-flash only (per-model tool behaviour, not worth the complexity); more runs (cost for a small expected effect).
 - Why: coder is the model run-task uses, and it got more expensive.
 - Reversible: yes, the branches are kept.
+
+## D-051 2026-12-07 plan: milestone F (friction), waves and executors
+- Context: core-polish is closed (v0.1.0); Edu's brief lists F1 to F6 from polish-impact.md and the v0.1.0 eval.
+- Decision: tasks T156 to T164 plus T120 in docs/plan-friction.md. Wave 1: T156 (edit closest match), T157 (read-before-write with content), T158 (stream-idle-timeout study), T159 (turns after green, measurement). Wave 1b: T160 (scratch /tmp, Sonnet) after Edu chooses its semantics and after T156/T157 merge, since it may touch the same builtin path handling; T161 only if T158 finds the scenario ambiguous. Wave 2: T120 seccomp (Sonnet), after T160 because both touch bwrap_linux.go.
+- Correction recorded in the plan: polish-impact.md's `<tmp>` is the eval working directory, so the 40 old_string-not-found and 33 read-before-write errors are on real files, not on `/tmp` scratch. F2 and F3 stand on their own.
+- T156 applies only a whitespace-tolerant match, and only when unique; any other near match is shown, never applied (a one-token difference may be a real model error).
+- Alternatives: F1 in wave 1 in parallel with F2/F3 (file overlap in internal/tool/builtin, and the semantics are not chosen yet).
+- Reversible: yes, plan only.

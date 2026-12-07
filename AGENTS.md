@@ -3,7 +3,7 @@
 Coding agent in Go (personal project). Design: docs/design.md. Do not read it all:
 open only the relevant section (§2 architecture and interfaces, §3 scope, §4 milestones).
 The code as it is: docs/architecture.md. External contract (flags, exit codes, JSON, stdout/stderr): docs/cli-contract.md;
-any change to it updates that file in the same commit. Current milestone: docs/plan-core-polish.md.
+any change to it updates that file in the same commit. Current milestone: docs/plan-friction.md.
 Tasks in TASKS.md. Do only the task you are asked to do.
 
 <!-- Note for Edu: keep this file short (<100 lines). It is loaded on every request. -->

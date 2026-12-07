@@ -243,16 +243,27 @@ Wave 5, release and cleanup:
 * [x] T146 session+checkpoint+agent: delete snapshots and checkpoints (after T145, T125). N1, torno.
 
 Later:
-* [ ] T120 shell: seccomp filter for unix sockets and io_uring when `sandbox_network = true` (D-031). N2, Sonnet.
+* T120 moved to milestone F.
 
-## Next plan: candidates (not planned yet; from T142, T155 and the closing review)
+## F. Friction (docs/plan-friction.md)
 
-P is closed. The next plan starts by turning these into a docs/plan-*.md that Edu approves:
-1. Scratch files: eval models write test files to `/tmp/...` with the write tool and are denied (outside the working directory). Not a plain "allow /tmp": write and edit run on the host, while sandboxed bash sees a private `/tmp`, so a file written there is invisible to bash and lands on the host. Options: a per-session host scratch dir mounted as the sandbox `/tmp` and writable by the file tools, or a git-ignored scratch dir in the workdir. Security semantics: Edu decides.
-2. Edit friction: 40 "old_string not found" and 33 "read-before-write" errors in the AFTER eval (docs/ideas/polish-impact.md). State of the art: return the closest matching snippet in the error; tolerant matching only when the match is unique.
-3. stream-idle-timeout: no model passes it reliably (best 2/3); review the scenario before blaming the models.
-4. Turns after the first green check: about a third of eval turns (T155); the most expensive to fix.
-5. T120 seccomp, before `sandbox_network = true` is used with bash auto-allowed.
+Wave 1 (parallel):
+* [ ] T156 edit: on old_string not found, return the closest lines; tolerant match only for whitespace and only if unique (F2). N1, torno.
+* [ ] T157 builtin: read-before-write error carries the file content and marks it read (F3). N1, torno.
+* [ ] T158 study: is the stream-idle-timeout scenario ambiguous? (F6). N0, torno.
+* [ ] T159 measure: turns and cost after the first green check, per scenario and model (F5; the fix is Edu's decision). N0, torno.
+
+Wave 1b:
+* [ ] T160 scratch /tmp for file tools and sandboxed bash, semantics chosen by Edu (F1, after T156, T157). N2, Sonnet.
+* [ ] T161 eval: fix stream-idle-timeout, only if T158 finds it ambiguous (F6). N0, torno.
+
+Wave 2:
+* [ ] T120 shell: seccomp filter inside bwrap: AF_UNIX, io_uring, namespaces, mount (F4, D-031, after T160). N2, Sonnet.
+
+Close:
+* [ ] T162 re-eval of the affected scenarios (paid, Edu's OK). N0, lead.
+* [ ] T163 docs: polish-impact before and after (after T162). N0, torno.
+* [ ] T164 release: CHANGELOG for v0.2.0; Edu tags (D-033, D-041). N1, torno.
 
 ## Backlog (no milestone)
 
