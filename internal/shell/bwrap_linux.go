@@ -33,6 +33,50 @@ var (
 // socketEnv are the variables that name host sockets: stripped inside the sandbox only.
 var socketEnv = []string{"DBUS_SESSION_BUS_ADDRESS", "SSH_AUTH_SOCK", "GPG_AGENT_INFO", "XDG_RUNTIME_DIR", "DISPLAY", "WAYLAND_DISPLAY"}
 
+// gitEnv are the repository-location variables git lists with
+// `git rev-parse --local-env-vars`: stripped inside the sandbox so a git run
+// there points at the directory it was asked about and not at the host
+// repository a git hook (pre-push runs make check) left in the environment.
+var gitEnv = []string{
+	"GIT_ALTERNATE_OBJECT_DIRECTORIES",
+	"GIT_CONFIG",
+	"GIT_CONFIG_PARAMETERS",
+	"GIT_CONFIG_COUNT",
+	"GIT_OBJECT_DIRECTORY",
+	"GIT_DIR",
+	"GIT_WORK_TREE",
+	"GIT_IMPLICIT_WORK_TREE",
+	"GIT_GRAFT_FILE",
+	"GIT_INDEX_FILE",
+	"GIT_NO_REPLACE_OBJECTS",
+	"GIT_REPLACE_REF_BASE",
+	"GIT_PREFIX",
+	"GIT_INTERNAL_SUPER_PREFIX",
+	"GIT_SHALLOW_FILE",
+	"GIT_COMMON_DIR",
+}
+
+// gitEnvPrefixes are the indexed names git builds from GIT_CONFIG_COUNT:
+// GIT_CONFIG_KEY_<n> and GIT_CONFIG_VALUE_<n>. Strip works on exact names, so
+// the names present in the environment are collected instead of matched.
+var gitEnvPrefixes = []string{"GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"}
+
+// gitConfigEnv returns the GIT_CONFIG_KEY_*/GIT_CONFIG_VALUE_* names of the
+// environment, which Local.Strip removes by exact name.
+func gitConfigEnv() []string {
+	var names []string
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		for _, p := range gitEnvPrefixes {
+			if strings.HasPrefix(name, p) {
+				names = append(names, name)
+				break
+			}
+		}
+	}
+	return names
+}
+
 // Bwrap runs commands like Local, inside a bubblewrap sandbox: the file system
 // is read-only except Root, /run is an empty tmpfs (no host sockets: D-Bus,
 // Docker) and /tmp is a private tmpfs per command (or the Scratch directory, see
@@ -40,7 +84,8 @@ var socketEnv = []string{"DBUS_SESSION_BUS_ADDRESS", "SSH_AUTH_SOCK", "GPG_AGENT
 // tmpfs except Root, the ReadDirs, the Go directories and the git directories
 // of a worktree, protected paths under Root stay read-only, and there is no
 // network unless Network is set. The Go build cache is a host directory under
-// the user cache dir, writable. The socket environment variables are stripped.
+// the user cache dir, writable. The socket and the git repository-location
+// variables (gitEnv) are stripped.
 // With ReadOnlyRoot the root itself is read-only too: the whole file system is
 // then read-only except /run and /tmp.
 type Bwrap struct {
@@ -128,7 +173,9 @@ func (b Bwrap) Run(ctx context.Context, c Cmd) (Result, error) {
 	if path != hostPath {
 		c.Env = append(c.Env, "PATH="+path)
 	}
-	return Local{Strip: append(append([]string(nil), b.Strip...), socketEnv...)}.Run(ctx, c)
+	strip := append(append(append([]string(nil), b.Strip...), socketEnv...), gitEnv...)
+	strip = append(strip, gitConfigEnv()...)
+	return Local{Strip: strip}.Run(ctx, c)
 }
 
 // hostGoCache returns the host directory of the Go build cache,

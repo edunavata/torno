@@ -627,6 +627,69 @@ func TestBwrapStripsSocketEnv(t *testing.T) {
 	}
 }
 
+// TestBwrapStripsGitEnv checks that every repository-location variable git
+// names, and the indexed GIT_CONFIG_* ones, are gone inside the sandbox: a git
+// hook leaves them in the environment and they would aim git at the host
+// repository. Other GIT_* variables are kept.
+func TestBwrapStripsGitEnv(t *testing.T) {
+	needBwrap(t)
+	type envTest struct {
+		name  string
+		key   string
+		value string
+		want  string
+	}
+	tests := []envTest{
+		{"author kept", "GIT_AUTHOR_NAME", "someone", "someone"},
+		{"terminal prompt kept", "GIT_TERMINAL_PROMPT", "0", "0"},
+		{"indexed config key", "GIT_CONFIG_KEY_0", "user.email", "unset"},
+		{"indexed config value", "GIT_CONFIG_VALUE_0", "t@t", "unset"},
+	}
+	for _, k := range gitEnv {
+		tests = append(tests, envTest{k, k, "/host/repo", "unset"})
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(tt.key, tt.value)
+			res := bwrapRun(t, t.TempDir(), fmt.Sprintf(`printf '%%s' "${%s-unset}"`, tt.key), false)
+			if res.Output != tt.want {
+				t.Fatalf("%s = %q, want %q", tt.key, res.Output, tt.want)
+			}
+		})
+	}
+	// Local, with the sandbox off, keeps them.
+	t.Setenv("GIT_DIR", "/host/repo")
+	local, err := Local{}.Run(context.Background(), Cmd{Command: `printf '%s' "$GIT_DIR"`})
+	if err != nil || local.Output != "/host/repo" {
+		t.Fatalf("local: %+v, %v", local, err)
+	}
+}
+
+// TestBwrapGitConfigEnv checks the indexed GIT_CONFIG_KEY_*/GIT_CONFIG_VALUE_*
+// names are found in the environment and no other name is: the sandbox strips
+// them by exact name, so the prefix match must not be broader than that.
+func TestBwrapGitConfigEnv(t *testing.T) {
+	tests := []struct {
+		key  string
+		want bool
+	}{
+		{"GIT_CONFIG_KEY_0", true},
+		{"GIT_CONFIG_VALUE_0", true},
+		{"GIT_AUTHOR_NAME", false},
+		{"GIT_CONFIG", false},
+		{"GIT_CONFIGURATION", false},
+	}
+	for _, tt := range tests {
+		t.Setenv(tt.key, "x")
+	}
+	got := gitConfigEnv()
+	for _, tt := range tests {
+		if want := slices.Contains(got, tt.key); want != tt.want {
+			t.Fatalf("%s in %v: got %v, want %v", tt.key, got, want, tt.want)
+		}
+	}
+}
+
 func TestBwrapPrivateTmp(t *testing.T) {
 	needBwrap(t)
 	hostFile := filepath.Join(os.TempDir(), fmt.Sprintf("torno-private-%d", os.Getpid()))
