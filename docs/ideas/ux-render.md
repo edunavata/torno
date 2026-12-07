@@ -22,3 +22,7 @@ No change to torno is needed: `--output-format stream-json` already emits `syste
 Shape that keeps the identity: an external script, outside the core, e.g. Python with Rich (Live, Spinner, Markdown, Panel), that runs `torno -p ... --output-format stream-json` and draws the events; Ctrl-C forwarded to torno; exit code is torno's. It can live in the harness or in a `contrib/` folder that `make check` and releases do not touch. It must honour `discarded` (drop deltas since the last tool_result/retry/fallback), and it must strip control bytes from model text before drawing.
 
 Next step if wanted: a throwaway prototype script, judged by use, before any decision to keep it in the repo.
+
+## Also (2026-12-07): see what is running
+
+When the lead (or a script) starts an eval or a run-task, Edu has no comfortable way to see it: which evals and tasks are active, and follow one live. The data is there: `scripts/eval-status.sh LOG` for an eval, the session JSONL files under `~/.local/state/torno/sessions/` (one per run, appended live) and the run-task output files. A small `torno-watch`-style script outside the core could list active sessions (recent writes, no `end` record yet) and attach the live viewer above to one of them by tailing its JSONL. Same shape and rules as the viewer; decide when it is worth it (T173).
