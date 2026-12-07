@@ -27,16 +27,16 @@ const cancelGrace = 500 * time.Millisecond
 // maxMalformed consecutive malformed tool calls abort the Run.
 const maxMalformed = 3
 
-// maxLoopStreak is how many identical consecutive tool failures end the Run:
+// MaxLoopStreak is how many identical consecutive tool failures end the Run:
 // the same tool, with the same arguments, returning the same error.
-const maxLoopStreak = 3
+const MaxLoopStreak = 3
 
-// maxDeniedStreak is how many consecutive permission denials end the Run. A
+// MaxDeniedStreak is how many consecutive permission denials end the Run. A
 // denied call cannot make progress, and a model that is stuck tends to vary the
 // command (go test -v, go test ./x) instead of repeating it, so the
 // identical-call detector above never fires and the run would spend its
 // remaining turns.
-const maxDeniedStreak = 5
+const MaxDeniedStreak = 5
 
 // loopTracker spots a model stuck on one tool call: it remembers the signature
 // of the last failure and counts how many times it has repeated. It lives for
@@ -46,7 +46,7 @@ type loopTracker struct {
 	streak int    // consecutive failures with that signature
 }
 
-// observe records one tool result and reports whether it is the maxLoopStreak
+// observe records one tool result and reports whether it is the MaxLoopStreak
 // identical failure in a row. A success clears the streak; a different failure
 // starts a new one.
 func (l *loopTracker) observe(call llm.ToolCall, res tool.Result) bool {
@@ -60,7 +60,7 @@ func (l *loopTracker) observe(call llm.ToolCall, res tool.Result) bool {
 		return false
 	}
 	l.streak++
-	return l.streak >= maxLoopStreak
+	return l.streak >= MaxLoopStreak
 }
 
 // deniedTracker counts consecutive tool calls the permission engine refused,
@@ -72,14 +72,14 @@ type deniedTracker struct {
 }
 
 // observe records whether one tool call was denied and reports whether the
-// streak reached maxDeniedStreak.
+// streak reached MaxDeniedStreak.
 func (d *deniedTracker) observe(denied bool) bool {
 	if !denied {
 		d.streak = 0
 		return false
 	}
 	d.streak++
-	return d.streak >= maxDeniedStreak
+	return d.streak >= MaxDeniedStreak
 }
 
 // ErrBusy is returned by Run while another Run is in progress.
@@ -130,9 +130,29 @@ type usageRecord struct {
 
 // endRecord is the data of a RecordEnd record. The Agent does not import
 // session, so the same JSON is built here; it must stay equal to session.End.
+// The usage totals cover the whole Run, summarization calls included.
+// ToolErrors counts every tool result that reported a failure; a denied call is
+// one of them, and Denials counts that subset.
 type endRecord struct {
-	Reason string `json:"reason"`
-	Turns  int    `json:"turns"`
+	Reason       string  `json:"reason"`
+	Turns        int     `json:"turns"`
+	Model        string  `json:"model"`
+	CostUSD      float64 `json:"cost_usd"`
+	InputTokens  int     `json:"input_tokens"`
+	OutputTokens int     `json:"output_tokens"`
+	CachedTokens int     `json:"cached_tokens"`
+	Denials      int     `json:"denials"`
+	ToolErrors   int     `json:"tool_errors"`
+	Compactions  int     `json:"compactions"`
+}
+
+// runCounts tallies what one Run did, for the end record: the tool results that
+// failed, the calls the permission engine refused and the compactions it made.
+// It lives for one Run.
+type runCounts struct {
+	denials     int
+	toolErrors  int
+	compactions int
 }
 
 // Checkpointer marks the start of a user turn. A session's file backups satisfy it.
@@ -270,13 +290,21 @@ func (a *Agent) Run(ctx context.Context, input string) (<-chan Event, error) {
 func (a *Agent) loop(ctx context.Context, input string, emit func(Event)) {
 	var total llm.Usage
 	turns := 0
+	var counts runCounts
 	end := func(reason string) {
 		// A turn cut short must not leave the user message unanswered: the next
 		// user message would follow it directly.
 		if (reason == ReasonCancelled || reason == ReasonError) && len(a.history) > 0 && a.history[len(a.history)-1].Role == llm.RoleUser {
 			_, _ = a.add(llm.Message{Role: llm.RoleAssistant, Content: llm.InterruptedText})
 		}
-		a.recordEnd(reason, turns)
+		a.recordEnd(endRecord{
+			Reason: reason, Turns: turns,
+			Model:   a.model().ID,
+			CostUSD: total.CostUSD, InputTokens: total.InputTokens,
+			OutputTokens: total.OutputTokens, CachedTokens: total.CachedTokens,
+			Denials: counts.denials, ToolErrors: counts.toolErrors,
+			Compactions: counts.compactions,
+		})
 		emit(TurnEnd{Usage: total, Reason: reason})
 	}
 	cp, err := a.add(llm.Message{Role: llm.RoleUser, Content: input})
@@ -311,11 +339,15 @@ func (a *Agent) loop(ctx context.Context, input string, emit func(Event)) {
 		// with the threshold ignored. It lives here because compaction happens in
 		// the loop and nowhere else.
 		forcedCompact := func(ctx context.Context) (bool, error) {
-			return a.maybeCompact(ctx, turn, &total, emit, &compactFailed, true)
+			ok, err := a.maybeCompact(ctx, turn, &total, emit, &compactFailed, true)
+			if ok {
+				counts.compactions++
+			}
+			return ok, err
 		}
 		// Compaction happens here and nowhere else: never mid-stream, never
 		// between a tool call and its results, and never as a turn of its own.
-		if _, err := a.maybeCompact(ctx, turn, &total, emit, &compactFailed, false); err != nil {
+		if ok, err := a.maybeCompact(ctx, turn, &total, emit, &compactFailed, false); err != nil {
 			// A cancelled summarization ends the Run like a cancelled model
 			// call: no Error event, no turn of its own.
 			if ctx.Err() != nil {
@@ -325,6 +357,8 @@ func (a *Agent) loop(ctx context.Context, input string, emit func(Event)) {
 			emit(Error{err})
 			end(ReasonError)
 			return
+		} else if ok {
+			counts.compactions++
 		}
 		resp, err := a.call(ctx, emit, forcedCompact)
 		addUsage(&total, resp.usage)
@@ -356,7 +390,7 @@ func (a *Agent) loop(ctx context.Context, input string, emit func(Event)) {
 			end(resp.finish)
 			return
 		}
-		if reason := a.runTools(ctx, resp.msg.ToolCalls, &malformed, &loop, &denied, emit); reason != "" {
+		if reason := a.runTools(ctx, resp.msg.ToolCalls, &malformed, &loop, &denied, &counts, emit); reason != "" {
 			end(reason)
 			return
 		}
@@ -466,8 +500,8 @@ func (a *Agent) recordCompaction(summary, keepsFrom string) error {
 }
 
 // runTools gives every call a result, in order. It returns a TurnEnd reason
-// when the Run must stop, or "" to continue.
-func (a *Agent) runTools(ctx context.Context, calls []llm.ToolCall, malformed *int, loop *loopTracker, denied *deniedTracker, emit func(Event)) string {
+// when the Run must stop, or "" to continue. It tallies the results in counts.
+func (a *Agent) runTools(ctx context.Context, calls []llm.ToolCall, malformed *int, loop *loopTracker, denied *deniedTracker, counts *runCounts, emit func(Event)) string {
 	for i, c := range calls {
 		if ctx.Err() != nil {
 			a.fill(calls[i:], "cancelled by user", emit)
@@ -485,6 +519,14 @@ func (a *Agent) runTools(ctx context.Context, calls []llm.ToolCall, malformed *i
 			emit(Error{err})
 			return ReasonError
 		}
+		// A denied call is an error result too: it is counted once in
+		// toolErrors and again in denials.
+		if out.denied {
+			counts.denials++
+		}
+		if res.IsError {
+			counts.toolErrors++
+		}
 		if out.malformed {
 			// A malformed call is a failure too, but the malformed detector
 			// below owns it: only well-formed calls can be a loop.
@@ -493,7 +535,7 @@ func (a *Agent) runTools(ctx context.Context, calls []llm.ToolCall, malformed *i
 			*malformed = 0
 			if loop.observe(c, res) {
 				a.fill(calls[i+1:], "skipped: repeated failing tool call", emit)
-				slog.Warn("tool call loop detected", "tool", c.Name, "failures", maxLoopStreak)
+				slog.Warn("tool call loop detected", "tool", c.Name, "failures", MaxLoopStreak)
 				return ReasonLoopDetected
 			}
 		}
@@ -506,7 +548,7 @@ func (a *Agent) runTools(ctx context.Context, calls []llm.ToolCall, malformed *i
 		// time) is not a permission decision: the Run ends as cancelled instead.
 		if denied.observe(out.denied && ctx.Err() == nil) {
 			a.fill(calls[i+1:], "skipped: too many permission denials", emit)
-			slog.Warn("permission denied streak detected", "tool", c.Name, "denials", maxDeniedStreak)
+			slog.Warn("permission denied streak detected", "tool", c.Name, "denials", MaxDeniedStreak)
 			return ReasonDeniedStreak
 		}
 	}
@@ -579,15 +621,16 @@ func (a *Agent) recordUsage(turn int, model string, u llm.Usage) {
 	}
 }
 
-// recordEnd persists why a Run stopped and after how many model calls. It is
-// best effort, like recordUsage: a write failure is logged and the Run ends
-// with the reason it already had.
-func (a *Agent) recordEnd(reason string, turns int) {
+// recordEnd persists what the Run did: why it stopped, after how many model
+// calls, what it was billed and how many tool results failed. It is best
+// effort, like recordUsage: a write failure is logged and the Run ends with the
+// reason it already had.
+func (a *Agent) recordEnd(v endRecord) {
 	if a.cfg.Recorder == nil || a.recErr != nil {
 		return
 	}
-	if _, err := a.cfg.Recorder.Append(RecordEnd, endRecord{Reason: reason, Turns: turns}); err != nil {
-		slog.Warn("not recording end", "reason", reason, "err", err)
+	if _, err := a.cfg.Recorder.Append(RecordEnd, v); err != nil {
+		slog.Warn("not recording end", "reason", v.Reason, "err", err)
 	}
 }
 

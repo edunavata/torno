@@ -73,11 +73,22 @@ type Usage struct {
 	CostUSD      float64 `json:"cost_usd"`
 }
 
-// End is the data of an end line: why one Run stopped and after how many
-// model calls. Resume ignores it.
+// End is the data of an end line: why one Run stopped, after how many model
+// calls and what it did. The usage totals cover the whole Run, summarization
+// calls included. ToolErrors counts every tool result that reported a failure;
+// a denied call is one of them, and Denials counts that subset. Resume ignores
+// the line.
 type End struct {
-	Reason string `json:"reason"`
-	Turns  int    `json:"turns"`
+	Reason       string  `json:"reason"`
+	Turns        int     `json:"turns"`
+	Model        string  `json:"model"`
+	CostUSD      float64 `json:"cost_usd"`
+	InputTokens  int     `json:"input_tokens"`
+	OutputTokens int     `json:"output_tokens"`
+	CachedTokens int     `json:"cached_tokens"`
+	Denials      int     `json:"denials"`
+	ToolErrors   int     `json:"tool_errors"`
+	Compactions  int     `json:"compactions"`
 }
 
 // Totals is what a session was billed in all: the sum of its usage lines.

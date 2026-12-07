@@ -318,7 +318,7 @@ func TestDeniedStreakStops(t *testing.T) {
 	// Five different calls: the loop detector needs the same arguments, so only
 	// the denial count can stop this run.
 	var scripts [][]step
-	for i := range maxDeniedStreak {
+	for i := range MaxDeniedStreak {
 		scripts = append(scripts, []step{call(fmt.Sprintf("c%d", i+1), "bash", fmt.Sprintf(`{"command":"go test ./pkg%d"}`, i))})
 	}
 	p := &fakeProvider{scripts: scripts}
@@ -329,8 +329,8 @@ func TestDeniedStreakStops(t *testing.T) {
 	if te.Reason != ReasonDeniedStreak {
 		t.Fatalf("reason = %q, want %q", te.Reason, ReasonDeniedStreak)
 	}
-	if p.n != maxDeniedStreak {
-		t.Errorf("model calls = %d, want %d: no call after the fifth denial", p.n, maxDeniedStreak)
+	if p.n != MaxDeniedStreak {
+		t.Errorf("model calls = %d, want %d: no call after the fifth denial", p.n, MaxDeniedStreak)
 	}
 	if bash.ran != 0 {
 		t.Errorf("tool ran %d times, want 0: every call is denied", bash.ran)
@@ -344,8 +344,8 @@ func TestDeniedStreakStops(t *testing.T) {
 			denied++
 		}
 	}
-	if denied != maxDeniedStreak {
-		t.Errorf("denied results = %d, want %d", denied, maxDeniedStreak)
+	if denied != MaxDeniedStreak {
+		t.Errorf("denied results = %d, want %d", denied, MaxDeniedStreak)
 	}
 	validHistory(t, a.history)
 }
@@ -360,11 +360,11 @@ func TestDeniedStreakResetsOnAllowed(t *testing.T) {
 		return Decision{Deny: true, Reason: "not allowed here"}, nil
 	}
 	// Four denials, one allowed call, four denials: the streak never reaches
-	// maxDeniedStreak, so the Run is free to finish normally.
+	// MaxDeniedStreak, so the Run is free to finish normally.
 	var scripts [][]step
-	for i := range 2*maxDeniedStreak - 1 {
+	for i := range 2*MaxDeniedStreak - 1 {
 		name := "bash"
-		if i == maxDeniedStreak-1 {
+		if i == MaxDeniedStreak-1 {
 			name = "echo"
 		}
 		scripts = append(scripts, []step{call(fmt.Sprintf("c%d", i+1), name, fmt.Sprintf(`{"command":"run %d"}`, i))})

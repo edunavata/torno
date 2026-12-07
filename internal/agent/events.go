@@ -15,7 +15,7 @@ const (
 	ReasonMaxTurns     = "max_turns"
 	ReasonMaxCost      = "max_cost"
 	ReasonLoopDetected = "loop_detected"
-	// ReasonDeniedStreak is set when the permission engine refused maxDeniedStreak
+	// ReasonDeniedStreak is set when the permission engine refused MaxDeniedStreak
 	// tool calls in a row, with no allowed call between them.
 	ReasonDeniedStreak = "denied_streak"
 	ReasonCancelled    = "cancelled"
