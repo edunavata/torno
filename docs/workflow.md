@@ -14,6 +14,22 @@ How a task (Tn in TASKS.md) is executed by the agent, and what the human does.
 - torno only edits code and runs `make check`.
 - `make check` includes shellcheck over `scripts/*.sh` and `eval/tasks/*/verify.sh`.
 
+## Verification gate (D-044)
+
+`make check` runs code the model wrote (its tests, the Makefile), so every gate
+runs it inside the sandbox: `scripts/run-task.sh` after each session,
+`close-task.sh` after a rebase, and `.githooks/pre-push` before a push all call
+`torno-stable sandbox -- make check` (`TORNO_BIN` picks another binary). Inside
+there is no network, writes stay in the worktree and the module cache is
+read-only, so a module that is not cached fails the gate instead of being
+downloaded. The sandbox must be usable: `torno sandbox` exits 1 instead of
+falling back to the host, and close-task.sh stops with `close-task: <bin> not on
+PATH: cannot run make check in the sandbox` when its binary is missing. The hook
+is the one exception: without `torno-stable` it warns
+`pre-push: torno-stable not installed, running make check on the host (not
+sandboxed)` on stderr and runs plain `make check`, because Claude Code and Edu
+push from machines that may not have it.
+
 ## Launch
 
 - One worktree per task: `../torno-tN` on branch `tN-<slug>`; run torno from that worktree.
@@ -89,7 +105,8 @@ A failed close is classified and retried:
 
 - Main moved (rebase needed), a push rejected or a network error: the script
   fetches, rebases the branch onto `origin/main`, runs `make check` in the
-  worktree, pushes the branch, waits for CI on the new head, and merges and
+  worktree inside the sandbox (D-044), pushes the branch, waits for CI on the
+  new head, and merges and
   pushes main again. A failed push of main puts local main back on
   `origin/main` (a clean tree is required, `git merge --ff-only` is preferred
   over `git reset --hard`), so the next attempt starts from a clean
@@ -191,7 +208,8 @@ scripts/run-task.sh 55 run-task-script spec.md [--model M] [--max-turns T]
   the spec names (and the `read_paths:` directories, if any) and to write code in
   its first 15 turns, with `You have at most <T> turns` (the `--max-turns` value).
   A failing `git status` counts as "has changes" and keeps the prompt above.
-- `make check` then runs outside torno. A report of at most 60 lines (task, model,
+- `make check` then runs in the sandbox (D-044). A report of at most 60 lines
+  (task, model,
   turns, cost and exit reason per run — `(no json)` when the run json cannot be
   read — the changed files, the check result and the last summary) goes to
   `~/.cache/run-task/tN.txt` and to the clipboard. It ends with a `logs:` block

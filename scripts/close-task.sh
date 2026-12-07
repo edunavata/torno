@@ -100,13 +100,18 @@ rebase_branch() {
 	exit 1
 }
 
-# check_after_rebase runs make check in the worktree on the rebased branch. A
-# red check is never retried: the branch goes back to its pre-rebase commit and
-# the script stops.
+# check_after_rebase runs make check in the worktree on the rebased branch,
+# inside the torno sandbox (D-044). A binary that is not on PATH is a hard
+# error: the check never falls back to the host. A red check is never retried:
+# the branch goes back to its pre-rebase commit and the script stops.
 check_after_rebase() {
-	local log
+	local log bin=${TORNO_BIN:-torno-stable}
+	if ! command -v "$bin" >/dev/null 2>&1; then
+		fail_line "$bin not on PATH: cannot run make check in the sandbox"
+		exit 1
+	fi
 	log=$(mktemp)
-	if (cd "$worktree" && make check </dev/null) >"$log" 2>&1; then
+	if (cd "$worktree" && "$bin" sandbox -- make check </dev/null) >"$log" 2>&1; then
 		rm -f -- "$log"
 		ok_line "make check green after the rebase"
 		return 0

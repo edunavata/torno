@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -35,8 +36,27 @@ import (
 // prompt to a file named after the invocation number. FAKE_TORNO_SESSION is
 // written to the session file the json names, so a test can hand the script a
 // run that left a session log behind.
+//
+// "sandbox -- CMD" is the verification gate of run-task.sh and close-task.sh
+// (D-044): the stub appends "<cwd> sandbox -- <argv>" to FAKE_TORNO_SANDBOX_LOG
+// and runs CMD on the host, because the test machine may not have bwrap.
+// FAKE_TORNO_SANDBOX_EXIT makes it exit with that code instead, the way an
+// unusable sandbox does. A sandbox call is not a torno run: it is neither
+// counted nor logged as one.
 const fakeTorno = `#!/usr/bin/env bash
 set -euo pipefail
+
+if [ "${1:-}" = sandbox ]; then
+	if [ -n "${FAKE_TORNO_SANDBOX_LOG:-}" ]; then
+		printf '%s %s\n' "$PWD" "$*" >>"$FAKE_TORNO_SANDBOX_LOG"
+	fi
+	shift
+	if [ "${1:-}" = -- ]; then shift; fi
+	if [ -n "${FAKE_TORNO_SANDBOX_EXIT:-}" ]; then
+		exit "$FAKE_TORNO_SANDBOX_EXIT"
+	fi
+	exec "$@"
+fi
 
 count=1
 if [ -n "${FAKE_TORNO_COUNT:-}" ]; then
@@ -532,6 +552,50 @@ func TestRunTaskGateRun(t *testing.T) {
 		}
 		if !strings.Contains(stderr, "run-task: gate: FAIL") {
 			t.Errorf("stderr does not contain a failing verdict:\n%s", stderr)
+		}
+	})
+}
+
+// TestRunTaskGateSandboxed checks that the gate of run-task.sh runs make check
+// inside the sandbox: the TORNO_BIN it already uses is called as
+// "<bin> sandbox -- make check", with the worktree as the working directory,
+// and a non-zero exit from that command is a failed check, not a crash.
+func TestRunTaskGateSandboxed(t *testing.T) {
+	t.Parallel()
+
+	t.Run("the gate runs make check in the sandbox", func(t *testing.T) {
+		f := newFixture(t)
+		sandboxLog := filepath.Join(f.base, "sandbox-args.txt")
+		_, stderr, code := f.runTask(t, runRequest{task: 74, slug: "gate-sandbox"}, "",
+			"FAKE_TORNO_SANDBOX_LOG="+sandboxLog)
+		if code != 0 {
+			t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
+		}
+		want := filepath.Join(f.base, "torno-t74") + " sandbox -- make check"
+		if lines := readLines(t, sandboxLog); len(lines) != 1 || lines[0] != want {
+			t.Errorf("sandbox log = %q, want exactly [%q]", lines, want)
+		}
+		if n := f.invocations(t); n != 1 {
+			t.Errorf("torno ran %d times, want 1 (the sandbox call is not a run)", n)
+		}
+	})
+
+	t.Run("a failing sandbox makes the check fail", func(t *testing.T) {
+		f := newFixture(t)
+		sandboxLog := filepath.Join(f.base, "sandbox-args.txt")
+		stdout, stderr, code := f.runTask(t, runRequest{task: 75, slug: "gate-sandbox-fail"}, "",
+			"FAKE_TORNO_SANDBOX_LOG="+sandboxLog, "FAKE_TORNO_SANDBOX_EXIT=1")
+		if code != 0 {
+			t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
+		}
+		if want := "run-task: make check FAILED"; !strings.Contains(stderr, want) {
+			t.Errorf("stderr does not contain %q:\n%s", want, stderr)
+		}
+		if want := "make check: FAIL"; !strings.Contains(stdout, want) {
+			t.Errorf("the report does not contain %q:\n%s", want, stdout)
+		}
+		if lines := readLines(t, sandboxLog); len(lines) != 1 {
+			t.Errorf("sandbox log = %q, want one sandboxed make check", lines)
 		}
 	})
 }
@@ -1925,6 +1989,74 @@ func TestCloseTaskAbortsOnConflict(t *testing.T) {
 	}
 }
 
+// behindWorktree adds branch t1-y on top of main with one commit, moves main
+// on with another one and returns the worktree of t1-y: closing t1-y has to
+// rebase it first, so close-task.sh reaches its post-rebase check.
+func behindWorktree(t *testing.T, f *fixture) string {
+	t.Helper()
+	wt := filepath.Join(f.base, "torno-t1")
+	f.git(t, f.root, "checkout", "-q", "-b", "t1-y")
+	writeFile(t, filepath.Join(f.root, "branch.txt"), "branch\n", 0o644)
+	f.git(t, f.root, "add", "-A")
+	f.git(t, f.root, "commit", "-q", "-m", "branch change")
+	f.git(t, f.root, "push", "-q", "-u", "origin", "t1-y")
+	f.git(t, f.root, "checkout", "-q", "main")
+	writeFile(t, filepath.Join(f.root, "main.txt"), "main\n", 0o644)
+	f.git(t, f.root, "add", "-A")
+	f.git(t, f.root, "commit", "-q", "-m", "main moved")
+	f.git(t, f.root, "push", "-q", "origin", "main")
+	f.git(t, f.root, "worktree", "add", "-q", wt, "t1-y")
+	return wt
+}
+
+// TestCloseTaskPostRebaseSandboxed checks that the check close-task.sh runs
+// after a rebase goes through the sandbox: TORNO_BIN is called as
+// "<bin> sandbox -- make check" with the worktree as the working directory.
+func TestCloseTaskPostRebaseSandboxed(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	wt := behindWorktree(t, f)
+	sandboxLog := filepath.Join(f.base, "sandbox-args.txt")
+
+	_, stderr, code := f.run(t, "close-task.sh", []string{"t1-y", wt}, "",
+		"FAKE_TORNO_SANDBOX_LOG="+sandboxLog)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
+	}
+	want := wt + " sandbox -- make check"
+	if lines := readLines(t, sandboxLog); len(lines) != 1 || lines[0] != want {
+		t.Errorf("sandbox log = %q, want exactly [%q]", lines, want)
+	}
+}
+
+// TestCloseTaskSandboxBinaryMissing checks that a TORNO_BIN that is not on
+// PATH stops close-task.sh with one clear line instead of falling back to
+// make check on the host.
+func TestCloseTaskSandboxBinaryMissing(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	// The Makefile records a host run: close-task must never reach it.
+	marker := filepath.Join(f.base, "host-make-check")
+	writeFile(t, filepath.Join(f.root, "Makefile"), "check:\n\ttouch "+marker+"\n", 0o644)
+	f.git(t, f.root, "add", "-A")
+	f.git(t, f.root, "commit", "-q", "-m", "make check records a host run")
+	f.git(t, f.root, "push", "-q", "origin", "main")
+	wt := behindWorktree(t, f)
+
+	_, stderr, code := f.run(t, "close-task.sh", []string{"t1-y", wt}, "",
+		"TORNO_BIN=torno-not-installed")
+	if code != 1 {
+		t.Fatalf("exit = %d, want 1; stderr:\n%s", code, stderr)
+	}
+	want := "close-task: torno-not-installed not on PATH: cannot run make check in the sandbox"
+	if !strings.Contains(stderr, want) {
+		t.Errorf("stderr does not contain %q:\n%s", want, stderr)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Errorf("make check ran on the host (marker %s exists): %v", marker, err)
+	}
+}
+
 // TestCloseRebuildsStable checks the rebuild after a successful close: the
 // stable binary and the eval harness next to it are rebuilt from main when the
 // merged commit touched cmd/ or internal/, a failed build (of either binary) is
@@ -2312,6 +2444,119 @@ func TestRunTaskCloseRealCloseTask(t *testing.T) {
 	}
 }
 
+// prePushMakeStub is the make of the pre-push hook test: it logs its arguments
+// and succeeds.
+const prePushMakeStub = `#!/bin/sh
+printf '%s\n' "$*" >>"$HOOK_MAKE_LOG"
+exit 0
+`
+
+// prePushTornoStub is the torno-stable of the pre-push hook test: it logs the
+// command line and runs the rest after "sandbox --" on the host, because the
+// test machine may not have bwrap.
+const prePushTornoStub = `#!/bin/sh
+printf '%s\n' "$*" >>"$HOOK_TORNO_LOG"
+shift
+[ "${1:-}" = -- ] && shift
+exec "$@"
+`
+
+// TestPrePushHookSandboxed runs .githooks/pre-push directly, under /bin/sh and
+// with a controlled PATH. With torno-stable installed the hook runs
+// "torno-stable sandbox -- make check"; without it, it prints the warning to
+// stderr and runs plain make check on the host.
+func TestPrePushHookSandboxed(t *testing.T) {
+	t.Parallel()
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("sh not found in PATH")
+	}
+	root, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hook := filepath.Join(root, ".githooks", "pre-push")
+
+	// runHook runs the hook in a temp work directory with a PATH that holds
+	// only the two stubs (and around them), and returns its output plus the two
+	// log paths.
+	runHook := func(t *testing.T, withTorno bool) (stdout, stderr string, code int, tornoLog, makeLog string) {
+		t.Helper()
+		dir := t.TempDir()
+		bin := filepath.Join(dir, "bin")
+		work := filepath.Join(dir, "work")
+		for _, d := range []string{bin, work} {
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		tornoLog = filepath.Join(dir, "torno-args.txt")
+		makeLog = filepath.Join(dir, "make-args.txt")
+		writeFile(t, filepath.Join(bin, "make"), prePushMakeStub, 0o755)
+		if withTorno {
+			writeFile(t, filepath.Join(bin, "torno-stable"), prePushTornoStub, 0o755)
+		}
+		cmd := exec.Command(sh, hook)
+		cmd.Dir = work
+		cmd.Env = []string{
+			"PATH=" + bin,
+			"HOOK_TORNO_LOG=" + tornoLog,
+			"HOOK_MAKE_LOG=" + makeLog,
+		}
+		var out, errBuf bytes.Buffer
+		cmd.Stdout = &out
+		cmd.Stderr = &errBuf
+		runErr := cmd.Run()
+		if runErr != nil {
+			var exit *exec.ExitError
+			if !errors.As(runErr, &exit) {
+				t.Fatalf("pre-push: %v", runErr)
+			}
+			code = exit.ExitCode()
+		}
+		return out.String(), errBuf.String(), code, tornoLog, makeLog
+	}
+
+	t.Run("torno-stable is on PATH", func(t *testing.T) {
+		stdout, stderr, code, tornoLog, makeLog := runHook(t, true)
+		if code != 0 {
+			t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
+		}
+		if lines, want := readLines(t, tornoLog), []string{"sandbox -- make check"}; !slices.Equal(lines, want) {
+			t.Errorf("torno-stable was called as %q, want %q", lines, want)
+		}
+		if want := []string{"check"}; !slices.Equal(readLines(t, makeLog), want) {
+			t.Errorf("make was called as %q, want %q", readLines(t, makeLog), want)
+		}
+		if strings.Contains(stderr, "not sandboxed") {
+			t.Errorf("the hook warned although torno-stable is installed:\n%s", stderr)
+		}
+		if stdout != "" {
+			t.Errorf("stdout = %q, want it empty", stdout)
+		}
+	})
+
+	t.Run("torno-stable is not on PATH", func(t *testing.T) {
+		stdout, stderr, code, tornoLog, makeLog := runHook(t, false)
+		if code != 0 {
+			t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
+		}
+		want := "pre-push: torno-stable not installed, running make check on the host (not sandboxed)"
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr does not contain %q:\n%s", want, stderr)
+		}
+		if want := []string{"check"}; !slices.Equal(readLines(t, makeLog), want) {
+			t.Errorf("make was called as %q, want %q (make check on the host)", readLines(t, makeLog), want)
+		}
+		if lines := readLines(t, tornoLog); lines != nil {
+			t.Errorf("the hook called torno-stable without it being on PATH: %q", lines)
+		}
+		if stdout != "" {
+			t.Errorf("stdout = %q, want it empty", stdout)
+		}
+	})
+}
+
 // requireTools skips the test when a tool the scripts shell out to is missing.
 func requireTools(t *testing.T) {
 	t.Helper()
@@ -2335,6 +2580,25 @@ func bashPath(t *testing.T) string {
 		t.Skip("bash not found in PATH")
 	}
 	return bash
+}
+
+// readLines returns the non-empty lines of a file, and nil when it is missing.
+func readLines(t *testing.T, path string) []string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		if line != "" {
+			lines = append(lines, line)
+		}
+	}
+	return lines
 }
 
 // writeFile writes a fixture file, creating its directory.

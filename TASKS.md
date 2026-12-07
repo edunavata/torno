@@ -191,7 +191,7 @@ T66 was split into T117 (`outline`) and T118 (`read` with `symbol`), both done. 
 
 ## P. Core polish (docs/plan-core-polish.md)
 
-> T119 is on main: run-task, torno-eval and torno -p are unblocked. Until T148, the make check gate still runs outside the sandbox (D-044): review diffs before closing.
+> The T119, T147 and T148 block is lifted (D-044): the gate runs `torno-stable sandbox -- make check`. N2 diffs still get a strong review.
 
 Executors (Edu): Sonnet writes code only in T119, T128, T131, T134, T140, T143 and T144. Every other task goes through `scripts/run-task.sh --model coder` on `torno-stable`, with spec, diff review and close by the orchestrator. A task torno fails twice goes to Sonnet, with the reason logged in docs/decisions.md.
 
@@ -200,7 +200,7 @@ Goals, paths, done criteria, risk, executor and turns per task are in docs/plan-
 Wave 0, security:
 * [x] T119 shell: tmpfs over all of /run (D-Bus, Docker escapes), private /tmp, socket env stripped (D-031). N2, Sonnet.
 * [x] T147 cmd/torno: `torno sandbox -- CMD` runs one command in the sandbox without network (D-044, after T119). N2, torno.
-* [ ] T148 scripts+hook: run-task gate, close-task and pre-push run `torno-stable sandbox -- make check` (D-044, after T147). N2, torno.
+* [x] T148 scripts+hook: run-task gate, close-task and pre-push run `torno-stable sandbox -- make check` (D-044, after T147). N2, torno.
 
 Wave 1, contract and correctness:
 * [ ] T121 headless: contract v1 events and counts (D-035). N1, torno.

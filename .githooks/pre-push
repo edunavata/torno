@@ -1,3 +1,8 @@
 #!/bin/sh
-# Run the same checks as CI before each push.
+# Run the same checks as CI before each push, inside the torno sandbox when
+# torno-stable is installed (D-044): make check runs model-written tests.
+if command -v torno-stable >/dev/null 2>&1; then
+	exec torno-stable sandbox -- make check
+fi
+echo "pre-push: torno-stable not installed, running make check on the host (not sandboxed)" >&2
 exec make check

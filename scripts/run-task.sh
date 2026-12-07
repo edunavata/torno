@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run one task (Tn) end to end: its own worktree, one or two torno sessions,
-# make check outside torno, a report copied to the clipboard, then close the
+# make check in the sandbox, a report copied to the clipboard, then close the
 # task or hand it to a stronger agent. Usage:
 #   scripts/run-task.sh N SLUG SPEC_FILE [--model M] [--max-turns T]
 #       [--escalate-model M] [--max-cost D] [--quiet]
@@ -783,13 +783,13 @@ write_report() {
 	rm -f -- "$report.tmp"
 }
 
-# steps runs what follows a session: make check outside torno, the gate, the
-# report and the summary block. It runs once, and a second time after an
-# escalated session.
+# steps runs what follows a session: make check in the torno sandbox (D-044),
+# the gate, the report and the summary block. It runs once, and a second time
+# after an escalated session.
 steps() {
 	phase "make check in $wt"
 	set +e
-	(cd "$wt" && make check </dev/null) 2>&1 | tee "$check_log"
+	(cd "$wt" && "$torno" sandbox -- make check </dev/null) 2>&1 | tee "$check_log"
 	check_code=${PIPESTATUS[0]}
 	set -e
 	check_word=FAIL
