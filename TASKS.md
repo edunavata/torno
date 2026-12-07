@@ -272,6 +272,7 @@ Close:
 
 * T171 agent: say the permission profile in the workspace note, one line per profile (plan: read-only, answer in the reply, do not write files; edit: bash runs in the sandbox without asking). Models probe and lose turns when denials surprise them; Claude Code warns in plan mode, Codex states sandbox and approval policy. Not in the system prompt (cache). N1, torno.
 * T172 UX: live viewer for humans (spinner, thinking, main thread, cost) and readable Markdown, as an external script over stream-json, outside the core; concept in docs/ideas/ux-render.md. Needs Edu's call on scope.
+* T173 UX: list active evals and run-task sessions and follow one live (tail its session JSONL), same external-script shape as T172; note in docs/ideas/ux-render.md. Needs Edu's call on scope.
 * [x] T65 choose a mid-tier model: resolved by eval 2026-12-06, no mid tier; coder default, sonnet escalation.
 * T64 free tiers (Groq, OpenCode DeepSeek): moved to the harness backlog (D-042).
 * T168 shell: strip GIT_* variables from the sandboxed environment (a hook-exported GIT_DIR points git inside the sandbox at the host repository, read-only there). N1, torno.
