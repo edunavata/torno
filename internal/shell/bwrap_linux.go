@@ -39,12 +39,15 @@ var socketEnv = []string{"DBUS_SESSION_BUS_ADDRESS", "SSH_AUTH_SOCK", "GPG_AGENT
 // of a worktree, protected paths under Root stay read-only, and there is no
 // network unless Network is set. The Go build cache is a host directory under
 // the user cache dir, writable. The socket environment variables are stripped.
+// With ReadOnlyRoot the root itself is read-only too: the whole file system is
+// then read-only except /run and /tmp.
 type Bwrap struct {
-	Strip    []string // as Local.Strip
-	Root     string   // writable directory, normally the working directory
-	Network  bool
-	ReadDirs []string // absolute directories that stay readable (read-only) when $HOME is hidden
-	GoRoot   string   // resolved GOROOT: its bin directory comes first in PATH
+	Strip        []string // as Local.Strip
+	Root         string   // writable directory, normally the working directory
+	Network      bool
+	ReadDirs     []string // absolute directories that stay readable (read-only) when $HOME is hidden
+	GoRoot       string   // resolved GOROOT: its bin directory comes first in PATH
+	ReadOnlyRoot bool     // whether the root is read-only
 }
 
 // SetGoRoot sets the Go toolchain root whose bin directory must come first in
@@ -81,7 +84,7 @@ func (b Bwrap) Run(ctx context.Context, c Cmd) (Result, error) {
 		path = hostPath
 	}
 	cache := hostGoCache()
-	fs, err := bwrapArgs(home, root, path, b.ReadDirs, b.Network, cache)
+	fs, err := bwrapArgs(home, root, path, b.ReadDirs, b.Network, cache, b.ReadOnlyRoot)
 	if err != nil {
 		return Result{}, err
 	}
@@ -167,7 +170,8 @@ func bwrapHome() (string, error) {
 // the extra read-only directories. With network, the file /etc/resolv.conf
 // resolves to is bound back when it lives under /run. goCache, when not empty,
 // is the host Go build cache directory, bound writable at its own path.
-func bwrapArgs(home, root, path string, readDirs []string, network bool, goCache string) ([]string, error) {
+// readOnlyRoot binds root read-only instead of writable.
+func bwrapArgs(home, root, path string, readDirs []string, network bool, goCache string, readOnlyRoot bool) ([]string, error) {
 	args := []string{"--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/run"}
 	if fi, err := os.Lstat("/var/run"); err == nil && fi.IsDir() {
 		args = append(args, "--tmpfs", "/var/run")
@@ -196,13 +200,20 @@ func bwrapArgs(home, root, path string, readDirs []string, network bool, goCache
 	for _, b := range binds {
 		args = append(args, "--ro-bind", b.src, b.dest)
 	}
-	args = append(args, "--bind", root, root)
+	if readOnlyRoot {
+		args = append(args, "--ro-bind", root, root)
+	} else {
+		args = append(args, "--bind", root, root)
+	}
 	for _, p := range protectedPaths {
 		p = filepath.Join(root, p)
 		if _, err := os.Lstat(p); err == nil {
 			args = append(args, "--ro-bind", p, p)
 		}
 	}
+	// A cache inside root needs no bind of its own: it follows root. With
+	// readOnlyRoot it stays read-only (Run still points GOCACHE there), as the
+	// fallback cache under /tmp only applies when Run finds no host cache.
 	if goCache != "" && !within(root, goCache) {
 		args = append(args, "--bind", goCache, goCache)
 	}

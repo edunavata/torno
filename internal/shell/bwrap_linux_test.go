@@ -46,6 +46,15 @@ func bwrapRunDirs(t *testing.T, root string, dirs []string, command string) Resu
 	return res
 }
 
+func bwrapRunReadOnly(t *testing.T, root, command string) Result {
+	t.Helper()
+	res, err := Bwrap{Root: root, ReadOnlyRoot: true}.Run(context.Background(), Cmd{Command: command, Dir: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res
+}
+
 func writeFile(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -96,6 +105,35 @@ func TestBwrapWrites(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, "f")); err != nil {
 		t.Fatalf("write not visible: %v", err)
+	}
+}
+
+func TestBwrapReadOnlyRoot(t *testing.T) {
+	needBwrap(t)
+	root := t.TempDir()
+	sub := filepath.Join(root, "sub")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	readFile := filepath.Join(root, "read.txt")
+	writeFile(t, readFile, "hello\n")
+
+	if got := bwrapRunReadOnly(t, root, "cat "+readFile); got.ExitCode != 0 || strings.TrimSpace(got.Output) != "hello" {
+		t.Fatalf("read root: %+v", got)
+	}
+	if got := bwrapRunReadOnly(t, root, "touch "+filepath.Join(root, "x")); got.ExitCode == 0 {
+		t.Fatalf("wrote in read-only root: %+v", got)
+	}
+	if got := bwrapRunReadOnly(t, root, "touch "+filepath.Join(sub, "y")); got.ExitCode == 0 {
+		t.Fatalf("wrote in subdirectory of read-only root: %+v", got)
+	}
+	if got := bwrapRunReadOnly(t, root, "echo x > /tmp/f && cat /tmp/f"); got.ExitCode != 0 || got.Output != "x\n" {
+		t.Fatalf("write /tmp: %+v", got)
+	}
+	for _, p := range []string{filepath.Join(root, "x"), filepath.Join(sub, "y")} {
+		if _, err := os.Stat(p); err == nil {
+			t.Fatalf("%s was written on the host", p)
+		}
 	}
 }
 
@@ -513,7 +551,7 @@ func TestBwrapMountArgs(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			args, err := bwrapArgs(tt.home, root, tt.path, tt.readDirs, false, "")
+			args, err := bwrapArgs(tt.home, root, tt.path, tt.readDirs, false, "", false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -521,8 +559,43 @@ func TestBwrapMountArgs(t *testing.T) {
 		})
 	}
 
-	if _, err := bwrapArgs(home, root, "", []string{"relative"}, false, ""); err == nil {
+	if _, err := bwrapArgs(home, root, "", []string{"relative"}, false, "", false); err == nil {
 		t.Fatal("relative read dir: want error")
+	}
+}
+
+// TestBwrapArgsReadOnlyRoot checks that the root bind follows ReadOnlyRoot and
+// that the writable bind is gone then.
+func TestBwrapArgsReadOnlyRoot(t *testing.T) {
+	root := t.TempDir()
+	tests := []struct {
+		name     string
+		readOnly bool
+	}{
+		{"writable root", false},
+		{"read-only root", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			args, err := bwrapArgs("", root, "", nil, false, "", tt.readOnly)
+			if err != nil {
+				t.Fatal(err)
+			}
+			has := func(flag string) bool {
+				for i := 0; i+2 < len(args); i++ {
+					if args[i] == flag && args[i+1] == root && args[i+2] == root {
+						return true
+					}
+				}
+				return false
+			}
+			if got := has("--ro-bind"); got != tt.readOnly {
+				t.Fatalf("--ro-bind root root present=%v, want %v: %v", got, tt.readOnly, args)
+			}
+			if got := has("--bind"); got == tt.readOnly {
+				t.Fatalf("--bind root root present=%v, want %v: %v", got, !tt.readOnly, args)
+			}
+		})
 	}
 }
 
@@ -642,7 +715,7 @@ func TestBwrapArgsResolv(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			resolvConf = tt.resolv
-			args, err := bwrapArgs("", t.TempDir(), "", nil, tt.network, "")
+			args, err := bwrapArgs("", t.TempDir(), "", nil, tt.network, "", false)
 			if err != nil {
 				t.Fatal(err)
 			}
