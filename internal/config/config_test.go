@@ -3,6 +3,8 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -392,11 +394,144 @@ func TestMaxTurnsConfig(t *testing.T) {
 			}
 		})
 	}
-	// The project layer may set it too; the last layer wins.
+	// The project layer may only lower it.
 	user := write(t, t.TempDir(), "u.toml", "max_turns = 75\n")
 	p := write(t, t.TempDir(), "p.toml", "max_turns = 25\n")
 	if c, err := load(user, p); err != nil || c.MaxTurns != 25 {
 		t.Fatalf("project layer: max_turns = %d, %v; want 25", c.MaxTurns, err)
+	}
+}
+
+func TestMaxTurnsProjectCanOnlyLower(t *testing.T) {
+	tests := []struct {
+		name, user, project string
+		wantErr             string
+		want                int
+	}{
+		{"project lowers the user value", "max_turns = 100\n", "max_turns = 20\n", "", 20},
+		{"project equals the user value", "max_turns = 100\n", "max_turns = 100\n", "", 100},
+		{"project lowers the default", "", "max_turns = 10\n", "", 10},
+		{"project equals the default", "", "max_turns = 50\n", "", 50},
+		{"project raises the user value", "max_turns = 20\n", "max_turns = 100\n", "may not raise max_turns above 20", 0},
+		{"project raises the default", "", "max_turns = 100\n", "may not raise max_turns above 50", 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			user := write(t, dir, "u.toml", tt.user)
+			project := write(t, dir, "p.toml", tt.project)
+			c, err := load(user, project)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) || !strings.Contains(err.Error(), project) {
+					t.Fatalf("err = %v, want containing %q and the project path", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil || c.MaxTurns != tt.want {
+				t.Fatalf("max_turns = %d, %v; want %d", c.MaxTurns, err, tt.want)
+			}
+		})
+	}
+}
+
+func TestUserConfigPath(t *testing.T) {
+	tests := []struct {
+		name, xdg, home, want string
+	}{
+		{"XDG_CONFIG_HOME wins", "/xdg", "/home/u", "/xdg/torno/config.toml"},
+		{"falls back to ~/.config", "", "/home/u", "/home/u/.config/torno/config.toml"},
+		{"neither set", "", "", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("XDG_CONFIG_HOME", tt.xdg)
+			t.Setenv("HOME", tt.home)
+			if got := userConfigPath(); got != tt.want {
+				t.Errorf("userConfigPath() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestLoadUsesUserConfigDir(t *testing.T) {
+	tests := []struct {
+		name        string
+		useXDG      bool
+		wantDefault string
+	}{
+		{"XDG_CONFIG_HOME", true, "gemma-free"},
+		{"HOME fallback", false, "nemotron-free"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			var userFile string
+			if tt.useXDG {
+				t.Setenv("XDG_CONFIG_HOME", root)
+				dir := filepath.Join(root, "torno")
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				userFile = write(t, dir, "config.toml", "default_model = \"gemma-free\"\n")
+			} else {
+				t.Setenv("XDG_CONFIG_HOME", "")
+				t.Setenv("HOME", root)
+				dir := filepath.Join(root, ".config", "torno")
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				userFile = write(t, dir, "config.toml", "default_model = \"nemotron-free\"\n")
+			}
+			c, err := Load(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.DefaultModel != tt.wantDefault {
+				t.Errorf("default_model = %q from %s, want %q", c.DefaultModel, userFile, tt.wantDefault)
+			}
+		})
+	}
+}
+
+// tomlTags collects every toml tag reachable from t, including the fields of
+// nested structs and of map values.
+func tomlTags(t reflect.Type, seen map[reflect.Type]bool) []string {
+	if seen[t] {
+		return nil
+	}
+	seen[t] = true
+	var tags []string
+	for i := 0; i < t.NumField(); i++ {
+		f := t.Field(i)
+		tag := strings.Split(f.Tag.Get("toml"), ",")[0]
+		if tag == "" || tag == "-" {
+			continue
+		}
+		tags = append(tags, tag)
+		ft := f.Type
+		if ft.Kind() == reflect.Map {
+			ft = ft.Elem()
+		}
+		if ft.Kind() == reflect.Struct {
+			tags = append(tags, tomlTags(ft, seen)...)
+		}
+	}
+	return tags
+}
+
+// TestExampleHasEveryKey keeps the embedded example in sync with the schema:
+// every toml tag in Config must appear in config.example.toml, commented out or
+// not, either as "key =" or inside a "[table]" header.
+func TestExampleHasEveryKey(t *testing.T) {
+	tags := tomlTags(reflect.TypeOf(Config{}), map[reflect.Type]bool{})
+	if len(tags) < 15 {
+		t.Fatalf("only %d toml tags found: %v", len(tags), tags)
+	}
+	for _, tag := range tags {
+		re := regexp.MustCompile(`(?m)^[ \t]*#?[ \t]*\[?` + regexp.QuoteMeta(tag) + `[ \t]*[=.\]]`)
+		if !re.Match(defaults) {
+			t.Errorf("config.example.toml has no key %q", tag)
+		}
 	}
 }
 

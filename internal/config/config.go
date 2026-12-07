@@ -21,7 +21,7 @@ var defaults []byte
 // Config is the merged configuration.
 type Config struct {
 	DefaultModel string `toml:"default_model"`
-	MaxTurns     int    `toml:"max_turns"` // model calls per run, 1..500
+	MaxTurns     int    `toml:"max_turns"` // model calls per run, 1..500; the project layer can only lower it
 	// MaxCost is the dollar budget of a run; 0 means unlimited. The user layer
 	// sets it freely; the project layer can only lower it.
 	MaxCost     float64             `toml:"max_cost"`
@@ -111,15 +111,28 @@ func (p Provider) APIKey() (string, error) {
 	return k, nil
 }
 
-// Load merges defaults, ~/.config/torno/config.toml and <projectDir>/.torno/config.toml.
+// Load merges defaults, the user config and <projectDir>/.torno/config.toml.
 // The project file is untrusted: see checkProject for what it may set.
 func Load(projectDir string) (*Config, error) {
 	var paths []string
-	if home, err := os.UserHomeDir(); err == nil {
-		paths = append(paths, filepath.Join(home, ".config", "torno", "config.toml"))
+	if p := userConfigPath(); p != "" {
+		paths = append(paths, p)
 	}
 	paths = append(paths, filepath.Join(projectDir, ".torno", "config.toml"))
 	return load(paths...)
+}
+
+// userConfigPath is $XDG_CONFIG_HOME/torno/config.toml, or
+// ~/.config/torno/config.toml when XDG_CONFIG_HOME is unset. It returns "" when
+// neither is set.
+func userConfigPath() string {
+	if dir := os.Getenv("XDG_CONFIG_HOME"); dir != "" {
+		return filepath.Join(dir, "torno", "config.toml")
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		return filepath.Join(home, ".config", "torno", "config.toml")
+	}
+	return ""
 }
 
 // load applies defaults, then each existing file in order. Missing files are
@@ -202,7 +215,8 @@ func decode(data []byte, c *Config, name string, project bool) error {
 
 // checkProject rejects what an untrusted project file must not set. c holds the
 // layers below it. Allowed: permissions.deny, permissions.ask, permissions.mode
-// "default" or "plan", default_model, and new model aliases on known providers.
+// "default" or "plan", default_model, new model aliases on known providers, and
+// lowering max_turns or max_cost.
 func (c *Config) checkProject(l Config, md toml.MetaData, name string) error {
 	var pk toml.Key // deepest providers key, to name the offending setting
 	for _, k := range md.Keys() {
@@ -220,6 +234,10 @@ func (c *Config) checkProject(l Config, md toml.MetaData, name string) error {
 	}
 	if md.IsDefined("permissions", "allow") {
 		return fmt.Errorf("config %s: project config may not set permissions.allow", name)
+	}
+	// max_turns may be lowered, never raised: c holds the layers below it.
+	if md.IsDefined("max_turns") && l.MaxTurns > c.MaxTurns {
+		return fmt.Errorf("config %s: project config may not raise max_turns above %d", name, c.MaxTurns)
 	}
 	if md.IsDefined("compaction", "threshold") {
 		return fmt.Errorf("config %s: compaction.threshold: project config may not set it", name)

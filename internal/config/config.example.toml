@@ -11,12 +11,16 @@
 default_model = "glm-flash"
 
 # max_turns is how many model calls a run may make before it stops with
-# "max_turns" (1 to 500). Both the user and the project layer may set it; the
-# --max-turns flag overrides whichever wins.
+# "error_max_turns" (1 to 500). The user layer sets it freely; the project
+# layer may only lower it. The --max-turns flag overrides whichever wins.
 max_turns = 50
 
 # max_cost is the dollar budget of a run (0 or unset: unlimited); a project file can only lower it.
 # max_cost = 0.50
+
+# sandbox = "on"  # "off" runs bash on the host, without a sandbox. User layer only.
+# sandbox_network = false # let the sandbox reach the network (X11 and other host
+#                         # sockets stay hidden). User layer only.
 
 [providers.openrouter]
 base_url    = "https://openrouter.ai/api/v1"
@@ -83,6 +87,7 @@ id       = "anthropic/claude-sonnet-5.5"
 [permissions]
 mode = "default"
 # allow = ["Bash(go test *)", "Bash(go build *)"]
+# ask   = ["Bash(git push *)"]
 # deny  = ["Bash(git push *)"]
 
 # Compaction. threshold is the fraction of the model's context window at which
