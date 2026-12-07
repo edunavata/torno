@@ -31,11 +31,11 @@ func TestUsageWriteFailureIsNotFatal(t *testing.T) {
 	if te := endOf(t, drain(t, a, context.Background(), "go")); te.Reason != llm.FinishStop {
 		t.Fatalf("reason = %q, want stop despite the failed usage line", te.Reason)
 	}
-	if len(r.rec.recs) != 4 {
-		t.Fatalf("recorded %d messages, want 4", len(r.rec.recs))
+	if msgs := messageRecs(r.rec); len(msgs) != 4 {
+		t.Fatalf("recorded %d messages, want 4", len(msgs))
 	}
 	for _, rc := range r.rec.recs {
-		if rc.typ != RecordMessage {
+		if rc.typ != RecordMessage && rc.typ != RecordEnd {
 			t.Errorf("record %+v, want a message line", rc)
 		}
 	}

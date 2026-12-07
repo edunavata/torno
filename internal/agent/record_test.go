@@ -43,6 +43,18 @@ func (r *fakeRecorder) Append(typ string, v any) (string, error) {
 	return id, nil
 }
 
+// messageRecs returns the message records of a recorder: usage, compaction and
+// end lines carry no conversation.
+func messageRecs(r *fakeRecorder) []rec {
+	var out []rec
+	for _, rc := range r.recs {
+		if rc.typ == RecordMessage {
+			out = append(out, rc)
+		}
+	}
+	return out
+}
+
 type fakeCheckpointer struct {
 	ids []string
 	log *[]string
@@ -74,17 +86,18 @@ func TestRecordAndCheckpoint(t *testing.T) {
 	if te := endOf(t, drain(t, a, context.Background(), "go")); te.Reason != "stop" {
 		t.Fatalf("reason = %q", te.Reason)
 	}
-	want := []string{"append:user", "begin:L1", "append:assistant", "append:tool", "append:assistant"}
+	want := []string{"append:user", "begin:L1", "append:assistant", "append:tool", "append:assistant", "append:end"}
 	if fmt.Sprint(log) != fmt.Sprint(want) {
 		t.Errorf("order = %v, want %v", log, want)
 	}
 	if toolCP != "L1" {
 		t.Errorf("tool ctx checkpoint = %q, want the user line ID L1", toolCP)
 	}
-	if len(r.recs) != 4 {
-		t.Fatalf("recorded %d messages, want 4 (no partials)", len(r.recs))
+	msgs := messageRecs(r)
+	if len(msgs) != 4 {
+		t.Fatalf("recorded %d messages, want 4 (no partials)", len(msgs))
 	}
-	for i, rc := range r.recs {
+	for i, rc := range msgs {
 		if m, ok := rc.v.(llm.Message); !ok || rc.typ != RecordMessage || m.Role != a.history[i].Role {
 			t.Errorf("record %d = %+v, history %+v", i, rc, a.history[i])
 		}

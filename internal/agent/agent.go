@@ -99,6 +99,10 @@ const RecordCompaction = "compaction"
 // model call. It must equal session.TypeUsage.
 const RecordUsage = "usage"
 
+// RecordEnd is the record type under which the Agent stores why a Run stopped.
+// It must equal session.TypeEnd.
+const RecordEnd = "end"
+
 // Recorder persists complete messages (v is an llm.Message) and returns the ID
 // of the stored record. A session satisfies it.
 type Recorder interface {
@@ -122,6 +126,13 @@ type usageRecord struct {
 	OutputTokens int     `json:"output_tokens"`
 	CachedTokens int     `json:"cached_tokens"`
 	CostUSD      float64 `json:"cost_usd"`
+}
+
+// endRecord is the data of a RecordEnd record. The Agent does not import
+// session, so the same JSON is built here; it must stay equal to session.End.
+type endRecord struct {
+	Reason string `json:"reason"`
+	Turns  int    `json:"turns"`
 }
 
 // Checkpointer marks the start of a user turn. A session's file backups satisfy it.
@@ -258,12 +269,14 @@ func (a *Agent) Run(ctx context.Context, input string) (<-chan Event, error) {
 
 func (a *Agent) loop(ctx context.Context, input string, emit func(Event)) {
 	var total llm.Usage
+	turns := 0
 	end := func(reason string) {
 		// A turn cut short must not leave the user message unanswered: the next
 		// user message would follow it directly.
 		if (reason == ReasonCancelled || reason == ReasonError) && len(a.history) > 0 && a.history[len(a.history)-1].Role == llm.RoleUser {
 			_, _ = a.add(llm.Message{Role: llm.RoleAssistant, Content: llm.InterruptedText})
 		}
+		a.recordEnd(reason, turns)
 		emit(TurnEnd{Usage: total, Reason: reason})
 	}
 	cp, err := a.add(llm.Message{Role: llm.RoleUser, Content: input})
@@ -288,6 +301,7 @@ func (a *Agent) loop(ctx context.Context, input string, emit func(Event)) {
 	compactFailed := false
 	a.overflowed = false
 	for turn := 1; turn <= a.cfg.MaxTurns; turn++ {
+		turns = turn
 		if a.cfg.MaxCostUSD > 0 && total.CostUSD >= a.cfg.MaxCostUSD {
 			end(ReasonMaxCost)
 			return
@@ -562,6 +576,18 @@ func (a *Agent) recordUsage(turn int, model string, u llm.Usage) {
 	}
 	if _, err := a.cfg.Recorder.Append(RecordUsage, v); err != nil {
 		slog.Warn("not recording usage", "turn", turn, "model", model, "err", err)
+	}
+}
+
+// recordEnd persists why a Run stopped and after how many model calls. It is
+// best effort, like recordUsage: a write failure is logged and the Run ends
+// with the reason it already had.
+func (a *Agent) recordEnd(reason string, turns int) {
+	if a.cfg.Recorder == nil || a.recErr != nil {
+		return
+	}
+	if _, err := a.cfg.Recorder.Append(RecordEnd, endRecord{Reason: reason, Turns: turns}); err != nil {
+		slog.Warn("not recording end", "reason", reason, "err", err)
 	}
 }
 

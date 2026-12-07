@@ -32,6 +32,7 @@ const (
 	TypeMessage    = "message"    // Data is an llm.Message
 	TypeCompaction = "compaction" // Data is a Compaction
 	TypeUsage      = "usage"      // Data is a Usage
+	TypeEnd        = "end"        // Data is an End
 )
 
 // Line is one JSONL record. ParentID links it to the line it follows.
@@ -70,6 +71,13 @@ type Usage struct {
 	OutputTokens int     `json:"output_tokens"`
 	CachedTokens int     `json:"cached_tokens"`
 	CostUSD      float64 `json:"cost_usd"`
+}
+
+// End is the data of an end line: why one Run stopped and after how many
+// model calls. Resume ignores it.
+type End struct {
+	Reason string `json:"reason"`
+	Turns  int    `json:"turns"`
 }
 
 // Totals is what a session was billed in all: the sum of its usage lines.
