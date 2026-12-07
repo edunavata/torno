@@ -211,7 +211,7 @@ torno-eval --torno "$bin" --models gemma-free,nemotron-free,coder --max-turns 30
 
 See the Evaluation section of the [README](../README.md) for the flags and the
 result format. `go test ./eval/tasks/...` runs the layout and fail/pass checks
-from `make check`.
+from `make check`. While a run is going, `scripts/eval-status.sh -f LOG` summarises the log its stderr was redirected to every 10s: the runs finished and left, and per model the pass and fail counts and the cost.
 
 ## Turns after the first green check (T150)
 

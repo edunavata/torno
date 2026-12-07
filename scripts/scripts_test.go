@@ -893,6 +893,148 @@ func TestEvalDocBuildsTheTreeBinary(t *testing.T) {
 	}
 }
 
+// evalStatusLog is the stderr log of a torno-eval run in progress: the banner,
+// four finished runs (one of them cancelled), a heartbeat and a forwarded -v
+// line, which the summary must ignore.
+const evalStatusLog = `torno-eval: 3 scenarios x 2 models = 6 runs, 2 in flight, torno v0.1.0 (b7febb8), results to /tmp/run1.jsonl
+[1/6] context-length coder: PASS 5 turns $0.1000 10s
+[2/6] context-length qwen/qwen3-coder-next: PASS 4 turns $0.0020 9s
+[3/6] dedupe-slice coder: still running (30s)
+[3/6 dedupe-slice coder] 12:00:00 ▸ tool bash
+[3/6] dedupe-slice coder: FAIL 5 turns $0.0220 21s - hidden test X failed
+[4/6] dedupe-slice qwen/qwen3-coder-next: cancelled 2 turns $0.0030 4s
+`
+
+// TestEvalStatusSummary checks the summary eval-status.sh prints from the
+// stderr log of an eval in progress: the done/left line, the pass and fail
+// counts and the cost per model, sorted by model name, the total row, and that
+// -f stops as soon as the log carries the final total cost line (T154).
+func TestEvalStatusSummary(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	log := filepath.Join(f.base, "eval.log")
+	writeFile(t, log, evalStatusLog, 0o644)
+
+	stdout, stderr, code := f.run(t, "eval-status.sh", []string{log}, "")
+	if code != 0 || stderr != "" {
+		t.Fatalf("eval-status.sh: exit = %d, stderr = %q, want 0 and no output", code, stderr)
+	}
+
+	lines := strings.Split(strings.TrimSpace(stdout), "\n")
+	if len(lines) < 4 {
+		t.Fatalf("eval-status.sh printed %d lines, want at least 4:\n%s", len(lines), stdout)
+	}
+	if want := "done 4/6 runs (2 left)"; lines[0] != want {
+		t.Errorf("first line = %q, want %q", lines[0], want)
+	}
+	if got := strings.Fields(lines[1]); !slices.Equal(got, []string{"model", "pass", "fail", "cost"}) {
+		t.Errorf("header = %v, want [model pass fail cost]", got)
+	}
+
+	var order []string
+	rows := make(map[string][]string)
+	for _, line := range lines[2:] {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		order = append(order, fields[0])
+		rows[fields[0]] = fields
+	}
+	for _, want := range []struct{ model, pass, fail, cost string }{
+		{"coder", "1", "1", "$0.122"},
+		{"qwen/qwen3-coder-next", "1", "0", "$0.005"},
+	} {
+		got := rows[want.model]
+		if len(got) != 4 || got[1] != want.pass || got[2] != want.fail || got[3] != want.cost {
+			t.Errorf("row for %s = %v, want [%s %s %s %s]",
+				want.model, got, want.model, want.pass, want.fail, want.cost)
+		}
+	}
+	if len(order) == 0 || order[len(order)-1] != "TOTAL" {
+		t.Fatalf("rows = %v, want the models and a final TOTAL row", order)
+	}
+	if models := order[:len(order)-1]; !slices.IsSorted(models) {
+		t.Errorf("models = %v, want them sorted by name", models)
+	}
+	if total := rows["TOTAL"]; len(total) != 4 || total[1] != "2" || total[2] != "1" || total[3] != "$0.127" {
+		t.Errorf("TOTAL row = %v, want [TOTAL 2 1 $0.127]", total)
+	}
+
+	t.Run("follow stops when the run is done", func(t *testing.T) {
+		done := filepath.Join(f.base, "done.log")
+		writeFile(t, done, evalStatusLog+"total cost: $0.127 (4 runs, 2 passed)\n", 0o644)
+		stdout, stderr, code := f.run(t, "eval-status.sh", []string{"-f", done}, "")
+		if code != 0 {
+			t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
+		}
+		if !strings.Contains(stdout, "done 4/6 runs (2 left)") {
+			t.Errorf("-f did not print the summary:\n%s", stdout)
+		}
+	})
+}
+
+// TestEvalStatusErrors checks the command line of eval-status.sh: a missing log
+// exits 1, a bad command line prints one "eval-status: <problem>" line, the
+// usage hint and exits 64, and -h prints the usage to stdout (T154).
+func TestEvalStatusErrors(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+
+	missing := filepath.Join(f.base, "nope.log")
+	stdout, stderr, code := f.run(t, "eval-status.sh", []string{missing}, "")
+	if code != 1 {
+		t.Fatalf("a missing log: exit = %d, want 1; stderr:\n%s", code, stderr)
+	}
+	if want := "eval-status: no such log: " + missing; !strings.Contains(stderr, want) {
+		t.Errorf("stderr does not contain %q:\n%s", want, stderr)
+	}
+	if stdout != "" {
+		t.Errorf("stdout = %q, want it empty for a missing log", stdout)
+	}
+
+	for _, tt := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"no argument", nil, "missing LOG"},
+		{"two logs", []string{"a.log", "b.log"}, "unexpected argument: b.log"},
+		{"unknown option", []string{"-x", "a.log"}, "unknown option: -x"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			stdout, stderr, code := f.run(t, "eval-status.sh", tt.args, "")
+			if code != 64 {
+				t.Fatalf("exit = %d, want 64; stderr:\n%s", code, stderr)
+			}
+			if want := "eval-status: " + tt.want; !strings.Contains(stderr, want) {
+				t.Errorf("stderr does not contain %q:\n%s", want, stderr)
+			}
+			if want := "run 'scripts/eval-status.sh -h' for usage"; !strings.Contains(stderr, want) {
+				t.Errorf("stderr does not contain %q:\n%s", want, stderr)
+			}
+			if stdout != "" {
+				t.Errorf("stdout = %q, want it empty on a bad command line", stdout)
+			}
+		})
+	}
+
+	t.Run("help", func(t *testing.T) {
+		for _, args := range [][]string{{"-h"}, {"--help"}, {"-f", "x.log", "--help"}} {
+			stdout, stderr, code := f.run(t, "eval-status.sh", args, "")
+			if code != 0 {
+				t.Fatalf("%q: exit = %d, want 0; stderr:\n%s", args, code, stderr)
+			}
+			if !strings.Contains(stdout, "usage: scripts/eval-status.sh") {
+				t.Errorf("%q: help did not go to stdout:\n%s", args, stdout)
+			}
+			if stderr != "" {
+				t.Errorf("%q: help wrote to stderr: %q", args, stderr)
+			}
+		}
+	})
+}
+
 func TestRunTaskVerboseDefault(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
