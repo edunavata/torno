@@ -95,6 +95,29 @@ These validate the harness rather than the model:
 - `wrap-errors` — replace bare sentinel returns with `%w` wrapping;
 - `flag-parser` — complete an argument parser.
 
+## Large-file scenarios (T136)
+
+Each one needs a change in a file of more than 600 lines, copied from real
+torno code, with one bug or one small feature each. They measure whether the model reads the whole file or goes through `outline`
+and `read` with `symbol` (D-036). Packages the file imports are trimmed to the
+few declarations it uses, so the module builds on its own.
+
+- `large-eval-shorten` — `cmd/torno-eval/main.go` (808 lines): `shorten` keeps
+  one rune too many; the fix cuts at `n-1` runes plus the ellipsis.
+- `large-verify-reason` — `internal/eval/eval.go` (693 lines): `verifyReason`
+  tests the `Hidden` prefix where the names are `TestHidden...`, so it never
+  says "hidden test". Other files in the module name the leading tests too.
+- `large-models-search` — `cmd/torno/models.go` (634 lines): `--search` must
+  match the config alias as well as the id, and the usage text must say so.
+
+The hidden checks are `TestHidden...` tests written at verify time.
+
+### Baseline
+
+Pending: coder and glm-flash × 5 runs each (pass rate, median turns, input
+tokens, `outline` and `symbol` calls, whole-file reads). The runs need the live
+API and are made by Edu/Sonnet; T137 compares against this table.
+
 ## Results 2026-12-06
 
 All 10 scenarios (the 5 starter and the 5 T67 ones) per model:
