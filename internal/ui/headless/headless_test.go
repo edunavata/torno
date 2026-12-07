@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"sort"
@@ -576,6 +577,91 @@ func TestRunDenialHintNamesTheAlternative(t *testing.T) {
 			}
 			if n := strings.Count(d.Reason, "do not retry"); n != 1 {
 				t.Errorf("reason = %q, hint appears %d times, want 1", d.Reason, n)
+			}
+		})
+	}
+}
+
+// denialReason runs one denied permission request and returns the reason the
+// reply carried, hint included.
+func denialReason(t *testing.T, init Init) string {
+	t.Helper()
+	reply := make(chan agent.Decision, 1)
+	run := events(agent.PermissionRequest{Call: llm.ToolCall{Name: "bash"}, Reply: reply},
+		agent.TurnEnd{Reason: "stop"})
+	var out bytes.Buffer
+	if code := Run(context.Background(), &out, nil, FormatText, nil, run, "p", init); code != ExitOK {
+		t.Fatalf("exit = %d", code)
+	}
+	d := <-reply
+	if !d.Deny {
+		t.Fatalf("reply = %+v, want a denial", d)
+	}
+	return d.Reason
+}
+
+// TestDenialHintPerProfile checks the hint names only the tools the profile can
+// use: plan is read-only, so it must not offer the tools that change files.
+func TestDenialHintPerProfile(t *testing.T) {
+	tests := []struct {
+		name        string
+		profile     string
+		wantTools   []string
+		wantNoTools []string
+	}{
+		{
+			name: "plan names the read-only tools", profile: "plan",
+			wantTools:   []string{"read", "glob", "grep", "bash", "read-only"},
+			wantNoTools: []string{"edit", "write"},
+		},
+		{name: "ask names the write tools", profile: "ask", wantTools: []string{"edit and write"}},
+		{name: "edit names the write tools", profile: "edit", wantTools: []string{"edit and write"}},
+		{name: "empty profile is ask", profile: "", wantTools: []string{"edit and write"}},
+		{name: "unknown profile is ask", profile: "nonsense", wantTools: []string{"edit and write"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			reason := denialReason(t, Init{Model: "m", PermissionMode: tt.profile})
+			if !strings.Contains(reason, "do not retry") {
+				t.Errorf("reason = %q, want the first sentence in every profile", reason)
+			}
+			for _, want := range tt.wantTools {
+				if !strings.Contains(reason, want) {
+					t.Errorf("reason = %q, want it to name %q", reason, want)
+				}
+			}
+			for _, not := range tt.wantNoTools {
+				if strings.Contains(reason, not) {
+					t.Errorf("reason = %q, must not name %q", reason, not)
+				}
+			}
+		})
+	}
+	t.Run("empty profile gets the ask hint", func(t *testing.T) {
+		ask := denialReason(t, Init{Model: "m", PermissionMode: "ask"})
+		if got := denialReason(t, Init{Model: "m"}); got != ask {
+			t.Errorf("reason = %q, want the ask hint %q", got, ask)
+		}
+	})
+}
+
+// TestStreakMessagesUseTheAgentConstants checks the loop and denied-streak
+// messages carry the numbers agent enforces, not copies of them.
+func TestStreakMessagesUseTheAgentConstants(t *testing.T) {
+	tests := []struct {
+		name   string
+		msg    string
+		streak int
+	}{
+		{name: "loop without a tool", msg: loopError(""), streak: agent.MaxLoopStreak},
+		{name: "loop names the tool", msg: loopError("bash"), streak: agent.MaxLoopStreak},
+		{name: "denied streak without a tool", msg: deniedStreakError(""), streak: agent.MaxDeniedStreak},
+		{name: "denied streak names the tool", msg: deniedStreakError("bash"), streak: agent.MaxDeniedStreak},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if want := fmt.Sprint(tt.streak); !strings.Contains(tt.msg, want) {
+				t.Errorf("message = %q, want it to contain %q", tt.msg, want)
 			}
 		})
 	}

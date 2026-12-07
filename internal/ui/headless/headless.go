@@ -25,8 +25,9 @@ const (
 // counted, never signalled, until the denials themselves become the reason the
 // run stops. ExitMaxCost is returned when the run stopped at its dollar budget.
 // ExitLoopDetected is returned when the same tool call failed with the same
-// output three times in a row (ReasonLoopDetected); ExitDeniedStreak when the
-// permission engine denied five tool calls in a row (ReasonDeniedStreak).
+// output agent.MaxLoopStreak times in a row (ReasonLoopDetected);
+// ExitDeniedStreak when the permission engine denied agent.MaxDeniedStreak tool
+// calls in a row (ReasonDeniedStreak).
 // ExitCancelled follows the SIGINT convention; ExitUsage is EX_USAGE, returned by
 // cmd/torno for a bad command line (never by Run, which starts after one).
 const (
@@ -53,8 +54,20 @@ const (
 
 // denialHint is appended to the reason of every denial in -p mode. Without it
 // the model reads the bare refusal and retries the same intent with another
-// command, so the hint names the tools that work without approval.
-const denialHint = " Nobody can approve this call (-p mode): do not retry it or an equivalent bash command; use the read, glob and grep tools to look at files and the edit and write tools to change them."
+// command, so the hint names the tools that work without approval. The plan
+// profile is read-only, so its hint names no tool that changes files: edit and
+// write are denied there.
+func denialHint(profile string) string {
+	const first = " Nobody can approve this call (-p mode): do not retry it or an equivalent bash command; "
+	if profile == profilePlan {
+		return first + "the plan profile is read-only: use the read, glob and grep tools to look at files and bash to run read-only commands."
+	}
+	return first + "use the read, glob and grep tools to look at files and the edit and write tools to change them."
+}
+
+// profilePlan is the read-only profile of Init.PermissionMode (D-030). Ask,
+// edit, and any unknown value share the hint that names the write tools.
+const profilePlan = "plan"
 
 // RunFunc starts one agent run; *agent.Agent.Run fits.
 type RunFunc func(ctx context.Context, input string) (<-chan agent.Event, error)
@@ -157,7 +170,7 @@ func Run(ctx context.Context, w, summary io.Writer, format string, verbose *Verb
 				reason = "requires approval, which is not available in -p mode"
 			}
 			slog.Info("permission denied in -p mode", "tool", e.Call.Name, "reason", reason)
-			e.Reply <- agent.Decision{Deny: true, Reason: reason + denialHint}
+			e.Reply <- agent.Decision{Deny: true, Reason: reason + denialHint(init.PermissionMode)}
 		case agent.Retry:
 			if e.Discarded {
 				text.Reset()
@@ -238,9 +251,9 @@ func Run(ctx context.Context, w, summary io.Writer, format string, verbose *Verb
 // repeated tool; it is empty when the consumer saw no failing tool result.
 func loopError(tool string) string {
 	if tool == "" {
-		return "loop detected: the same tool call failed 3 times in a row with the same output"
+		return fmt.Sprintf("loop detected: the same tool call failed %d times in a row with the same output", agent.MaxLoopStreak)
 	}
-	return fmt.Sprintf("loop detected: tool %q failed 3 times in a row with the same output", tool)
+	return fmt.Sprintf("loop detected: tool %q failed %d times in a row with the same output", tool, agent.MaxLoopStreak)
 }
 
 // deniedStreakError is the message of a run the denied-streak detector stopped.
@@ -248,9 +261,9 @@ func loopError(tool string) string {
 // consumer saw no denied tool result.
 func deniedStreakError(tool string) string {
 	if tool == "" {
-		return "denied streak: 5 tool calls in a row were denied"
+		return fmt.Sprintf("denied streak: %d tool calls in a row were denied", agent.MaxDeniedStreak)
 	}
-	return fmt.Sprintf("denied streak: 5 tool calls in a row were denied, the last one %q", tool)
+	return fmt.Sprintf("denied streak: %d tool calls in a row were denied, the last one %q", agent.MaxDeniedStreak, tool)
 }
 
 // Fail reports a failure that happened before or outside a run, in the same
