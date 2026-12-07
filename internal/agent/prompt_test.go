@@ -28,38 +28,80 @@ func TestSystemPrompt(t *testing.T) {
 	if strings.Contains(got, "/work/dir") {
 		t.Errorf("system prompt names the working directory:\n%s", got)
 	}
-	if note, want := WorkspaceNote("/work/dir", false), "Working directory: /work/dir"; note != want {
-		t.Errorf("WorkspaceNote(/work/dir) = %q, want %q", note, want)
+	// Neither is the permission profile: it changes from run to run, so it goes
+	// in the note with the working directory, never in the cached prompt.
+	if strings.Contains(got, "Permission profile") {
+		t.Errorf("system prompt names the permission profile:\n%s", got)
 	}
-	if note := WorkspaceNote("", false); note != "" {
+	if note, want := WorkspaceNote("/work/dir", "ask", false, false), "Working directory: /work/dir\n"+askLine; note != want {
+		t.Errorf("WorkspaceNote(/work/dir, ask) = %q, want %q", note, want)
+	}
+	if note := WorkspaceNote("", "ask", false, false); note != "" {
 		t.Errorf("WorkspaceNote(\"\") = %q, want no note", note)
 	}
 }
 
-func TestWorkspaceNoteReadDirs(t *testing.T) {
+// The permission lines of the note, as the code fixes them: the table below
+// pins the wording the model is sent. Profile edit has two: the second is the
+// one the model gets when the run does not auto-allow bash in its sandbox.
+const (
+	planLine = "Permission profile: plan (read-only). Do not write or edit files or run commands that change state; give the result in your reply."
+	askLine  = "Permission profile: ask. Read-only calls inside the working directory run; edits, writes and other bash commands " +
+		"need your user's approval, which a -p run cannot give, so they are denied: put the intended change in your reply instead."
+	editLine = "Permission profile: edit. File edits in the working directory are allowed (protected paths such as .git/ ask); " +
+		"bash runs in the sandbox without asking."
+	editAskLine = "Permission profile: edit. File edits in the working directory are allowed (protected paths such as .git/ ask); " +
+		"bash commands other than read-only ones need approval, which a -p run cannot give, so they are denied."
+
+	readDirsLine = "Read-only directories (read, glob, grep and read-only bash only; no edits): "
+)
+
+// TestWorkspaceNote pins the note per permission profile, with and without the
+// scratch directory, the read-only --add-dir directories, and the sandbox that
+// auto-allows bash. The profile line sits right after the working directory
+// one, and every line keeps its place.
+func TestWorkspaceNote(t *testing.T) {
 	tests := []struct {
-		name    string
-		cwd     string
-		scratch bool
-		dirs    []string
-		want    string
+		name     string
+		cwd      string
+		profile  string
+		scratch  bool
+		autoBash bool
+		dirs     []string
+		want     string
 	}{
-		{"no dirs", "/work/dir", false, nil, "Working directory: /work/dir"},
-		{"two dirs", "/work/dir", false, []string{"/refs/a", "/refs/b"},
-			"Working directory: /work/dir\n" +
-				"Read-only directories (read, glob, grep and read-only bash only; no edits): /refs/a, /refs/b"},
-		{"empty cwd", "", false, []string{"/refs/a"}, ""},
-		{"empty cwd with scratch", "", true, nil, ""},
-		{"scratch", "/work/dir", true, nil,
-			"Working directory: /work/dir\n" + scratchNote},
-		{"scratch and dirs", "/work/dir", true, []string{"/refs/a"},
-			"Working directory: /work/dir\n" + scratchNote + "\n" +
-				"Read-only directories (read, glob, grep and read-only bash only; no edits): /refs/a"},
+		{"plan", "/work/dir", "plan", false, false, nil, "Working directory: /work/dir\n" + planLine},
+		{"ask", "/work/dir", "ask", false, false, nil, "Working directory: /work/dir\n" + askLine},
+		{"edit", "/work/dir", "edit", false, true, nil, "Working directory: /work/dir\n" + editLine},
+		{"edit without auto-allowed bash", "/work/dir", "edit", false, false, nil,
+			"Working directory: /work/dir\n" + editAskLine},
+		{"plan with dirs", "/work/dir", "plan", false, false, []string{"/refs/a", "/refs/b"},
+			"Working directory: /work/dir\n" + planLine + "\n" + readDirsLine + "/refs/a, /refs/b"},
+		{"ask with dirs", "/work/dir", "ask", false, false, []string{"/refs/a", "/refs/b"},
+			"Working directory: /work/dir\n" + askLine + "\n" + readDirsLine + "/refs/a, /refs/b"},
+		{"edit with dirs", "/work/dir", "edit", false, true, []string{"/refs/a", "/refs/b"},
+			"Working directory: /work/dir\n" + editLine + "\n" + readDirsLine + "/refs/a, /refs/b"},
+		{"edit with dirs without auto-allowed bash", "/work/dir", "edit", false, false, []string{"/refs/a", "/refs/b"},
+			"Working directory: /work/dir\n" + editAskLine + "\n" + readDirsLine + "/refs/a, /refs/b"},
+		{"plan with scratch", "/work/dir", "plan", true, false, nil,
+			"Working directory: /work/dir\n" + planLine + "\n" + scratchNote},
+		{"ask with scratch", "/work/dir", "ask", true, false, nil,
+			"Working directory: /work/dir\n" + askLine + "\n" + scratchNote},
+		{"edit with scratch", "/work/dir", "edit", true, true, nil,
+			"Working directory: /work/dir\n" + editLine + "\n" + scratchNote},
+		{"edit with scratch without auto-allowed bash", "/work/dir", "edit", true, false, nil,
+			"Working directory: /work/dir\n" + editAskLine + "\n" + scratchNote},
+		{"ask with scratch and dirs", "/work/dir", "ask", true, false, []string{"/refs/a"},
+			"Working directory: /work/dir\n" + askLine + "\n" + scratchNote + "\n" + readDirsLine + "/refs/a"},
+		{"no profile", "/work/dir", "", false, false, nil, "Working directory: /work/dir"},
+		{"unknown profile", "/work/dir", "acceptEdits", false, true, nil, "Working directory: /work/dir"},
+		{"empty cwd", "", "plan", false, false, []string{"/refs/a"}, ""},
+		{"empty cwd with scratch", "", "ask", true, false, nil, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := WorkspaceNote(tt.cwd, tt.scratch, tt.dirs...); got != tt.want {
-				t.Errorf("WorkspaceNote(%q, %v) = %q, want %q", tt.cwd, tt.dirs, got, tt.want)
+			if got := WorkspaceNote(tt.cwd, tt.profile, tt.scratch, tt.autoBash, tt.dirs...); got != tt.want {
+				t.Errorf("WorkspaceNote(%q, %q, %v, %v) = %q, want %q", tt.cwd, tt.profile, tt.scratch, tt.autoBash, got, tt.want)
 			}
 		})
 	}
@@ -82,7 +124,7 @@ func TestPromptPrefixStableAcrossTurnsAndSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 	system := SystemPrompt(reg, "RULE-A")
-	note := WorkspaceNote(dir, false)
+	note := WorkspaceNote(dir, "plan", false, true)
 
 	// Session A: a tool call, then the answer. One Run, two model calls.
 	a := &fakeProvider{scripts: [][]step{
@@ -140,7 +182,7 @@ func TestPromptPrefixStableAcrossTurnsAndSessions(t *testing.T) {
 // turn does not send it again.
 func TestWorkspaceNoteInFirstUserMessage(t *testing.T) {
 	dir := t.TempDir()
-	note := WorkspaceNote(dir, false)
+	note := WorkspaceNote(dir, "plan", false, true)
 	echo := okTool("echo")
 
 	reg := tool.NewRegistry()

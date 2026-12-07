@@ -535,10 +535,14 @@ func build(ctx context.Context, o buildOpts) (*agent.Agent, string, func(), erro
 	if err != nil {
 		return nil, "", nil, err
 	}
+	// The note states the profile; for edit it also needs the sandbox flag the
+	// permission wiring already resolved (sandboxed), which is what
+	// internal/permission auto-allows a sandboxed bash call with.
+	note := agent.WorkspaceNote(cwd, string(mode), scr != nil, sandboxed, o.addDirs...)
 	a, err := agent.New(tuning(cfg, alias, agent.Config{
 		Before:   permission.Before(checker),
 		Provider: client, Tools: reg, Model: chain[0], Fallbacks: chain[1:], SessionID: sessionID,
-		System: agent.SystemPrompt(reg, instr), WorkspaceNote: agent.WorkspaceNote(cwd, scr != nil, o.addDirs...),
+		System: agent.SystemPrompt(reg, instr), WorkspaceNote: note,
 		MaxRetries: retries, MaxTurns: maxTurnsFor(o.maxTurns, cfg),
 		MaxCostUSD: maxCostFor(o.maxCost, cfg),
 		History:    history, HistoryIDs: historyIDs, Recorder: w.Recorder(),

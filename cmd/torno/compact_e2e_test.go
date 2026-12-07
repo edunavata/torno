@@ -110,7 +110,7 @@ func e2eAgent(t *testing.T, p llm.Provider, model agent.ModelRef, cwd string, w 
 	}
 	a, err := agent.New(agent.Config{
 		Provider: p, Tools: reg, Model: model, SessionID: e2eSessionID,
-		System: agent.SystemPrompt(reg, instr), WorkspaceNote: agent.WorkspaceNote(cwd, false),
+		System: agent.SystemPrompt(reg, instr), WorkspaceNote: agent.WorkspaceNote(cwd, "ask", false, false),
 		History: history, HistoryIDs: ids, Recorder: w.Recorder(),
 	})
 	if err != nil {

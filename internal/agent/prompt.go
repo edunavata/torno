@@ -46,17 +46,60 @@ func SystemPrompt(tools *tool.Registry, instr string) string {
 // session's scratch directory.
 const scratchNote = "/tmp is a private scratch directory for this session, shared by the file tools and bash, deleted when the session ends."
 
+// permissionNote is the line of the workspace note that states the permission
+// profile (permission.Mode as a string), so the model knows before its first
+// tool call what the profile lets it do instead of losing a turn on a denial.
+// Each line says only what the profile really does in a headless (-p) run,
+// where a call that asks is denied (internal/ui/headless): plan is read-only,
+// ask needs an approval nobody can give, edit runs edits and sandboxed bash
+// when the run auto-allows it (see editNoteBashAsks). The plan line is a
+// directive as well as a description: the profile denies every call that is not
+// read-only, and its bash runs in a read-only sandbox.
+var permissionNote = map[string]string{
+	"plan": "Permission profile: plan (read-only). Do not write or edit files or run commands that change state; give the result in your reply.",
+	"ask": "Permission profile: ask. Read-only calls inside the working directory run; edits, writes and other bash commands " +
+		"need your user's approval, which a -p run cannot give, so they are denied: put the intended change in your reply instead.",
+	"edit": editNote,
+}
+
+// editNote is the line of profile edit when the run auto-allows bash in its
+// sandbox: the sandbox is the barrier, so a bash call runs without asking
+// unless a deny or ask rule matches it.
+const editNote = "Permission profile: edit. File edits in the working directory are allowed (protected paths such as .git/ ask); " +
+	"bash runs in the sandbox without asking."
+
+// editNoteBashAsks is the line of profile edit when the run does not
+// auto-allow bash in its sandbox (sandbox off, or sandbox_network = true):
+// internal/permission then decides a bash call with the ask profile's rules,
+// and in a -p run an ask is a denial.
+const editNoteBashAsks = "Permission profile: edit. File edits in the working directory are allowed (protected paths such as .git/ ask); " +
+	"bash commands other than read-only ones need approval, which a -p run cannot give, so they are denied."
+
 // WorkspaceNote is the note that opens the first user message of a session in
-// cwd. It names the working directory, which is per-session data: it must stay
-// out of the system prompt the provider caches, or two sessions in the same
-// directory would not send the very same one. scratch says /tmp is the private
-// scratch directory of the session. readDirs are the --add-dir directories the
-// run may read. An empty cwd has no note.
-func WorkspaceNote(cwd string, scratch bool, readDirs ...string) string {
+// cwd. It names the working directory and the permission profile, which are
+// per-session data: they must stay out of the system prompt the provider
+// caches, or two sessions in the same directory would not send the very same
+// one. profile is the permission profile the run resolved ("plan", "ask" or
+// "edit"; an unknown one adds no line). scratch says /tmp is the private
+// scratch directory of the session. autoBash is the run's sandbox flag, the
+// value internal/permission auto-allows a sandboxed bash call with
+// (permission.New's sandboxed): set when bash runs in a sandbox whose network
+// is off. Together with the profile it is permission's own condition, so only
+// the edit line reads it: bash runs without asking there only when it is set,
+// and plan and ask state the same thing either way. readDirs are the --add-dir
+// directories the run may read. An empty cwd has no note.
+func WorkspaceNote(cwd, profile string, scratch, autoBash bool, readDirs ...string) string {
 	if cwd == "" {
 		return ""
 	}
+	line := permissionNote[profile]
+	if profile == "edit" && !autoBash {
+		line = editNoteBashAsks
+	}
 	note := "Working directory: " + cwd
+	if line != "" {
+		note += "\n" + line
+	}
 	if scratch {
 		note += "\n" + scratchNote
 	}
