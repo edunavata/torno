@@ -15,16 +15,18 @@ func TestBuiltinSchemas(t *testing.T) {
 	root, files := t.TempDir(), builtin.NewFileState()
 	tools := []tool.Tool{
 		builtin.NewRead(root, files), builtin.NewGlob(root), builtin.NewGrep(root),
+		builtin.NewOutline(root),
 		builtin.NewEdit(root, files, nil), builtin.NewWrite(root, files, nil),
 		builtin.NewBash(root, shell.Local{}),
 	}
 	examples := map[string]string{
-		"read":  `{"path":"a.go","offset":1,"limit":10}`,
-		"glob":  `{"pattern":"**/*.go","path":"."}`,
-		"grep":  `{"pattern":"x","path":".","glob":"*.go"}`,
-		"edit":  `{"path":"a.go","old_string":"a","new_string":"b","replace_all":true}`,
-		"write": `{"path":"a.go","content":"x"}`,
-		"bash":  `{"command":"ls","timeout":5}`,
+		"read":    `{"path":"a.go","offset":1,"limit":10}`,
+		"glob":    `{"pattern":"**/*.go","path":"."}`,
+		"grep":    `{"pattern":"x","path":".","glob":"*.go"}`,
+		"outline": `{"path":"a.go"}`,
+		"edit":    `{"path":"a.go","old_string":"a","new_string":"b","replace_all":true}`,
+		"write":   `{"path":"a.go","content":"x"}`,
+		"bash":    `{"command":"ls","timeout":5}`,
 	}
 	for _, tl := range tools {
 		spec := tl.Spec()

@@ -224,12 +224,18 @@ func (c *Checker) Check(call llm.ToolCall) Decision {
 	if !known {
 		return c.decide(call.Name, "", false)
 	}
+	// outline shows no content, but it does read a path, so it is decided
+	// exactly as read. There is no Outline(...) rule: Read(...) governs it.
+	name := call.Name
+	if strings.EqualFold(name, "outline") {
+		name = "read"
+	}
 	key := t.PermissionKey(call.Input)
-	if key != "" && !filepath.IsAbs(key) && isPathTool(call.Name) {
+	if key != "" && !filepath.IsAbs(key) && isPathTool(name) {
 		key = joinRaw(c.root, key)
 	}
 	if call.Name != bashTool {
-		return c.decide(call.Name, key, t.ReadOnly())
+		return c.decide(name, key, t.ReadOnly())
 	}
 	out := Decision{Kind: Allow}
 	// A relative path is checked against the root and against every directory a

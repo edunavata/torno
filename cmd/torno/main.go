@@ -406,6 +406,7 @@ func build(ctx context.Context, o buildOpts) (*agent.Agent, string, func(), erro
 	snap := snaps.Tool()
 	for _, t := range []tool.Tool{
 		builtin.NewRead(cwd, files), builtin.NewGlob(cwd), builtin.NewGrep(cwd),
+		builtin.NewOutline(cwd),
 		builtin.NewEdit(cwd, files, snap), builtin.NewWrite(cwd, files, snap),
 		builtin.NewBash(cwd, sh),
 	} {
