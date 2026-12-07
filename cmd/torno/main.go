@@ -470,7 +470,7 @@ func build(ctx context.Context, o buildOpts) (*agent.Agent, string, func(), erro
 		return nil, "", nil, err
 	}
 
-	// Open the session first: it takes the lock before Snapshots touches the backups.
+	// Open the session first: it takes the lock before any tool runs.
 	w, history, historyIDs, err := openSession(o, cwd, chain[0].ID)
 	if err != nil {
 		return nil, "", nil, err
@@ -483,10 +483,6 @@ func build(ctx context.Context, o buildOpts) (*agent.Agent, string, func(), erro
 	}()
 	reg := tool.NewRegistry()
 	files := builtin.NewFileState() // per agent, so reads never leak across sessions
-	snaps, err := session.NewSnapshots(filepath.Join(o.sessDir, sessionID+".backups"))
-	if err != nil {
-		return nil, "", nil, err
-	}
 	for _, t := range []tool.Tool{
 		builtin.NewRead(cwd, files), builtin.NewGlob(cwd), builtin.NewGrep(cwd),
 		builtin.NewOutline(cwd),
@@ -515,7 +511,7 @@ func build(ctx context.Context, o buildOpts) (*agent.Agent, string, func(), erro
 		System: agent.SystemPrompt(reg, instr), WorkspaceNote: agent.WorkspaceNote(cwd, o.addDirs...),
 		MaxRetries: retries, MaxTurns: maxTurnsFor(o.maxTurns, cfg),
 		MaxCostUSD: maxCostFor(o.maxCost, cfg),
-		History:    history, HistoryIDs: historyIDs, Recorder: w.Recorder(), Checkpoints: snaps,
+		History:    history, HistoryIDs: historyIDs, Recorder: w.Recorder(),
 	}))
 	if err != nil {
 		return nil, "", nil, err

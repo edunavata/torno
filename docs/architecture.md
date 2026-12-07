@@ -14,7 +14,7 @@ flowchart TD
     headless["internal/ui/headless: -p output, exit codes, -v"]
     perm["internal/permission: modes, rules, bash parser"]
     agent["internal/agent: loop, retry, fallback, compaction, events"]
-    session["internal/session: JSONL, lock, repair, backups"]
+    session["internal/session: JSONL, lock, repair"]
     builtin["internal/tool/builtin: read outline grep glob edit write bash"]
     tool["internal/tool: Tool, Registry, truncation"]
     shell["internal/shell: Local, Bwrap"]
@@ -22,7 +22,7 @@ flowchart TD
     catalog["internal/llm/catalog: model list, prices, 24h cache"]
     llm["internal/llm: Message, Provider, errors"]
     compact["internal/compact"]
-    misc["config, instructions, id, checkpoint, llm/backoff: leaves"]
+    misc["config, instructions, id, llm/backoff: leaves"]
 
     cmd_torno --> headless & perm & agent & session & builtin & openai & catalog & shell & misc
     cmd_eval --> eval
@@ -175,7 +175,7 @@ flowchart LR
 | `end` | `reason`, `turns`, `model`, `cost_usd`, `input_tokens`, `output_tokens`, `cached_tokens`, `denials`, `tool_errors`, `compactions` |
 
 - **Resume:** replays the messages after the last compaction. Repair closes tool calls that have no result, and adds a synthetic `[interrupted]` assistant message.
-- **Backups:** `<id>.backups/` with `index.jsonl` copies each file before edit/write; nothing restores them (→ removed, D-038).
+- No file backups: git and the worktree are the undo (D-038).
 
 ## Evaluation
 

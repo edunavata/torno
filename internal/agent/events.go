@@ -23,10 +23,8 @@ const (
 )
 
 type (
-	// TurnStart opens a Run and is always its first event. Checkpoint is the
-	// ID of the user message's record; empty without a Recorder or if the
-	// Run failed before the message was recorded.
-	TurnStart struct{ Checkpoint string }
+	// TurnStart opens a Run and is always its first event.
+	TurnStart struct{}
 	// TextDelta is a piece of assistant text.
 	TextDelta struct{ Text string }
 	// ReasoningDelta is a piece of model reasoning.

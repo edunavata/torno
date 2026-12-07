@@ -10,7 +10,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/edunavata/torno/internal/checkpoint"
 	"github.com/edunavata/torno/internal/compact"
 	"github.com/edunavata/torno/internal/llm"
 	"github.com/edunavata/torno/internal/llm/backoff"
@@ -155,11 +154,6 @@ type runCounts struct {
 	compactions int
 }
 
-// Checkpointer marks the start of a user turn. A session's file backups satisfy it.
-type Checkpointer interface {
-	Begin(id string) error
-}
-
 // Config wires an Agent. Before and After are optional hooks around every tool
 // call (permissions plug in here); nil allows everything.
 type Config struct {
@@ -190,10 +184,9 @@ type Config struct {
 	// value disables compaction.
 	CompactThreshold float64
 
-	History     []llm.Message // conversation to resume; every tool call must have a result
-	HistoryIDs  []string      // line ID of each History message; missing or short is padded with ""
-	Recorder    Recorder      // optional: persists every complete message
-	Checkpoints Checkpointer  // optional: Begin is called with the ID of each user message
+	History    []llm.Message // conversation to resume; every tool call must have a result
+	HistoryIDs []string      // line ID of each History message; missing or short is padded with ""
+	Recorder   Recorder      // optional: persists every complete message
 
 	Before func(ctx context.Context, call llm.ToolCall) (Decision, error)
 	After  func(ctx context.Context, call llm.ToolCall, res tool.Result)
@@ -307,22 +300,14 @@ func (a *Agent) loop(ctx context.Context, input string, emit func(Event)) {
 		})
 		emit(TurnEnd{Usage: total, Reason: reason})
 	}
-	cp, err := a.add(llm.Message{Role: llm.RoleUser, Content: input})
-	if err == nil && a.cfg.Checkpoints != nil && cp != "" {
-		if err = a.cfg.Checkpoints.Begin(cp); err != nil {
-			err = fmt.Errorf("begin checkpoint: %w", err)
-		}
-	}
+	_, err := a.add(llm.Message{Role: llm.RoleUser, Content: input})
 	if err != nil {
 		emit(TurnStart{})
 		emit(Error{err})
 		end(ReasonError)
 		return
 	}
-	emit(TurnStart{Checkpoint: cp})
-	if cp != "" {
-		ctx = checkpoint.WithID(ctx, cp)
-	}
+	emit(TurnStart{})
 	malformed := 0
 	var loop loopTracker
 	var denied deniedTracker

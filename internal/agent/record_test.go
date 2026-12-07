@@ -8,7 +8,6 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/edunavata/torno/internal/checkpoint"
 	"github.com/edunavata/torno/internal/llm"
 	"github.com/edunavata/torno/internal/tool"
 )
@@ -55,43 +54,25 @@ func messageRecs(r *fakeRecorder) []rec {
 	return out
 }
 
-type fakeCheckpointer struct {
-	ids []string
-	log *[]string
-}
-
-func (c *fakeCheckpointer) Begin(id string) error {
-	c.ids = append(c.ids, id)
-	if c.log != nil {
-		*c.log = append(*c.log, "begin:"+id)
-	}
-	return nil
-}
-
-func TestRecordAndCheckpoint(t *testing.T) {
+func TestRecordOrder(t *testing.T) {
 	var log []string
-	var toolCP string
-	echo := &fakeTool{name: "echo", run: func(ctx context.Context, _ json.RawMessage) (tool.Result, error) {
-		toolCP = checkpoint.ID(ctx)
+	echo := &fakeTool{name: "echo", run: func(context.Context, json.RawMessage) (tool.Result, error) {
 		return tool.Result{Content: "ok"}, nil
 	}}
-	r, c := &fakeRecorder{log: &log}, &fakeCheckpointer{log: &log}
+	r := &fakeRecorder{log: &log}
 	// The first model call fails midway and is retried: the partial text must not be recorded.
 	p := &fakeProvider{scripts: [][]step{
 		{text("par"), {err: perr(llm.KindTransient, 0)}},
 		{call("c1", "echo", `{}`)},
 		{text("done")},
 	}}
-	a := newAgent(t, p, Config{Recorder: r, Checkpoints: c, MaxRetries: 2}, echo)
+	a := newAgent(t, p, Config{Recorder: r, MaxRetries: 2}, echo)
 	if te := endOf(t, drain(t, a, context.Background(), "go")); te.Reason != "stop" {
 		t.Fatalf("reason = %q", te.Reason)
 	}
-	want := []string{"append:user", "begin:L1", "append:assistant", "append:tool", "append:assistant", "append:end"}
+	want := []string{"append:user", "append:assistant", "append:tool", "append:assistant", "append:end"}
 	if fmt.Sprint(log) != fmt.Sprint(want) {
 		t.Errorf("order = %v, want %v", log, want)
-	}
-	if toolCP != "L1" {
-		t.Errorf("tool ctx checkpoint = %q, want the user line ID L1", toolCP)
 	}
 	msgs := messageRecs(r)
 	if len(msgs) != 4 {
@@ -102,11 +83,18 @@ func TestRecordAndCheckpoint(t *testing.T) {
 			t.Errorf("record %d = %+v, history %+v", i, rc, a.history[i])
 		}
 	}
-	// A second turn gets its own checkpoint.
+	// A second turn appends its own messages.
 	p.scripts = append(p.scripts, []step{text("again")})
 	drain(t, a, context.Background(), "next")
-	if len(c.ids) != 2 || c.ids[1] == c.ids[0] {
-		t.Errorf("checkpoints = %v", c.ids)
+	got := messageRecs(r)
+	if len(got) != 6 {
+		t.Fatalf("records after a second turn = %d, want 6", len(got))
+	}
+	if m := got[4].v.(llm.Message); m.Role != llm.RoleUser || m.Content != "next" {
+		t.Errorf("second turn user record = %+v", got[4])
+	}
+	if m := got[5].v.(llm.Message); m.Role != llm.RoleAssistant {
+		t.Errorf("second turn assistant record = %+v", got[5])
 	}
 }
 
@@ -141,23 +129,21 @@ func TestRecordFailure(t *testing.T) {
 	}
 }
 
-func TestTurnStartCheckpoint(t *testing.T) {
+func TestTurnStartFirstEvent(t *testing.T) {
 	tests := []struct {
 		name string
 		cfg  Config
-		want string
 	}{
-		{"recorder", Config{Recorder: &fakeRecorder{}}, "L1"},
-		{"no recorder", Config{}, ""},
-		{"recording fails", Config{Recorder: &fakeRecorder{failAt: 1}}, ""},
+		{"recorder", Config{Recorder: &fakeRecorder{}}},
+		{"no recorder", Config{}},
+		{"recording fails", Config{Recorder: &fakeRecorder{failAt: 1}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			p := &fakeProvider{scripts: [][]step{{text("x")}}}
 			evs := drain(t, newAgent(t, p, tt.cfg), context.Background(), "go")
-			ts, ok := evs[0].(TurnStart)
-			if !ok || ts.Checkpoint != tt.want {
-				t.Errorf("first event = %#v, want TurnStart{%q}", evs[0], tt.want)
+			if _, ok := evs[0].(TurnStart); !ok {
+				t.Errorf("first event = %#v, want TurnStart", evs[0])
 			}
 			if count[TurnStart](evs) != 1 {
 				t.Errorf("TurnStart events = %d", count[TurnStart](evs))
@@ -240,8 +226,8 @@ func TestHistorySeed(t *testing.T) {
 }
 
 // TestNewSeedsHistoryIDs: a resumed conversation carries the line IDs its
-// messages were read from, so the Agent can later name a real line (a compaction
-// keeps_from, a checkpoint) instead of losing the link to the session file. A
+// messages were read from, so the Agent can later name a real line (a
+// compaction's keeps_from) instead of losing the link to the session file. A
 // short list is padded with "", and a list that names more lines than there are
 // messages is a caller bug and an error.
 func TestNewSeedsHistoryIDs(t *testing.T) {
