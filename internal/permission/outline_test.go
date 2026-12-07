@@ -31,13 +31,13 @@ func TestOutlineFollowsReadRules(t *testing.T) {
 		addReadTo string // directory passed to AddReadDirs
 		want      Kind
 	}{
-		{"deny rule", ModeDefault, []Rules{{Deny: []string{"Read(secret/*)"}}}, "secret/a.go", "", Deny},
-		{"ask rule", ModeDefault, []Rules{{Ask: []string{"Read(x/*)"}}}, "x/a.go", "", Ask},
-		{"allow rule", ModeDefault, []Rules{{Allow: []string{"Read(pub/*)"}}}, "pub/a.go", "", Allow},
+		{"deny rule", ModeAsk, []Rules{{Deny: []string{"Read(secret/*)"}}}, "secret/a.go", "", Deny},
+		{"ask rule", ModeAsk, []Rules{{Ask: []string{"Read(x/*)"}}}, "x/a.go", "", Ask},
+		{"allow rule", ModeAsk, []Rules{{Allow: []string{"Read(pub/*)"}}}, "pub/a.go", "", Allow},
 		{"plan mode inside", ModePlan, nil, "a.go", "", Allow},
-		{"outside asks", ModeDefault, nil, "/etc/passwd", "", Ask},
-		{"add-dir read", ModeDefault, nil, "a.go", "dir", Allow},
-		{"below .git", ModeDefault, nil, ".git/config", "", Allow},
+		{"outside asks", ModeAsk, nil, "/etc/passwd", "", Ask},
+		{"add-dir read", ModeAsk, nil, "a.go", "dir", Allow},
+		{"below .git", ModeAsk, nil, ".git/config", "", Allow},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

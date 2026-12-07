@@ -82,17 +82,17 @@ func TestAddDirReadTools(t *testing.T) {
 		path string
 		want Kind
 	}{
-		{"read inside", ModeDefault, "read", filepath.Join(add, "f.go"), Allow},
-		{"read inside acceptEdits", ModeAcceptEdits, "read", filepath.Join(add, "f.go"), Allow},
+		{"read inside", ModeAsk, "read", filepath.Join(add, "f.go"), Allow},
+		{"read inside acceptEdits", ModeEdit, "read", filepath.Join(add, "f.go"), Allow},
 		{"read inside plan", ModePlan, "read", filepath.Join(add, "f.go"), Allow},
-		{"read a directory", ModeDefault, "read", add, Allow},
-		{"glob inside", ModeDefault, "glob", add, Allow},
+		{"read a directory", ModeAsk, "read", add, Allow},
+		{"glob inside", ModeAsk, "glob", add, Allow},
 		{"glob inside plan", ModePlan, "glob", add, Allow},
-		{"grep inside", ModeDefault, "grep", filepath.Join(add, "f.go"), Allow},
-		{"grep inside acceptEdits", ModeAcceptEdits, "grep", add, Allow},
-		{"read outside every add-dir", ModeDefault, "read", filepath.Join(other, "f.go"), Ask},
-		{"glob outside every add-dir", ModeDefault, "glob", other, Ask},
-		{"grep outside every add-dir", ModeDefault, "grep", filepath.Join(other, "f.go"), Ask},
+		{"grep inside", ModeAsk, "grep", filepath.Join(add, "f.go"), Allow},
+		{"grep inside acceptEdits", ModeEdit, "grep", add, Allow},
+		{"read outside every add-dir", ModeAsk, "read", filepath.Join(other, "f.go"), Ask},
+		{"glob outside every add-dir", ModeAsk, "glob", other, Ask},
+		{"grep outside every add-dir", ModeAsk, "grep", filepath.Join(other, "f.go"), Ask},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -121,14 +121,14 @@ func TestAddDirNeverWrites(t *testing.T) {
 		tool string
 		in   string
 	}{
-		{"edit default", ModeDefault, "edit", `{"path":"` + filepath.Join(add, "f") + `"}`},
-		{"edit acceptEdits", ModeAcceptEdits, "edit", `{"path":"` + filepath.Join(add, "f") + `"}`},
-		{"write default", ModeDefault, "write", `{"path":"` + filepath.Join(add, "new") + `"}`},
-		{"write acceptEdits", ModeAcceptEdits, "write", `{"path":"` + filepath.Join(add, "new") + `"}`},
-		{"write redirect", ModeDefault, "bash", bashCall("echo x > " + filepath.Join(add, "f"))},
-		{"rm", ModeDefault, "bash", bashCall("rm " + filepath.Join(add, "f"))},
-		{"cp into the working directory", ModeDefault, "bash", bashCall("cp " + filepath.Join(add, "f") + " .")},
-		{"touch", ModeDefault, "bash", bashCall("touch " + filepath.Join(add, "new"))},
+		{"edit default", ModeAsk, "edit", `{"path":"` + filepath.Join(add, "f") + `"}`},
+		{"edit acceptEdits", ModeEdit, "edit", `{"path":"` + filepath.Join(add, "f") + `"}`},
+		{"write default", ModeAsk, "write", `{"path":"` + filepath.Join(add, "new") + `"}`},
+		{"write acceptEdits", ModeEdit, "write", `{"path":"` + filepath.Join(add, "new") + `"}`},
+		{"write redirect", ModeAsk, "bash", bashCall("echo x > " + filepath.Join(add, "f"))},
+		{"rm", ModeAsk, "bash", bashCall("rm " + filepath.Join(add, "f"))},
+		{"cp into the working directory", ModeAsk, "bash", bashCall("cp " + filepath.Join(add, "f") + " .")},
+		{"touch", ModeAsk, "bash", bashCall("touch " + filepath.Join(add, "new"))},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -167,7 +167,7 @@ func TestAddDirSymlinkEscape(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			c := addDirChecker(t, ModeDefault, cwd, nil, tt.dir)
+			c := addDirChecker(t, ModeAsk, cwd, nil, tt.dir)
 			if got := c.Check(call(tt.tool, tt.in)); got.Kind != tt.want {
 				t.Errorf("Check = %v (%s), want %v", got.Kind, got.Reason, tt.want)
 			}
@@ -181,7 +181,7 @@ func TestAddDirSiblingPrefix(t *testing.T) {
 	sibling := filepath.Join(base, "ab")
 	mustWrite(t, filepath.Join(add, "f"))
 	mustWrite(t, filepath.Join(sibling, "f"))
-	c := addDirChecker(t, ModeDefault, t.TempDir(), nil, add)
+	c := addDirChecker(t, ModeAsk, t.TempDir(), nil, add)
 	in, _ := jsonPath(filepath.Join(sibling, "f"))
 	if got := c.Check(call("read", in)); got.Kind != Ask {
 		t.Errorf("read of a sibling prefix = %v (%s), want Ask", got.Kind, got.Reason)
@@ -204,16 +204,13 @@ func TestAddDirDenyWins(t *testing.T) {
 		want  Kind
 		why   string
 	}{
-		{"deny under the add-dir", ModeDefault,
+		{"deny under the add-dir", ModeAsk,
 			[]Rules{{Deny: []string{"Read(" + filepath.Join(add, "secret") + "/**)"}}},
 			"read", `{"path":"` + filepath.Join(add, "secret", "x") + `"}`, Deny, ""},
-		{"deny under the add-dir in bypass", ModeBypass,
-			[]Rules{{Deny: []string{"Read(" + filepath.Join(add, "secret") + "/**)"}}},
-			"read", `{"path":"` + filepath.Join(add, "secret", "x") + `"}`, Deny, ""},
-		{"deny on the path bash reads", ModeDefault,
+		{"deny on the path bash reads", ModeAsk,
 			[]Rules{{Deny: []string{"Read(" + filepath.Join(add, "secret") + "/**)"}}},
 			"bash", bashCall("cat " + filepath.Join(add, "secret", "x")), Deny, ""},
-		{"ask rule wins over the add-dir allow", ModeDefault,
+		{"ask rule wins over the add-dir allow", ModeAsk,
 			[]Rules{{Ask: []string{"Read(" + add + "/**)"}}},
 			"read", `{"path":"` + filepath.Join(add, "f") + `"}`, Ask, ""},
 	}
@@ -239,7 +236,7 @@ func TestAddDirDenyOnAResolvedLink(t *testing.T) {
 		t.Skip("symlinks unavailable:", err)
 	}
 	rules := []Rules{{Deny: []string{"Read(" + outside + "/**)"}}}
-	c := addDirChecker(t, ModeDefault, cwd, rules, add)
+	c := addDirChecker(t, ModeAsk, cwd, rules, add)
 	in, _ := jsonPath(filepath.Join(link, "passwd"))
 	if got := c.Check(call("read", in)); got.Kind != Deny {
 		t.Errorf("read of a link into a denied path = %v (%s), want Deny", got.Kind, got.Reason)
@@ -265,7 +262,7 @@ func TestAddDirProtectedSegments(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			c := addDirChecker(t, ModeDefault, cwd, nil, add)
+			c := addDirChecker(t, ModeAsk, cwd, nil, add)
 			tool := "read"
 			if strings.HasPrefix(tt.in, `{"command"`) {
 				tool = "bash"
@@ -302,7 +299,7 @@ func TestAddDirBashReadOnly(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			c := addDirChecker(t, ModeDefault, cwd, nil, add)
+			c := addDirChecker(t, ModeAsk, cwd, nil, add)
 			if got := c.Check(call("bash", bashCall(tt.cmd))); got.Kind != tt.want {
 				t.Errorf("Check(%q) = %v (%s), want %v", tt.cmd, got.Kind, got.Reason, tt.want)
 			}
@@ -326,7 +323,7 @@ func TestAddDirBashNotReadOnly(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			c := addDirChecker(t, ModeDefault, cwd, nil, add)
+			c := addDirChecker(t, ModeAsk, cwd, nil, add)
 			if got := c.Check(call("bash", bashCall(tt.cmd))); got.Kind != Ask {
 				t.Errorf("Check(%q) = %v (%s), want Ask", tt.cmd, got.Kind, got.Reason)
 			}
@@ -355,7 +352,7 @@ func TestAddDirFollowFlagsAsk(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			c := addDirChecker(t, ModeDefault, cwd, nil, add)
+			c := addDirChecker(t, ModeAsk, cwd, nil, add)
 			if got := c.Check(call("bash", bashCall(tt.cmd))); got.Kind != tt.want {
 				t.Errorf("Check(%q) = %v (%s), want %v", tt.cmd, got.Kind, got.Reason, tt.want)
 			}
@@ -379,7 +376,7 @@ func TestAddDirGitAndGoAsk(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			c := addDirChecker(t, ModeDefault, cwd, rules, add)
+			c := addDirChecker(t, ModeAsk, cwd, rules, add)
 			got := c.Check(call("bash", bashCall(tt.cmd)))
 			if got.Kind != Ask || !strings.Contains(got.Reason, "git and go do not run in --add-dir paths") {
 				t.Errorf("Check(%q) = %v (%s), want Ask with the git/go reason", tt.cmd, got.Kind, got.Reason)

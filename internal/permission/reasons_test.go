@@ -23,7 +23,7 @@ func TestEchoExitStatusAllowed(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			c, err := New(ModeDefault, false, registry(t), cwd, tc.layers...)
+			c, err := New(ModeAsk, false, registry(t), cwd, tc.layers...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -54,7 +54,7 @@ func TestEchoOtherVarStillAsks(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			c, err := New(ModeDefault, false, registry(t), cwd)
+			c, err := New(ModeAsk, false, registry(t), cwd)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -89,7 +89,7 @@ func TestDenialReasonNamesSubcommand(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			c, err := New(ModeDefault, false, registry(t), cwd, tc.layers...)
+			c, err := New(ModeAsk, false, registry(t), cwd, tc.layers...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -120,11 +120,11 @@ func TestDenialReasonNamesSubcommand(t *testing.T) {
 	})
 }
 
-// TestWriteModeDefaultReason checks the message the model gets for an edit or a
-// write that no rule matches in the default mode: it must name the mode as the
+// TestWriteAskReason checks the message the model gets for an edit or a
+// write that no rule matches in ask: it must name the mode as the
 // cause and warn against retrying through bash, which the engine would deny the
 // same way. The plain "no rule allows this call" stays for every other tool.
-func TestWriteModeDefaultReason(t *testing.T) {
+func TestWriteModeAskReason(t *testing.T) {
 	cwd := t.TempDir()
 	const want = reasonNoEdits
 	if want != "edits are not allowed in this permission mode; do not retry through bash, ask the user" {
@@ -132,7 +132,7 @@ func TestWriteModeDefaultReason(t *testing.T) {
 	}
 	for _, name := range []string{"edit", "write"} {
 		t.Run(name, func(t *testing.T) {
-			c, err := New(ModeDefault, false, registry(t), cwd)
+			c, err := New(ModeAsk, false, registry(t), cwd)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -153,7 +153,7 @@ func TestWriteModeDefaultReason(t *testing.T) {
 	}
 
 	t.Run("bash write redirect", func(t *testing.T) {
-		c, err := New(ModeDefault, false, registry(t), cwd)
+		c, err := New(ModeAsk, false, registry(t), cwd)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -164,7 +164,7 @@ func TestWriteModeDefaultReason(t *testing.T) {
 	})
 
 	t.Run("an allow rule still wins", func(t *testing.T) {
-		c, err := New(ModeDefault, false, registry(t), cwd, Rules{Allow: []string{"Edit", "Write"}})
+		c, err := New(ModeAsk, false, registry(t), cwd, Rules{Allow: []string{"Edit", "Write"}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -177,7 +177,7 @@ func TestWriteModeDefaultReason(t *testing.T) {
 	})
 
 	t.Run("other tools keep the plain reason", func(t *testing.T) {
-		c, err := New(ModeDefault, false, registry(t), cwd)
+		c, err := New(ModeAsk, false, registry(t), cwd)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -192,7 +192,7 @@ func TestProtectedPathReasonText(t *testing.T) {
 	cwd := t.TempDir()
 	protected := filepath.Join(cwd, ".git", "config")
 	want := "protected path (" + protected + "): only a human can change it; allow rules do not apply"
-	// An allow rule and bypass mode must not change the text either.
+	// An allow rule must not change the text either.
 	allow := []Rules{{Allow: []string{"Write", "Bash(echo *)"}}}
 	tests := []struct {
 		name string
@@ -200,10 +200,9 @@ func TestProtectedPathReasonText(t *testing.T) {
 		tool string
 		in   string
 	}{
-		{"write tool", ModeDefault, "write", mustJSONPath(t, protected)},
-		{"write tool with allow rule", ModeAcceptEdits, "write", mustJSONPath(t, protected)},
-		{"write tool in bypass", ModeBypass, "write", mustJSONPath(t, protected)},
-		{"bash redirect", ModeDefault, "bash", bashCall("echo x > .git/config")},
+		{"write tool", ModeAsk, "write", mustJSONPath(t, protected)},
+		{"write tool with allow rule", ModeEdit, "write", mustJSONPath(t, protected)},
+		{"bash redirect", ModeAsk, "bash", bashCall("echo x > .git/config")},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -220,50 +219,6 @@ func TestProtectedPathReasonText(t *testing.T) {
 			}
 			if !strings.HasSuffix(got.Message(), want) {
 				t.Errorf("Message() = %q, want it to end with %q", got.Message(), want)
-			}
-		})
-	}
-}
-
-// TestCdReasonSaysWhatToDo checks the message the model gets when a file
-// operation follows a cd: the ask is a security boundary, so it stays, but the
-// reason must tell the model the way out (run the operation on its own, with a
-// path relative to the working directory) instead of looking like a dead end.
-// The hint belongs to the cd path only: a plain operation, and a read-only one
-// after cd, are still allowed in acceptEdits.
-func TestCdReasonSaysWhatToDo(t *testing.T) {
-	cwd := t.TempDir()
-	mustWrite(t, filepath.Join(cwd, "sub", "ok.txt"))
-	tests := []struct {
-		name       string
-		cmd        string
-		want       Kind
-		wantReason string   // Reason, when the case is expected to carry the hint
-		parts      []string // all must appear in the message
-	}{
-		{"delete after cd", "cd sub && rm ok.txt", Ask, reasonCd,
-			[]string{"relative to the working directory", `subcommand "rm ok.txt"`}},
-		{"mkdir after cd with a semicolon", "cd sub; mkdir d", Ask, reasonCd, nil},
-		{"plain delete without cd", "rm sub/ok.txt", Allow, "", nil},
-		{"read-only after cd", "cd sub && ls", Allow, "", nil},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			c, err := New(ModeAcceptEdits, false, registry(t), cwd)
-			if err != nil {
-				t.Fatal(err)
-			}
-			got := c.Check(call("bash", bashCall(tc.cmd)))
-			if got.Kind != tc.want {
-				t.Fatalf("Check(%q) = %v (%s), want %v", tc.cmd, got.Kind, got.Message(), tc.want)
-			}
-			if tc.wantReason != "" && got.Reason != tc.wantReason {
-				t.Errorf("Reason = %q, want %q", got.Reason, tc.wantReason)
-			}
-			for _, p := range tc.parts {
-				if !strings.Contains(got.Message(), p) {
-					t.Errorf("Message() = %q, want it to contain %q", got.Message(), p)
-				}
 			}
 		})
 	}

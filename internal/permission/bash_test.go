@@ -22,18 +22,17 @@ func TestCheckRedirectGlobs(t *testing.T) {
 		cmd    string
 		want   Kind
 	}{
-		{"read glob hits denied file", ModeDefault, denyEnv, "cat < .en[v]", Deny},
-		{"read glob hits denied file in bypass", ModeBypass, denyEnv, "cat < .en[v]", Deny},
-		{"read glob star hits denied file", ModeBypass, denyEnv, "cat < .e*", Deny},
-		{"write glob hits denied file", ModeBypass, denyEnv, "echo x > .en[v]", Deny},
-		{"write glob into protected dir asks in bypass", ModeBypass, nil, "echo x > .gi[t]/hooks/x", Ask},
-		{"write glob matching existing protected file asks", ModeBypass, nil, "echo x > .gi[t]/hooks/kee[p]", Ask},
-		{"read glob inside stays allowed", ModeDefault, nil, "cat < *.go", Allow},
-		{"read glob with no match stays allowed", ModeDefault, nil, "cat < *.nomatch", Allow},
-		{"read glob dotdot after glob asks", ModeBypass, nil, "cat < */../x", Ask},
-		{"read bad glob asks", ModeBypass, nil, "cat < [", Ask},
-		{"write glob dotdot after glob asks", ModeBypass, nil, "echo x > */../x", Ask},
-		{"read glob outside asks", ModeDefault, nil, "cat < /etc/host*", Ask},
+		{"read glob hits denied file", ModeAsk, denyEnv, "cat < .en[v]", Deny},
+		{"read glob star hits denied file", ModeAsk, denyEnv, "cat < .e*", Deny},
+		{"write glob hits denied file", ModeAsk, denyEnv, "echo x > .en[v]", Deny},
+		{"write glob into protected dir asks", ModeAsk, nil, "echo x > .gi[t]/hooks/x", Ask},
+		{"write glob matching existing protected file asks", ModeAsk, nil, "echo x > .gi[t]/hooks/kee[p]", Ask},
+		{"read glob inside stays allowed", ModeAsk, nil, "cat < *.go", Allow},
+		{"read glob with no match stays allowed", ModeAsk, nil, "cat < *.nomatch", Allow},
+		{"read glob dotdot after glob asks", ModeAsk, nil, "cat < */../x", Ask},
+		{"read bad glob asks", ModeAsk, nil, "cat < [", Ask},
+		{"write glob dotdot after glob asks", ModeAsk, nil, "echo x > */../x", Ask},
+		{"read glob outside asks", ModeAsk, nil, "cat < /etc/host*", Ask},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -100,180 +99,181 @@ func TestCheckBash(t *testing.T) {
 		want   Kind
 	}{
 		// deny reaches every subcommand
-		{"deny after &&", ModeDefault, denyPush, "git status && git push origin main", Deny},
-		{"deny after ;", ModeDefault, denyPush, "ls; git push o", Deny},
-		{"deny after ||", ModeDefault, denyPush, "false || git push o", Deny},
-		{"deny in pipe", ModeDefault, denyPush, "echo x | git push o", Deny},
-		{"deny in $()", ModeDefault, denyPush, "echo $(git push o)", Deny},
-		{"deny in backticks", ModeDefault, denyPush, "echo `git push o`", Deny},
-		{"deny in <()", ModeDefault, denyPush, "cat <(git push o)", Deny},
-		{"deny in subshell", ModeDefault, denyPush, "(git push o)", Deny},
-		{"deny in if", ModeDefault, denyPush, "if true; then git push o; fi", Deny},
-		{"deny in loop", ModeDefault, denyPush, "for f in a; do git push o; done", Deny},
-		{"deny with VAR prefix", ModeDefault, denyPush, "FOO=x git push o", Deny},
-		{"deny with redirect", ModeDefault, denyPush, "git push o > out", Deny},
+		{"deny after &&", ModeAsk, denyPush, "git status && git push origin main", Deny},
+		{"deny after ;", ModeAsk, denyPush, "ls; git push o", Deny},
+		{"deny after ||", ModeAsk, denyPush, "false || git push o", Deny},
+		{"deny in pipe", ModeAsk, denyPush, "echo x | git push o", Deny},
+		{"deny in $()", ModeAsk, denyPush, "echo $(git push o)", Deny},
+		{"deny in backticks", ModeAsk, denyPush, "echo `git push o`", Deny},
+		{"deny in <()", ModeAsk, denyPush, "cat <(git push o)", Deny},
+		{"deny in subshell", ModeAsk, denyPush, "(git push o)", Deny},
+		{"deny in if", ModeAsk, denyPush, "if true; then git push o; fi", Deny},
+		{"deny in loop", ModeAsk, denyPush, "for f in a; do git push o; done", Deny},
+		{"deny with VAR prefix", ModeAsk, denyPush, "FOO=x git push o", Deny},
+		{"deny with redirect", ModeAsk, denyPush, "git push o > out", Deny},
 		// all subcommands must be allowed
-		{"allow rule", ModeDefault, allowTest, "go test ./...", Allow},
-		{"allow rule no args", ModeDefault, allowTest, "go test", Allow},
-		{"allow rule does not match go testx", ModeDefault, allowTest, "go testx", Ask},
-		{"allow rule with VAR prefix", ModeDefault, allowTest, "FOO=x go test ./...", Allow},
-		{"allow + read-only", ModeDefault, allowTest, "go test ./... && git status", Allow},
-		{"allow + unknown asks", ModeDefault, allowTest, "go test ./... && rm -rf x", Ask},
-		{"VAR prefix removes read-only", ModeDefault, nil, "LD_PRELOAD=x ls", Ask},
-		{"VAR prefix does not make rm read-only", ModeDefault, nil, "FOO=x rm a", Ask},
-		{"ask rule beats read-only", ModeDefault, []Rules{{Ask: []string{"Bash(git log *)"}}}, "git log -1", Ask},
+		{"allow rule", ModeAsk, allowTest, "go test ./...", Allow},
+		{"allow rule no args", ModeAsk, allowTest, "go test", Allow},
+		{"allow rule does not match go testx", ModeAsk, allowTest, "go testx", Ask},
+		{"allow rule with VAR prefix", ModeAsk, allowTest, "FOO=x go test ./...", Allow},
+		{"allow + read-only", ModeAsk, allowTest, "go test ./... && git status", Allow},
+		{"allow + unknown asks", ModeAsk, allowTest, "go test ./... && rm -rf x", Ask},
+		{"VAR prefix removes read-only", ModeAsk, nil, "LD_PRELOAD=x ls", Ask},
+		{"VAR prefix does not make rm read-only", ModeAsk, nil, "FOO=x rm a", Ask},
+		{"ask rule beats read-only", ModeAsk, []Rules{{Ask: []string{"Bash(git log *)"}}}, "git log -1", Ask},
 		// bash rule normalization
-		{"git -C push denied", ModeDefault, allowGitDenyPush, "git -C . push", Deny},
-		{"quoted git push denied", ModeDefault, allowGitDenyPush, `"git" push`, Deny},
-		{"path git push denied", ModeDefault, allowGitDenyPush, "/usr/bin/git push", Deny},
-		{"git --bare push denied", ModeDefault, allowGitDenyPush, "git --bare push", Deny},
-		{"git -p push denied", ModeDefault, allowGitDenyPush, "git -p push", Deny},
-		{"git --no-optional-locks push denied", ModeDefault, allowGitDenyPush, "git --no-optional-locks push", Deny},
-		{"git --namespace x push denied", ModeDefault, allowGitDenyPush, "git --namespace x push", Deny},
-		{"git --exec-path=x push denied", ModeDefault, allowGitDenyPush, "git --exec-path=/x push", Deny},
-		{"path-qualified git not allowed by git *", ModeDefault, allowGitDenyPush, "./git status", Ask},
-		{"path-qualified rule still allows", ModeDefault, []Rules{{Allow: []string{"Bash(./git *)"}}}, "./git status", Allow},
-		{"command git push denied", ModeDefault, allowGitDenyPush, "command git push", Deny},
-		{"env VAR git push denied", ModeDefault, allowGitDenyPush, "env FOO=1 git push", Deny},
-		{"git global flags push denied", ModeDefault, allowGitDenyPush, "git -c k=v --no-pager --git-dir=/tmp/g --work-tree=. push", Deny},
-		{"git --git-dir= push denied", ModeDefault, allowGitDenyPush, "git --git-dir=.git push", Deny},
-		{"git -C status allowed by rule", ModeDefault, allowGitDenyPush, "git -C . status", Allow},
-		{"command -v not stripped", ModeDefault, []Rules{{Allow: []string{"Bash(git *)"}}}, "command -v git", Ask},
+		{"git -C push denied", ModeAsk, allowGitDenyPush, "git -C . push", Deny},
+		{"quoted git push denied", ModeAsk, allowGitDenyPush, `"git" push`, Deny},
+		{"path git push denied", ModeAsk, allowGitDenyPush, "/usr/bin/git push", Deny},
+		{"git --bare push denied", ModeAsk, allowGitDenyPush, "git --bare push", Deny},
+		{"git -p push denied", ModeAsk, allowGitDenyPush, "git -p push", Deny},
+		{"git --no-optional-locks push denied", ModeAsk, allowGitDenyPush, "git --no-optional-locks push", Deny},
+		{"git --namespace x push denied", ModeAsk, allowGitDenyPush, "git --namespace x push", Deny},
+		{"git --exec-path=x push denied", ModeAsk, allowGitDenyPush, "git --exec-path=/x push", Deny},
+		{"path-qualified git not allowed by git *", ModeAsk, allowGitDenyPush, "./git status", Ask},
+		{"path-qualified rule still allows", ModeAsk, []Rules{{Allow: []string{"Bash(./git *)"}}}, "./git status", Allow},
+		{"command git push denied", ModeAsk, allowGitDenyPush, "command git push", Deny},
+		{"env VAR git push denied", ModeAsk, allowGitDenyPush, "env FOO=1 git push", Deny},
+		{"git global flags push denied", ModeAsk, allowGitDenyPush, "git -c k=v --no-pager --git-dir=/tmp/g --work-tree=. push", Deny},
+		{"git --git-dir= push denied", ModeAsk, allowGitDenyPush, "git --git-dir=.git push", Deny},
+		{"git -C status allowed by rule", ModeAsk, allowGitDenyPush, "git -C . status", Allow},
+		{"command -v not stripped", ModeAsk, []Rules{{Allow: []string{"Bash(git *)"}}}, "command -v git", Ask},
 		// dynamic arguments, braces, ~user, unresolvable globs, --opt=path
-		{"echo $X asks", ModeDefault, nil, "echo $X", Ask},
-		{"echo quoted $X asks", ModeDefault, nil, `echo "a $X"`, Ask},
-		{"echo $(..) asks", ModeDefault, nil, "echo $(pwd)", Ask},
-		{"echo backticks asks", ModeDefault, nil, "echo `pwd`", Ask},
-		{"ls glob allowed", ModeDefault, nil, "ls *.go", Allow},
-		{"cat brace expansion asks", ModeDefault, nil, "cat {/etc/passwd,x}", Ask},
-		{"cat other user tilde asks", ModeDefault, nil, "cat ~edu/.ssh/x", Ask},
-		{"grep --file outside asks", ModeDefault, nil, "grep --file=/etc/x y", Ask},
-		{"grep --file outside denied", ModeDefault, []Rules{{Deny: []string{"Read(/etc/**)"}}}, "grep --file=/etc/x y", Deny},
-		{"grep --file inside allowed", ModeDefault, nil, "grep --file=ok.txt y", Allow},
-		{"grep --file ~user asks", ModeDefault, nil, "grep --file=~edu/.ssh/x y", Ask},
-		{"glob then dotdot asks", ModeDefault, nil, "cat */../*", Ask},
-		{"bad glob asks", ModeDefault, nil, "cat [", Ask},
+		{"echo $X asks", ModeAsk, nil, "echo $X", Ask},
+		{"echo quoted $X asks", ModeAsk, nil, `echo "a $X"`, Ask},
+		{"echo $(..) asks", ModeAsk, nil, "echo $(pwd)", Ask},
+		{"echo backticks asks", ModeAsk, nil, "echo `pwd`", Ask},
+		{"ls glob allowed", ModeAsk, nil, "ls *.go", Allow},
+		{"cat brace expansion asks", ModeAsk, nil, "cat {/etc/passwd,x}", Ask},
+		{"cat other user tilde asks", ModeAsk, nil, "cat ~edu/.ssh/x", Ask},
+		{"grep --file outside asks", ModeAsk, nil, "grep --file=/etc/x y", Ask},
+		{"grep --file outside denied", ModeAsk, []Rules{{Deny: []string{"Read(/etc/**)"}}}, "grep --file=/etc/x y", Deny},
+		{"grep --file inside allowed", ModeAsk, nil, "grep --file=ok.txt y", Allow},
+		{"grep --file ~user asks", ModeAsk, nil, "grep --file=~edu/.ssh/x y", Ask},
+		{"glob then dotdot asks", ModeAsk, nil, "cat */../*", Ask},
+		{"bad glob asks", ModeAsk, nil, "cat [", Ask},
 		// statements that are not plain commands are never read-only
-		{"export then ls", ModeDefault, nil, "export PATH=.:$PATH; ls", Ask},
-		{"declare then ls", ModeDefault, nil, "declare -x A=1; ls", Ask},
-		{"let then ls", ModeDefault, nil, "let a=1; ls", Ask},
-		{"assignment then ls", ModeDefault, nil, "PATH=.:$PATH; ls", Ask},
-		{"export allowed by rule", ModeDefault, []Rules{{Allow: []string{"Bash(export *)"}}}, "export A=1", Allow},
+		{"export then ls", ModeAsk, nil, "export PATH=.:$PATH; ls", Ask},
+		{"declare then ls", ModeAsk, nil, "declare -x A=1; ls", Ask},
+		{"let then ls", ModeAsk, nil, "let a=1; ls", Ask},
+		{"assignment then ls", ModeAsk, nil, "PATH=.:$PATH; ls", Ask},
+		{"export allowed by rule", ModeAsk, []Rules{{Allow: []string{"Bash(export *)"}}}, "export A=1", Allow},
 		// path-looking arguments of read-only commands
-		{"cat absolute outside", ModeDefault, nil, "cat /etc/passwd", Ask},
-		{"cat tilde", ModeDefault, nil, "cat ~/x", Ask},
-		{"cat dotdot", ModeDefault, nil, "cat ../x", Ask},
-		{"ls glob outside", ModeDefault, nil, "ls /etc/*", Ask},
-		{"cat absolute inside", ModeDefault, nil, "cat /work/a", Allow},
-		{"cat dotdot inside asks", ModeDefault, nil, "cat a/../b", Ask},
-		{"deny Read on ~/.ssh", ModeDefault, []Rules{{Deny: []string{"Read(~/.ssh/**)"}}}, "cat ~/.ssh/x", Deny},
-		{"deny Read on absolute", ModeDefault, []Rules{{Deny: []string{"Read(/etc/**)"}}}, "head -n1 /etc/shadow", Deny},
-		{"deny Read beats bypass", ModeBypass, []Rules{{Deny: []string{"Read(/etc/**)"}}}, "cat /etc/shadow", Deny},
-		{"outside path with allow rule", ModeDefault, []Rules{{Allow: []string{"Bash(cat /etc/hosts)"}}}, "cat /etc/hosts", Allow},
+		{"cat absolute outside", ModeAsk, nil, "cat /etc/passwd", Ask},
+		{"cat tilde", ModeAsk, nil, "cat ~/x", Ask},
+		{"cat dotdot", ModeAsk, nil, "cat ../x", Ask},
+		{"ls glob outside", ModeAsk, nil, "ls /etc/*", Ask},
+		{"cat absolute inside", ModeAsk, nil, "cat /work/a", Allow},
+		{"cat dotdot inside asks", ModeAsk, nil, "cat a/../b", Ask},
+		{"deny Read on ~/.ssh", ModeAsk, []Rules{{Deny: []string{"Read(~/.ssh/**)"}}}, "cat ~/.ssh/x", Deny},
+		{"deny Read on absolute", ModeAsk, []Rules{{Deny: []string{"Read(/etc/**)"}}}, "head -n1 /etc/shadow", Deny},
+		{"outside path with allow rule", ModeAsk, []Rules{{Allow: []string{"Bash(cat /etc/hosts)"}}}, "cat /etc/hosts", Allow},
 		// read-only list
-		{"ls | wc", ModeDefault, nil, "ls | wc -l", Allow},
-		{"git status", ModeDefault, nil, "git status", Allow},
-		{"git branch", ModeDefault, nil, "git branch", Allow},
-		{"git branch -D", ModeDefault, nil, "git branch -D x", Ask},
-		{"git rev-parse", ModeDefault, nil, "git rev-parse HEAD", Allow},
-		{"git diff --output", ModeDefault, nil, "git diff --output=x", Ask},
-		{"git diff --ext-diff", ModeDefault, nil, "git diff --ext-diff", Ask},
-		{"git log --textconv", ModeDefault, nil, "git log -p --textconv", Ask},
-		{"git show abbreviated --textc", ModeDefault, nil, "git show --textc", Ask},
-		{"git diff --no-ext-diff stays read-only", ModeDefault, nil, "git diff --no-ext-diff", Allow},
+		{"ls | wc", ModeAsk, nil, "ls | wc -l", Allow},
+		{"git status", ModeAsk, nil, "git status", Allow},
+		{"git branch", ModeAsk, nil, "git branch", Allow},
+		{"git branch -D", ModeAsk, nil, "git branch -D x", Ask},
+		{"git rev-parse", ModeAsk, nil, "git rev-parse HEAD", Allow},
+		{"git diff --output", ModeAsk, nil, "git diff --output=x", Ask},
+		{"git diff --ext-diff", ModeAsk, nil, "git diff --ext-diff", Ask},
+		{"git log --textconv", ModeAsk, nil, "git log -p --textconv", Ask},
+		{"git show abbreviated --textc", ModeAsk, nil, "git show --textc", Ask},
+		{"git diff --no-ext-diff stays read-only", ModeAsk, nil, "git diff --no-ext-diff", Allow},
 		// cd is read-only for one literal target, checked as a path
-		{"cd inside then grep", ModeDefault, nil, "cd sub && grep -n x f", Allow},
-		{"cd outside then cat asks", ModeDefault, nil, "cd /etc && cat passwd", Ask},
-		{"cd dotdot asks", ModeDefault, nil, "cd .. && ls", Ask},
-		{"cd alone asks", ModeDefault, nil, "cd", Ask},
-		{"cd dash asks", ModeDefault, nil, "cd -", Ask},
-		{"cd tilde asks", ModeDefault, nil, "cd ~", Ask},
-		{"cd option asks", ModeDefault, nil, "cd -P sub", Ask},
-		{"cd dynamic asks", ModeDefault, nil, "cd $D", Ask},
-		{"cd two args asks", ModeDefault, nil, "cd sub other", Ask},
-		{"cd with CDPATH prefix asks", ModeDefault, nil, "CDPATH=/etc cd sub", Ask},
-		{"cd deny Read", ModeDefault, []Rules{{Deny: []string{"Read(secret/**)"}}}, "cd secret && cat key", Deny},
+		{"cd inside then grep", ModeAsk, nil, "cd sub && grep -n x f", Allow},
+		{"cd outside then cat asks", ModeAsk, nil, "cd /etc && cat passwd", Ask},
+		{"cd dotdot asks", ModeAsk, nil, "cd .. && ls", Ask},
+		{"cd alone asks", ModeAsk, nil, "cd", Ask},
+		{"cd dash asks", ModeAsk, nil, "cd -", Ask},
+		{"cd tilde asks", ModeAsk, nil, "cd ~", Ask},
+		{"cd option asks", ModeAsk, nil, "cd -P sub", Ask},
+		{"cd dynamic asks", ModeAsk, nil, "cd $D", Ask},
+		{"cd two args asks", ModeAsk, nil, "cd sub other", Ask},
+		{"cd with CDPATH prefix asks", ModeAsk, nil, "CDPATH=/etc cd sub", Ask},
+		{"cd deny Read", ModeAsk, []Rules{{Deny: []string{"Read(secret/**)"}}}, "cd secret && cat key", Deny},
 		{"cd plan mode inside allowed", ModePlan, nil, "cd sub && ls", Allow},
-		{"bypass dynamic write redirect asks", ModeBypass, nil, `echo x > "$D/x"`, Ask},
-		{"bypass other-user tilde write redirect asks", ModeBypass, nil, "echo x > ~other/x", Ask},
-		{"bypass literal write redirect allowed", ModeBypass, nil, "echo x > out.txt", Allow},
-		{"bypass dynamic write redirect deny wins", ModeBypass, []Rules{{Deny: []string{"Bash(echo *)"}}}, `echo x > "$D/x"`, Deny},
-		{"git -C", ModeDefault, nil, "git -C d status", Ask},
-		{"git push", ModeDefault, nil, "git push", Ask},
-		{"find", ModeDefault, nil, "find . -name '*.go'", Allow},
-		{"find -delete", ModeDefault, nil, "find . -delete", Ask},
-		{"find -exec", ModeDefault, nil, `find . -exec rm {} \;`, Ask},
-		{"find dynamic arg", ModeDefault, nil, "find . $X", Ask},
-		{"rg", ModeDefault, nil, "rg foo", Allow},
-		{"rg --pre", ModeDefault, nil, "rg --pre=cmd foo", Ask},
-		{"tree", ModeDefault, nil, "tree -L 2", Allow},
-		{"tree -o", ModeDefault, nil, "tree -o out", Ask},
-		{"go version", ModeDefault, nil, "go version", Allow},
-		{"go list", ModeDefault, nil, "go list ./...", Allow},
-		{"go env", ModeDefault, nil, "go env GOPATH", Allow},
-		{"go env -w", ModeDefault, nil, "go env -w X=1", Ask},
-		{"go build asks", ModeDefault, nil, "go build ./...", Ask},
-		{"cat", ModeDefault, nil, "cat a b", Allow},
-		{"dynamic command name", ModeDefault, nil, `"$CMD" x`, Ask},
-		{"absolute path command", ModeDefault, nil, "/bin/ls", Ask},
+		{"dynamic write redirect asks", ModeAsk, nil, `echo x > "$D/x"`, Ask},
+		{"other-user tilde write redirect asks", ModeAsk, nil, "echo x > ~other/x", Ask},
+		{"dynamic write redirect deny wins", ModeAsk, []Rules{{Deny: []string{"Bash(echo *)"}}}, `echo x > "$D/x"`, Deny},
+		{"git -C", ModeAsk, nil, "git -C d status", Ask},
+		{"git push", ModeAsk, nil, "git push", Ask},
+		{"find", ModeAsk, nil, "find . -name '*.go'", Allow},
+		{"find -delete", ModeAsk, nil, "find . -delete", Ask},
+		{"find -exec", ModeAsk, nil, `find . -exec rm {} \;`, Ask},
+		{"find dynamic arg", ModeAsk, nil, "find . $X", Ask},
+		{"rg", ModeAsk, nil, "rg foo", Allow},
+		{"rg --pre", ModeAsk, nil, "rg --pre=cmd foo", Ask},
+		{"tree", ModeAsk, nil, "tree -L 2", Allow},
+		{"tree -o", ModeAsk, nil, "tree -o out", Ask},
+		{"go version", ModeAsk, nil, "go version", Allow},
+		{"go list", ModeAsk, nil, "go list ./...", Allow},
+		{"go env", ModeAsk, nil, "go env GOPATH", Allow},
+		{"go env -w", ModeAsk, nil, "go env -w X=1", Ask},
+		{"go build asks", ModeAsk, nil, "go build ./...", Ask},
+		{"cat", ModeAsk, nil, "cat a b", Allow},
+		{"dynamic command name", ModeAsk, nil, `"$CMD" x`, Ask},
+		{"absolute path command", ModeAsk, nil, "/bin/ls", Ask},
 		// redirections
-		{"write redirect", ModeDefault, nil, "ls > out.txt", Ask},
-		{"append redirect", ModeDefault, nil, "cat a >> b", Ask},
-		{"redirect only", ModeDefault, nil, "> out.txt", Ask},
-		{"redirect on subshell", ModeDefault, nil, "(ls) > out.txt", Ask},
-		{"redirect to /dev/null", ModeDefault, nil, "ls 2>/dev/null", Allow},
-		{"fd dup", ModeDefault, nil, "ls 2>&1", Allow},
-		{"input redirect", ModeDefault, nil, "wc -l < a", Allow},
-		{"allow echo + redirect to protected asks", ModeDefault, allowEcho, "echo x > .torno/config.toml", Ask},
-		{"allow echo + append to protected asks", ModeAcceptEdits, allowEcho, "echo x >> .torno/config.toml", Ask},
-		{"allow echo + redirect outside asks", ModeAcceptEdits, allowEcho, "echo x > /etc/passwd", Ask},
-		{"allow echo + redirect dynamic asks", ModeAcceptEdits, allowEcho, "echo x > $OUT", Ask},
-		{"allow echo + redirect inside acceptEdits allowed", ModeAcceptEdits, allowEcho, "echo x > out.txt", Allow},
-		{"allow echo + redirect to /dev/null allowed", ModeDefault, allowEcho, "echo x > /dev/null", Allow},
-		{"allow echo + deny Write wins", ModeDefault, []Rules{{Allow: []string{"Bash(echo *)"}, Deny: []string{"Write(.env)"}}}, "echo x > .env", Deny},
-		{"allow echo + subshell redirect to protected asks", ModeAcceptEdits, allowEcho, "(echo x) > .torno/config.toml", Ask},
+		{"write redirect", ModeAsk, nil, "ls > out.txt", Ask},
+		{"append redirect", ModeAsk, nil, "cat a >> b", Ask},
+		{"redirect only", ModeAsk, nil, "> out.txt", Ask},
+		{"redirect on subshell", ModeAsk, nil, "(ls) > out.txt", Ask},
+		{"redirect to /dev/null", ModeAsk, nil, "ls 2>/dev/null", Allow},
+		{"fd dup", ModeAsk, nil, "ls 2>&1", Allow},
+		{"input redirect", ModeAsk, nil, "wc -l < a", Allow},
+		{"allow echo + redirect to protected asks", ModeAsk, allowEcho, "echo x > .torno/config.toml", Ask},
+		{"allow echo + append to protected asks", ModeAsk, allowEcho, "echo x >> .torno/config.toml", Ask},
+		{"allow echo + redirect outside asks", ModeAsk, allowEcho, "echo x > /etc/passwd", Ask},
+		{"allow echo + redirect dynamic asks", ModeAsk, allowEcho, "echo x > $OUT", Ask},
+		{"allow echo + redirect to /dev/null allowed", ModeAsk, allowEcho, "echo x > /dev/null", Allow},
+		{"allow echo + deny Write wins", ModeAsk, []Rules{{Allow: []string{"Bash(echo *)"}, Deny: []string{"Write(.env)"}}}, "echo x > .env", Deny},
+		{"allow echo + subshell redirect to protected asks", ModeEdit, allowEcho, "(echo x) > .torno/config.toml", Ask},
 		// shell word unescaping
-		{"escaped absolute path asks", ModeDefault, nil, `cat \/etc\/passwd`, Ask},
-		{"escaped deny Read", ModeDefault, []Rules{{Deny: []string{"Read(.env)"}}}, `cat \.env`, Deny},
-		{"dquote keeps other backslashes", ModeDefault, []Rules{{Deny: []string{"Read(.env)"}}}, `cat ".\env"`, Allow},
-		{"escaped redirect to protected not allowed", ModeAcceptEdits, allowTest, `go test > \.git/hooks/x`, Ask},
-		{"escaped redirect to protected in bypass asks", ModeBypass, nil, `echo x > \.git/hooks/pre-commit`, Ask},
-		{"escaped append outside asks", ModeAcceptEdits, allowEcho, `echo x >> \/home/x/.bashrc`, Ask},
-		{"escaped git push denied in bypass", ModeBypass, denyPush, `g\it push`, Deny},
-		{"escaped newline joins word", ModeBypass, denyPush, "gi\\\nt push", Deny},
-		{"dollar-quote is not read-only", ModeDefault, nil, `echo $'\x41'`, Ask},
-		{"dollar-dquote is not read-only", ModeDefault, nil, `echo $"a"`, Ask},
-		{"file -f path not read-only", ModeDefault, nil, "file -f/etc/passwd", Ask},
-		{"file -f./ path not read-only", ModeDefault, nil, "file -f./x", Ask},
-		{"file -f~/ path not read-only", ModeDefault, nil, "file -f~/x", Ask},
-		{"short option with plain value stays read-only", ModeDefault, nil, "head -n5 a", Allow},
+		{"escaped absolute path asks", ModeAsk, nil, `cat \/etc\/passwd`, Ask},
+		{"escaped deny Read", ModeAsk, []Rules{{Deny: []string{"Read(.env)"}}}, `cat \.env`, Deny},
+		{"dquote keeps other backslashes", ModeAsk, []Rules{{Deny: []string{"Read(.env)"}}}, `cat ".\env"`, Allow},
+		{"escaped redirect to protected not allowed", ModeEdit, allowTest, `go test > \.git/hooks/x`, Ask},
+		{"escaped redirect to protected asks", ModeAsk, nil, `echo x > \.git/hooks/pre-commit`, Ask},
+		{"escaped append outside asks", ModeEdit, allowEcho, `echo x >> \/home/x/.bashrc`, Ask},
+		{"escaped git push denied", ModeAsk, denyPush, `g\it push`, Deny},
+		{"escaped newline joins word", ModeAsk, denyPush, "gi\\\nt push", Deny},
+		{"dollar-quote is not read-only", ModeAsk, nil, `echo $'\x41'`, Ask},
+		{"dollar-dquote is not read-only", ModeAsk, nil, `echo $"a"`, Ask},
+		{"file -f path not read-only", ModeAsk, nil, "file -f/etc/passwd", Ask},
+		{"file -f./ path not read-only", ModeAsk, nil, "file -f./x", Ask},
+		{"file -f~/ path not read-only", ModeAsk, nil, "file -f~/x", Ask},
+		{"short option with plain value stays read-only", ModeAsk, nil, "head -n5 a", Allow},
 		// input redirects
-		{"input redirect outside asks", ModeDefault, nil, "cat < /etc/passwd", Ask},
+		{"input redirect outside asks", ModeAsk, nil, "cat < /etc/passwd", Ask},
 		{"input redirect outside in plan not allowed", ModePlan, nil, "cat < /etc/passwd", Ask},
 		{"input redirect inside in plan allowed", ModePlan, nil, "cat < a", Allow},
-		{"fd input redirect outside asks", ModeDefault, nil, "head -c 100 0</etc/hostname", Ask},
-		{"input redirect beats allow rule", ModeDefault, allowTest, "go test < /etc/passwd", Ask},
-		{"input redirect inside with allow rule", ModeDefault, allowTest, "go test < a", Allow},
-		{"input redirect deny Read", ModeDefault, []Rules{{Deny: []string{"Read(.env)"}}}, "go test < .env", Deny},
-		{"input redirect deny Read beats bypass", ModeBypass, []Rules{{Deny: []string{"Read(.env)"}}}, "echo < .env", Deny},
-		{"input redirect dynamic asks", ModeDefault, nil, "cat < $F", Ask},
-		{"input redirect dynamic bypass allowed", ModeBypass, nil, "cat < $F", Allow},
-		{"read-write redirect deny Read", ModeBypass, []Rules{{Deny: []string{"Read(/etc/**)"}}}, "cat <> /etc/x", Deny},
-		{"read-write redirect protected asks", ModeBypass, nil, "cat <> .git/x", Ask},
-		{"input redirect on subshell outside asks", ModeDefault, nil, "(cat) < /etc/passwd", Ask},
-		{"input redirect on subshell inside allowed", ModeDefault, nil, "(cat) < a", Allow},
-		{"heredoc is not a file read", ModeDefault, nil, "cat <<EOF\nx\nEOF", Allow},
+		{"fd input redirect outside asks", ModeAsk, nil, "head -c 100 0</etc/hostname", Ask},
+		{"input redirect beats allow rule", ModeAsk, allowTest, "go test < /etc/passwd", Ask},
+		{"input redirect inside with allow rule", ModeAsk, allowTest, "go test < a", Allow},
+		{"input redirect deny Read", ModeAsk, []Rules{{Deny: []string{"Read(.env)"}}}, "go test < .env", Deny},
+		{"input redirect deny Read wins", ModeAsk, []Rules{{Deny: []string{"Read(.env)"}}}, "echo < .env", Deny},
+		{"input redirect dynamic asks", ModeAsk, nil, "cat < $F", Ask},
+		{"read-write redirect deny Read", ModeAsk, []Rules{{Deny: []string{"Read(/etc/**)"}}}, "cat <> /etc/x", Deny},
+		{"read-write redirect protected asks", ModeAsk, nil, "cat <> .git/x", Ask},
+		{"input redirect on subshell outside asks", ModeAsk, nil, "(cat) < /etc/passwd", Ask},
+		{"input redirect on subshell inside allowed", ModeAsk, nil, "(cat) < a", Allow},
+		{"heredoc is not a file read", ModeAsk, nil, "cat <<EOF\nx\nEOF", Allow},
 		// limits and failures
-		{"sh -c not looked into", ModeDefault, nil, `sh -c "git push"`, Ask},
-		{"parse error", ModeDefault, nil, "echo (", Ask},
-		{"parse error still hits deny", ModeDefault, []Rules{{Deny: []string{"Bash(*)"}}}, "echo (", Deny},
-		{"empty command", ModeDefault, nil, "", Ask},
+		{"sh -c not looked into", ModeAsk, nil, `sh -c "git push"`, Ask},
+		{"parse error", ModeAsk, nil, "echo (", Ask},
+		{"parse error still hits deny", ModeAsk, []Rules{{Deny: []string{"Bash(*)"}}}, "echo (", Deny},
+		{"empty command", ModeAsk, nil, "", Ask},
+		// file operations are decided like any other non-read-only command
+		{"rm asks", ModeAsk, nil, "rm x", Ask},
+		{"mkdir asks", ModeAsk, nil, "mkdir d", Ask},
+		{"mv asks", ModeAsk, nil, "mv a b", Ask},
+		{"rm allowed by rule", ModeAsk, []Rules{{Allow: []string{"Bash(rm *)"}}}, "rm x", Allow},
+		{"rm denied by rule", ModeAsk, []Rules{{Deny: []string{"Bash(rm *)"}}}, "rm x", Deny},
 		// modes
 		{"plan read-only bash", ModePlan, nil, "ls | wc -l", Allow},
 		{"plan non read-only", ModePlan, nil, "ls && rm x", Deny},
 		{"plan ignores allow rule", ModePlan, allowTest, "go test ./...", Deny},
-		{"bypass allows", ModeBypass, nil, "rm x", Allow},
-		{"bypass honours deny", ModeBypass, denyPush, "ls && git push o", Deny},
+		{"deny honoured in a compound command", ModeAsk, denyPush, "ls && git push o", Deny},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -312,7 +312,7 @@ func TestGitBranchReadOnly(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			c, err := New(ModeDefault, false, registry(t), cwd)
+			c, err := New(ModeAsk, false, registry(t), cwd)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -351,7 +351,7 @@ func TestGitLsFilesReadOnly(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			c, err := New(ModeDefault, false, registry(t), cwd)
+			c, err := New(ModeAsk, false, registry(t), cwd)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -392,7 +392,7 @@ func TestGitHistoryReadOnly(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			c, err := New(ModeDefault, false, registry(t), cwd)
+			c, err := New(ModeAsk, false, registry(t), cwd)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -418,14 +418,14 @@ func TestDotDotAfterSymlinkAsks(t *testing.T) {
 		cmd    string
 		want   Kind
 	}{
-		{"cat dotdot after symlink to outside asks", ModeDefault, nil, "cat link/../secret", Ask},
-		{"cat dotdot after symlink to non-existent outside asks", ModeDefault, nil, "cat link/../missing", Ask},
-		{"cat dotdot inside dir asks", ModeDefault, nil, "cat sub/../b", Ask},
-		{"cd dotdot after symlink asks", ModeDefault, nil, "cd link/.. && cat secret", Ask},
-		{"read redirect dotdot after symlink asks", ModeDefault, nil, "cat < link/../secret", Ask},
-		{"write redirect dotdot after symlink asks in acceptEdits", ModeAcceptEdits, allowEcho, "echo x > link/../secret", Ask},
-		{"deny on resolved target after symlink and dotdot wins", ModeDefault, denyOut, "cat link/../secret", Deny},
-		{"deny on non-existent resolved target after symlink and dotdot wins", ModeDefault, denyOut, "cat link/../missing", Deny},
+		{"cat dotdot after symlink to outside asks", ModeAsk, nil, "cat link/../secret", Ask},
+		{"cat dotdot after symlink to non-existent outside asks", ModeAsk, nil, "cat link/../missing", Ask},
+		{"cat dotdot inside dir asks", ModeAsk, nil, "cat sub/../b", Ask},
+		{"cd dotdot after symlink asks", ModeAsk, nil, "cd link/.. && cat secret", Ask},
+		{"read redirect dotdot after symlink asks", ModeAsk, nil, "cat < link/../secret", Ask},
+		{"write redirect dotdot after symlink asks", ModeEdit, allowEcho, "echo x > link/../secret", Ask},
+		{"deny on resolved target after symlink and dotdot wins", ModeAsk, denyOut, "cat link/../secret", Deny},
+		{"deny on non-existent resolved target after symlink and dotdot wins", ModeAsk, denyOut, "cat link/../missing", Deny},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -478,7 +478,7 @@ func TestBracketGlobInReadOnlyArgAsks(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			c, err := New(ModeDefault, false, registry(t), cwd, tc.layers...)
+			c, err := New(ModeAsk, false, registry(t), cwd, tc.layers...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -505,7 +505,7 @@ func TestShCWithAllowStillAsks(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.cmd, func(t *testing.T) {
-			c, err := New(ModeDefault, false, registry(t), t.TempDir(), rules...)
+			c, err := New(ModeAsk, false, registry(t), t.TempDir(), rules...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -530,7 +530,7 @@ func TestFindDeleteWithAllowAsks(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.cmd, func(t *testing.T) {
-			c, err := New(ModeDefault, false, registry(t), t.TempDir(), rules...)
+			c, err := New(ModeAsk, false, registry(t), t.TempDir(), rules...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -565,7 +565,7 @@ func TestNiceRmWithAllowChecksInner(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			c, err := New(ModeDefault, false, registry(t), cwd, tc.layers...)
+			c, err := New(ModeAsk, false, registry(t), cwd, tc.layers...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -598,7 +598,7 @@ func TestInnerDenyWinsOverWrapperAllow(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.cmd, func(t *testing.T) {
-			c, err := New(ModeDefault, false, registry(t), cwd, rules...)
+			c, err := New(ModeAsk, false, registry(t), cwd, rules...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -622,15 +622,15 @@ func TestWrappedLnThenReadAsks(t *testing.T) {
 		cmd  string
 		want Kind
 	}{
-		{"direct ln then cat asks", ModeDefault, "ln -s /etc x && cat x/passwd", Ask},
-		{"nice ln then cat asks", ModeDefault, "nice ln -s /etc x && cat x/passwd", Ask},
-		{"env ln then cat asks", ModeDefault, "env ln -s /etc x; cat x/passwd", Ask},
-		{"command ln then cat asks", ModeDefault, "command ln -s /etc x && cat x/passwd", Ask},
-		{"timeout ln then cat asks", ModeDefault, "timeout 5 ln -s /etc x && cat x/passwd", Ask},
-		{"nice ln then cd asks", ModeDefault, "nice ln -s /etc x && cd x && cat passwd", Ask},
-		{"nice ln then write redirect asks", ModeAcceptEdits, "nice ln -s /etc x && echo y > x/passwd", Ask},
-		{"nice ln alone allowed", ModeDefault, "nice ln -s a b", Allow},
-		{"nice ln then denied read still denies", ModeDefault, "nice ln -s /etc x && cat .env", Deny},
+		{"direct ln then cat asks", ModeAsk, "ln -s /etc x && cat x/passwd", Ask},
+		{"nice ln then cat asks", ModeAsk, "nice ln -s /etc x && cat x/passwd", Ask},
+		{"env ln then cat asks", ModeAsk, "env ln -s /etc x; cat x/passwd", Ask},
+		{"command ln then cat asks", ModeAsk, "command ln -s /etc x && cat x/passwd", Ask},
+		{"timeout ln then cat asks", ModeAsk, "timeout 5 ln -s /etc x && cat x/passwd", Ask},
+		{"nice ln then cd asks", ModeAsk, "nice ln -s /etc x && cd x && cat passwd", Ask},
+		{"nice ln then write redirect asks", ModeEdit, "nice ln -s /etc x && echo y > x/passwd", Ask},
+		{"nice ln alone allowed", ModeAsk, "nice ln -s a b", Allow},
+		{"nice ln then denied read still denies", ModeAsk, "nice ln -s /etc x && cat .env", Deny},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

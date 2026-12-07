@@ -20,11 +20,11 @@ func TestRulesOnResolvedPaths(t *testing.T) {
 		path  string
 		want  Kind
 	}{
-		{"edit allowed on a real file", ModeDefault, []Rules{allowSrc}, "edit", "src/real.go", Allow},
-		{"edit allow does not follow a link outside", ModeDefault, []Rules{allowSrc}, "edit", "src/x", Ask},
-		{"read allow does not follow a link outside", ModeDefault, []Rules{allowSrc}, "read", "src/x", Ask},
-		{"deny on the target holds through a link", ModeDefault, []Rules{allowSrc, denyOut}, "edit", "src/x", Deny},
-		{"deny on the target holds in bypass", ModeBypass, []Rules{denyOut}, "edit", "src/x", Deny},
+		{"edit allowed on a real file", ModeAsk, []Rules{allowSrc}, "edit", "src/real.go", Allow},
+		{"edit allow does not follow a link outside", ModeAsk, []Rules{allowSrc}, "edit", "src/x", Ask},
+		{"read allow does not follow a link outside", ModeAsk, []Rules{allowSrc}, "read", "src/x", Ask},
+		{"deny on the target holds through a link", ModeAsk, []Rules{allowSrc, denyOut}, "edit", "src/x", Deny},
+		{"deny on the target holds through a link", ModeAsk, []Rules{denyOut}, "edit", "src/x", Deny},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -58,7 +58,7 @@ func TestRulesWithRootUnderSymlink(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			c, err := New(ModeDefault, false, registry(t), link, rules)
+			c, err := New(ModeAsk, false, registry(t), link, rules)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -93,7 +93,7 @@ func TestBashWrappedRules(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.cmd, func(t *testing.T) {
-			c, err := New(ModeDefault, false, registry(t), t.TempDir(), rules)
+			c, err := New(ModeAsk, false, registry(t), t.TempDir(), rules)
 			if err != nil {
 				t.Fatal(err)
 			}

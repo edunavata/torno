@@ -25,11 +25,11 @@ func TestCheckAfterCd(t *testing.T) {
 		cmd    string
 		want   Kind
 	}{
-		{"read through symlink in cd target asks", ModeDefault, nil, "cd sub && cat link", Ask},
-		{"write through symlink in cd target asks", ModeAcceptEdits, allowEcho, "cd sub && echo x > link", Ask},
-		{"read through symlink after subshell cd asks", ModeDefault, nil, "(cd sub); cat link", Ask},
-		{"path scoped deny Read in cd target", ModeDefault, []Rules{{Deny: []string{"Read(secret/*.pem)"}}}, "cd secret && cat a.pem", Deny},
-		{"plain file after subshell cd allowed", ModeDefault, nil, "(cd sub) && cat x", Allow},
+		{"read through symlink in cd target asks", ModeAsk, nil, "cd sub && cat link", Ask},
+		{"write through symlink in cd target asks", ModeEdit, allowEcho, "cd sub && echo x > link", Ask},
+		{"read through symlink after subshell cd asks", ModeAsk, nil, "(cd sub); cat link", Ask},
+		{"path scoped deny Read in cd target", ModeAsk, []Rules{{Deny: []string{"Read(secret/*.pem)"}}}, "cd secret && cat a.pem", Deny},
+		{"plain file after subshell cd allowed", ModeAsk, nil, "(cd sub) && cat x", Allow},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -108,7 +108,7 @@ func TestCheckSymlinks(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			c, err := New(ModeAcceptEdits, false, registry(t), cwd)
+			c, err := New(ModeEdit, false, registry(t), cwd)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -142,7 +142,7 @@ func TestRelativeRulesNormalized(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			c, err := New(ModeDefault, false, registry(t), root, rules...)
+			c, err := New(ModeAsk, false, registry(t), root, rules...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -185,7 +185,7 @@ func TestBashReadOnlyThroughSymlink(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			c, err := New(ModeDefault, false, registry(t), cwd, tc.rules...)
+			c, err := New(ModeAsk, false, registry(t), cwd, tc.rules...)
 			if err != nil {
 				t.Fatal(err)
 			}

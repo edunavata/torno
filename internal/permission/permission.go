@@ -16,14 +16,10 @@ import (
 // Mode sets the default behaviour for calls no rule matches.
 type Mode string
 
+// The profiles of the permission model v2 (D-030): plan, ask and edit. They
+// name an approval policy; the sandbox that goes with it is a separate
+// capability the caller reports to New.
 const (
-	ModeDefault     Mode = "default"     // prompt before edits and non-read-only calls
-	ModeAcceptEdits Mode = "acceptEdits" // edit, write, and the file operations of bash run without prompting
-	ModeBypass      Mode = "bypass"      // everything allowed; containers only
-
-	// The profiles of the permission model v2 (D-030): plan, ask and edit. They
-	// name an approval policy; the sandbox that goes with it is a separate
-	// capability the caller reports to New. The old modes above still work.
 	ModePlan Mode = "plan" // read-only: anything else is denied
 	ModeAsk  Mode = "ask"  // the default: edits ask, read-only calls run
 	ModeEdit Mode = "edit" // edits run inside the working directory
@@ -43,11 +39,10 @@ func ParseMode(s string) (Mode, error) {
 }
 
 // validMode reports whether mode is one New understands: the three profiles of
-// the permission model v2 plus the old modes, which still run unchanged until
-// T134 deletes them. ParseMode is the user-facing check and rejects those.
+// the permission model v2.
 func validMode(mode Mode) bool {
 	switch mode {
-	case "", ModeDefault, ModeAcceptEdits, ModeBypass, ModePlan, ModeAsk, ModeEdit:
+	case "", ModePlan, ModeAsk, ModeEdit:
 		return true
 	}
 	return false
@@ -264,9 +259,9 @@ func (c *Checker) Check(call llm.ToolCall) Decision {
 		return c.checkBashSandboxed(key)
 	}
 	// A profile whose sandbox does not auto-allow the call falls back to the ask
-	// profile's bash rules (today's default mode); the copy carries that mode into
-	// the path checks, which ask c.mode what to do. Profile plan is left alone so
-	// its read-only deny still applies.
+	// profile's bash rules; the copy carries that mode into the path checks, which
+	// ask c.mode what to do. Profile plan is left alone so its read-only deny still
+	// applies.
 	bc := c
 	if m := c.bashMode(); m != c.mode {
 		cp := *c
@@ -282,11 +277,8 @@ func (c *Checker) Check(call llm.ToolCall) Decision {
 	// reaches the path arguments of a read-only command: a symlink mv, cp or ln put
 	// in place is not there at check time, so we cannot decide it.
 	afterLink := false
-	// afterCd: an earlier cd may have changed the shell's working directory, so a
-	// later file operation asks. Direct literal cd targets also add bases below.
-	afterCd := false
 	for _, s := range subcommands(key) {
-		d := bc.checkSubcommand(s, bases, afterLink, afterCd)
+		d := bc.checkSubcommand(s, bases, afterLink)
 		// A write redirect names the edit where the command's own plain mode
 		// default ("no rule allows this call") does not, so it replaces that
 		// default when the two ask alike: `echo x > f` asks for the write.
@@ -311,9 +303,6 @@ func (c *Checker) Check(call llm.ToolCall) Decision {
 		if s.cd && !afterLink {
 			bases = append(bases, bc.cdDirs(s.args[0], bases)...)
 		}
-		if stateChangingCommand(s) == "cd" {
-			afterCd = true
-		}
 	}
 	return out
 }
@@ -326,12 +315,12 @@ func (c *Checker) autoBash() bool {
 }
 
 // bashMode is the mode that decides a bash call the sandbox does not
-// auto-allow: the ask profile's rules, which are today's default mode. Profile
-// plan keeps its own mode so its read-only deny still applies.
+// auto-allow: the ask profile's rules. Profile plan keeps its own mode so its
+// read-only deny still applies.
 func (c *Checker) bashMode() Mode {
 	switch c.mode {
 	case ModeAsk, ModeEdit:
-		return ModeDefault
+		return ModeAsk
 	}
 	return c.mode
 }
@@ -368,29 +357,26 @@ func (c *Checker) decideBashSandboxed(s subcommand) Decision {
 	return Decision{Kind: Allow, Reason: reasonSandbox}
 }
 
-func (c *Checker) checkSubcommand(s subcommand, bases []string, afterLink, afterCd bool) Decision {
+func (c *Checker) checkSubcommand(s subcommand, bases []string, afterLink bool) Decision {
 	d := c.decideBash(s)
 	if s.readOnly {
 		d = c.checkPaths(d, s.args, s.complexArgs, bases, afterLink)
-	}
-	if op, ok := fileOp(s); ok {
-		d = c.checkFileOp(d, s, op, bases, afterLink, afterCd)
 	}
 	if d.Kind == Deny {
 		return d.withSubcommand(s.text)
 	}
 	d = c.gitGoAddDir(d, s, bases)
 	// Commands that follow symlinks can read a file the check never saw when
-	// they touch an --add-dir. Bypass stays as it is: a container opt-in.
-	if c.mode != ModeBypass && s.readOnly && d.Kind == Allow &&
+	// they touch an --add-dir.
+	if s.readOnly && d.Kind == Allow &&
 		c.touchesAddDir(s, bases) && followsSymlinks(s) {
 		d = Decision{Kind: Ask, Reason: reasonFollow}
 	}
-	if s.opaque && d.Kind == Allow && c.mode != ModeBypass {
+	if s.opaque && d.Kind == Allow {
 		d = Decision{Kind: Ask, Reason: "command cannot be checked statically"}
 	}
-	if s.inner != nil && c.mode != ModeBypass {
-		innerD := c.checkSubcommand(*s.inner, bases, afterLink, afterCd)
+	if s.inner != nil {
+		innerD := c.checkSubcommand(*s.inner, bases, afterLink)
 		if innerD.Kind == Deny || (d.Kind == Allow && innerD.Kind != Allow) {
 			d = innerD
 		}
@@ -440,156 +426,24 @@ func bashRuleKeys(s subcommand) (allowKey string, keys []string) {
 // decideRedirect decides a redirect target (name is "read" or "write") like the
 // matching tool.
 func (c *Checker) decideRedirect(name string, r redirectTarget, bases []string, afterLink bool) Decision {
-	return c.decideTarget(name, r, bases, false, afterLink)
-}
-
-// decideFileArg decides one path argument of a bash file operation: like the
-// target of a write, but a glob matching nothing asks too, because the shell
-// decides at run time whether it removes the pattern itself or the files.
-func (c *Checker) decideFileArg(r string, bases []string) Decision {
-	return c.decideTarget("write", redirectTarget{path: r}, bases, true, false)
-}
-
-// decideFileArgWithBashAllow lets an explicit Bash allow replace only the
-// default-mode ask for an otherwise plain in-root write path. Path rules,
-// protected paths, and the working-directory boundary still take precedence.
-func (c *Checker) decideFileArgWithBashAllow(r string, bases []string, explicitBashAllow bool) Decision {
-	if !explicitBashAllow || !plainPath(r) {
-		return c.decideFileArg(r, bases)
-	}
-	out := Decision{Kind: Allow}
-	for _, base := range bases {
-		d := c.decideTargetIn("write", redirectTarget{path: r}, base, true, false)
-		if modeDefault(d) {
-			d = Decision{Kind: Allow, Reason: "explicit Bash allow"}
-		}
-		out = stronger(out, d)
-	}
-	return out
-}
-
-// checkFileOp folds the decision for a bash file operation into d: the command
-// writes every path it is given, so those paths decide it, and the mode default
-// of the bash command itself does not apply to them (rm in acceptEdits is
-// allowed like the write it is).
-//
-// The automatic allowance is deliberately narrow. It is only granted to a
-// plain operation (see plainFileOp): a bare command word, plain literal paths,
-// no recursive or dereferencing flag, and no earlier command of the line that
-// may have changed what a path means (ln, mv, cp, cd). An explicit Bash allow
-// keeps its normal effect. In either case, paths are still decided first, so a
-// protected path or one outside the working directory keeps its own reason,
-// and a deny rule still wins. Bypass mode is not narrowed: it is not a security
-// decision, only a container opt-in.
-func (c *Checker) checkFileOp(d Decision, s subcommand, op string, bases []string, afterLink, afterCd bool) Decision {
-	implicitBashDecision := d.Reason == reasonNoRule
-	explicitBashAllow := c.mode == ModeDefault && d.Kind == Allow && strings.HasPrefix(d.Reason, "allowed by rule ")
-	if implicitBashDecision {
-		d = Decision{} // the mode default of the command does not apply to its paths
-	}
-	fd := c.decideFileOp(op, s.args, bases, explicitBashAllow)
-	if afterLink {
-		fd = stronger(fd, Decision{Kind: Ask, Reason: reasonLink})
-	}
-	if afterCd {
-		fd = stronger(fd, Decision{Kind: Ask, Reason: reasonCd})
-	}
-	if c.mode != ModeBypass && implicitBashDecision {
-		if ok, why := plainFileOp(op, s); !ok {
-			fd = stronger(fd, Decision{Kind: Ask, Reason: why})
-		}
-	}
-	return stronger(d, fd)
-}
-
-// decideFileOp decides the path arguments of a file operation run by bash (rm,
-// mv, cp, mkdir, touch): each one is decided like the path of a write tool and
-// the strongest answer wins, so a command touching one path outside the working
-// directory, a protected path or an unresolvable one asks. mv and cp are decided
-// on their source and their destination, and on where each source lands when the
-// destination is an existing directory. rm with no path asks, and so does rm of
-// the working directory itself: recursing there would remove everything the run
-// owns.
-func (c *Checker) decideFileOp(op string, args, bases []string, explicitBashAllow bool) Decision {
-	paths := fileOpPaths(op, args)
-	if len(paths) == 0 {
-		return Decision{Kind: Ask, Reason: op + " without a path argument"}
-	}
-	out := Decision{Kind: Allow}
-	for _, a := range paths {
-		if op == "rm" && c.namesRoot(a, bases) {
-			return Decision{Kind: Ask, Reason: "rm of the working directory"}
-		}
-		out = stronger(out, c.decideFileArgWithBashAllow(a, bases, explicitBashAllow))
-	}
-	if op == "mv" || op == "cp" {
-		if srcs, dst, ok := fileOpSources(op, args); ok {
-			out = stronger(out, c.decideLanding(srcs, dst, bases, explicitBashAllow))
-		}
-	}
-	return out
-}
-
-// decideLanding decides where each source of mv or cp lands when the destination
-// names an existing directory: dst/basename(src), the path the command actually
-// writes. A link at that path (or at dst) is resolved like any other path, so
-// copying into a directory is not a way around the checks.
-func (c *Checker) decideLanding(srcs []string, dst string, bases []string, explicitBashAllow bool) Decision {
-	home, _ := os.UserHomeDir()
-	out := Decision{Kind: Allow}
-	for _, base := range bases {
-		dir, ok, _ := c.resolveArgPath(dst, home, base)
-		if !ok {
-			continue
-		}
-		if fi, err := os.Stat(realPath(dir, 0)); err != nil || !fi.IsDir() {
-			continue
-		}
-		for _, src := range srcs {
-			if src == dynamic || hasGlob(src) {
-				continue // the name it lands under is decided by the shell
-			}
-			out = stronger(out, c.decideFileArgWithBashAllow(joinRaw(dir, filepath.Base(src)), bases, explicitBashAllow))
-		}
-	}
-	return out
-}
-
-// namesRoot reports whether a path argument of rm names the working directory
-// itself when run from any of bases.
-func (c *Checker) namesRoot(a string, bases []string) bool {
-	if a == dynamic || hasGlob(a) {
-		return false
-	}
-	home, _ := os.UserHomeDir()
-	for _, base := range bases {
-		p, ok, _ := c.resolveArgPath(a, home, base)
-		if !ok {
-			continue
-		}
-		if realPath(p, 0) == c.realRoot || filepath.Clean(p) == c.root || filepath.Clean(p) == c.realRoot {
-			return true
-		}
-	}
-	return false
+	return c.decideTarget(name, r, bases, afterLink)
 }
 
 // decideTarget decides r as the path tool name when it is run from any of bases.
 // A target with glob characters is decided as the literal path and as every path
 // it may expand to (bash expands it when exactly one file matches); a glob that
-// cannot be resolved inside the working directory asks. With globMustMatch a glob
-// matching nothing asks as well.
-func (c *Checker) decideTarget(name string, r redirectTarget, bases []string, globMustMatch, afterLink bool) Decision {
+// cannot be resolved inside the working directory asks.
+func (c *Checker) decideTarget(name string, r redirectTarget, bases []string, afterLink bool) Decision {
 	out := Decision{Kind: Allow}
 	for _, base := range bases {
-		if d := c.decideTargetIn(name, r, base, globMustMatch, afterLink); d.Kind > out.Kind || out.Reason == "" {
+		if d := c.decideTargetIn(name, r, base, afterLink); d.Kind > out.Kind || out.Reason == "" {
 			out = d
 		}
 	}
 	return out
 }
 
-func (c *Checker) decideTargetIn(name string, r redirectTarget, base string, globMustMatch, afterLink bool) Decision {
+func (c *Checker) decideTargetIn(name string, r redirectTarget, base string, afterLink bool) Decision {
 	if r.path == dynamic {
 		return c.unresolved(name, "target cannot be resolved")
 	}
@@ -601,7 +455,7 @@ func (c *Checker) decideTargetIn(name string, r redirectTarget, base string, glo
 	targets, resolved := []string{t}, true
 	if hasGlob(r.path) { // r.path, not t: check unresolved .. and globs on the raw arg
 		targets, resolved = c.globCandidates(t)
-		resolved = resolved && !globEscapes(r.path) && (!globMustMatch || len(targets) > 1)
+		resolved = resolved && !globEscapes(r.path)
 	}
 	out := Decision{Kind: Allow}
 	for _, p := range targets {
@@ -616,7 +470,7 @@ func (c *Checker) decideTargetIn(name string, r redirectTarget, base string, glo
 	switch {
 	case !resolved && out.Kind < Ask:
 		return Decision{Kind: Ask, Reason: "glob target cannot be resolved inside the working directory"}.withGlob(r.path)
-	case afterLink && out.Kind < Ask && (c.mode != ModeBypass || name == "write"):
+	case afterLink && out.Kind < Ask:
 		return Decision{Kind: Ask, Reason: reasonLink}
 	case hasDotDot(r.path) && out.Kind < Ask:
 		return Decision{Kind: Ask, Reason: "target contains '..'"}
@@ -634,11 +488,11 @@ func stronger(a, b Decision) Decision {
 	return a
 }
 
-// unresolved decides a target that cannot be resolved: ask, or what the mode says.
-// A write target asks even in bypass: it could be a protected path.
+// unresolved decides a target that cannot be resolved: ask, or what the mode
+// says. A write target asks: it could be a protected path.
 func (c *Checker) unresolved(name, reason string) Decision {
 	d := c.decide(name, "", false)
-	if d.Kind < Ask && (c.mode != ModeBypass || name == "write") {
+	if d.Kind < Ask {
 		return Decision{Kind: Ask, Reason: reason}
 	}
 	return d
@@ -669,9 +523,9 @@ func (c *Checker) globCandidates(p string) (paths []string, ok bool) {
 }
 
 // decide order (deny and ask rules see the given and the symlink-resolved path,
-// allow rules only the resolved one): deny rules, the plan profile, protected paths (ask, even in
-// bypass), bypass, ask rules, allow rules, outside working directory (ask), then
-// the mode default.
+// allow rules only the resolved one): deny rules, the plan profile, protected
+// paths (ask), ask rules, allow rules, outside working directory (ask), then the
+// mode default.
 func (c *Checker) decide(name, key string, readOnly bool) Decision {
 	if key == "" || !isPathTool(name) {
 		return c.decideKeys(name, readOnly, key, key)
@@ -693,9 +547,6 @@ func (c *Checker) decideKeys(name string, readOnly bool, allowKey string, keys .
 	if protected {
 		return Decision{Kind: Ask, Reason: fmt.Sprintf("protected path (%s): only a human can change it; allow rules do not apply", keys[0])}
 	}
-	if c.mode == ModeBypass {
-		return Decision{Kind: Allow, Reason: "bypass mode"}
-	}
 	if r, ok := first(c.ask, name, keys...); ok {
 		return Decision{Kind: Ask, Reason: "ask rule " + r.src}
 	}
@@ -710,8 +561,6 @@ func (c *Checker) decideKeys(name string, readOnly bool, allowKey string, keys .
 	switch {
 	case readOnly:
 		return Decision{Kind: Allow, Reason: "read-only"}
-	case c.mode == ModeAcceptEdits && (name == "edit" || name == "write"):
-		return Decision{Kind: Allow, Reason: "acceptEdits mode"}
 	case c.mode == ModeEdit && (name == "edit" || name == "write"):
 		return Decision{Kind: Allow, Reason: reasonEditProfile}
 	case slices.Contains(writeTools, name):
@@ -753,10 +602,6 @@ const reasonNoEdits = "edits are not allowed in this permission mode; do not ret
 // mv, cp): a link put in place now is not visible at check time.
 const reasonLink = "a path may be a link made earlier in the command"
 
-// reasonCd is why a file operation asks after a read-only cd earlier in the
-// line: relative paths mean another directory from there on.
-const reasonCd = "a directory changed earlier in the command; run the file operation on its own with a path relative to the working directory instead of using cd"
-
 func first(rs []rule, name string, keys ...string) (rule, bool) {
 	for _, r := range rs {
 		for _, k := range keys {
@@ -782,8 +627,8 @@ func isPathTool(name string) bool {
 // arguments read as paths (relative ones against the working directory): a deny
 // rule for read on any of them, or on where its symlinks lead, denies; a plain
 // read-only allow becomes ask if that real path is outside the working directory.
-// --opt=value arguments check their value as a path. Rules and bypass mode that
-// decided d are left alone.
+// --opt=value arguments check their value as a path. Rules that decided d are
+// left alone.
 func (c *Checker) checkPaths(d Decision, args []string, complexArgs []bool, bases []string, afterLink bool) Decision {
 	home, _ := os.UserHomeDir()
 	for i, a := range args {

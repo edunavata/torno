@@ -142,10 +142,9 @@ const reasonGitGo = "git and go do not run in --add-dir paths"
 const reasonFollow = "follows symlinks under --add-dir"
 
 // gitGoAddDir turns an allow of a git or go subcommand into an ask when one of
-// its arguments, its -C value, or a cd base is inside an --add-dir. Bypass is
-// unchanged: it is a container opt-in, not a permission granted by the flag.
+// its arguments, its -C value, or a cd base is inside an --add-dir.
 func (c *Checker) gitGoAddDir(d Decision, s subcommand, bases []string) Decision {
-	if c.mode == ModeBypass || d.Kind != Allow {
+	if d.Kind != Allow {
 		return d
 	}
 	name := stateChangingCommand(s)
