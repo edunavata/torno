@@ -96,7 +96,7 @@ From a clone, `make check` runs exactly what CI runs (gofmt, vet, build for Linu
 | `-v` verbose event log | done | `internal/ui/headless` |
 | Evaluation harness `torno-eval` + 10 scenarios | done | `internal/eval`, `eval/tasks` |
 | Efficient reading for cheap models (`outline`, read by symbol, repo map) | next milestone (H6), only if the eval shows a gain | `docs/design.md` §4 |
-| MCP client, hooks, skills, domain-allowlisted sandbox networking | planned | `docs/design.md` §4 |
+| MCP client, hooks, skills | planned | `docs/design.md` §4 |
 | TUI (Bubble Tea v2) | moved to the separate multi-agent harness | `docs/design.md` §0 |
 
 ## Architecture
@@ -136,7 +136,7 @@ Permission profiles (`plan`, `ask`, `edit`) over the OS sandbox (D-030). The pro
 - **Compound bash:** parsed with `mvdan.cc/sh/v3`; every subcommand must be allowed, redirect targets are decided as reads or writes, and a built-in read-only list (`ls`, `cat`, `pwd`, `git status`…) avoids prompts.
 - **Protected paths:** `.git/`, `.torno/`, `AGENTS.md`, `CLAUDE.md`, `.envrc`, `.github/workflows`, `.vscode` and anything outside the working directory ask in every profile.
 - **In `-p` mode** nothing can answer a prompt: whatever would ask is denied, with the reason returned to the model as a tool error. Five denials in a row, with no allowed call between them, stop the run (exit code `5`, subtype `error_denied_streak`): the model cannot make progress that way, and the loop detector would miss it because the model tends to vary the command instead of repeating it.
-- **Sandbox:** bash runs under `bwrap --unshare-all`, writes only in the working directory and `/tmp`, protected paths read-only, network off unless `sandbox_network = true`. If bwrap is unusable, torno does not start and says how to install it or how to set `sandbox = "off"` explicitly. macOS Seatbelt is planned (D-018).
+- **Sandbox:** bash runs under `bwrap --unshare-all`, writes only in the working directory and `/tmp`, protected paths read-only, network off unless `network_allow` lists HTTPS hosts for the egress proxy, or `sandbox_network = true` gives the host network. If bwrap is unusable, torno does not start and says how to install it or how to set `sandbox = "off"` explicitly. macOS Seatbelt is planned (D-018).
 
 ## Headless & automation
 
@@ -242,6 +242,7 @@ threshold = 0.80                   # fraction of the context window; -1 disables
 
 # sandbox         = "on"           # "off" runs bash unsandboxed: only on purpose
 # sandbox_network = false          # network inside the sandbox
+# network_allow = ["github.com"]   # HTTPS hosts the sandbox may reach through the proxy
 ```
 
 `reasoning_effort`, `allow_paid_fallback`, `sandbox`, `sandbox_network` and `compaction.threshold` are user-layer only, so a cloned repository cannot change cost, permissions or the sandbox. Instructions come from `~/.config/torno/AGENTS.md` plus every `AGENTS.md` from the repo root down to the working directory (32 KiB cap); the closest file takes precedence and the user's message overrides all of them.
@@ -296,7 +297,6 @@ Milestones H1–H5b are done; their history is in `docs/design.md` §4 and `TASK
 After P, each item only if it passes the pillar rule:
 
 - `-p -` (prompt from stdin)
-- sandbox networking with a domain allowlist
 - MCP client and hooks
 
 Out of scope: the TUI, subagents, routing and escalation. These belong to the separate harness, which drives torno through the CLI contract.

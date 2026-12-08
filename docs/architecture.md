@@ -152,7 +152,7 @@ flowchart TD
 ```
 
 - `Checker.Check` (`internal/permission/permission.go`) decides one call, and `wireSandbox` (`cmd/torno/main.go`) decides whether bash counts as sandboxed.
-- `sandboxed` means a bubblewrap shell with the network off. Without it, or with `sandbox_network = true`, bash in `plan` and `edit` falls back to the `ask` rules.
+- `sandboxed` means a bubblewrap shell without the host network: either the network is off, or the only way out is the egress proxy of `network_allow`. Without a bubblewrap shell, or with `sandbox_network = true`, bash in `plan` and `edit` falls back to the `ask` rules.
 - The `plan` profile sets `ReadOnlyRoot`, so the sandbox itself makes the working directory read-only; that is why plan can auto-allow bash.
 - Rules come from the config layers and are matched `deny` then `ask` then `allow`; a deny in any layer beats an allow in another.
 - When the sandbox refuses a command, the bash tool appends one note naming the limit (T132).
@@ -175,6 +175,30 @@ flowchart TD
 - The seccomp filter denies AF_UNIX sockets, io_uring, namespace creation and mount (D-058), and is off, with a warning, on architectures other than amd64 and arm64.
 - A deny comes from `Resolve` (`internal/scratch/scratch.go`): inside is `decideKeys` with the mapped path (`decideTool`, `internal/permission/permission.go`), and the result text goes back through `Show`.
 
+### Network egress through the proxy (milestone N)
+
+```mermaid
+flowchart TD
+    cmd["bash command, proxy mode: network_allow non-empty, bwrap, profile not plan"] --> pair["torno: socketpair; the torno binary is bound read-only at /run/torno"]
+    pair --> run["bwrap --unshare-all ... /run/torno __relay FD bash -c CMD<br/>HTTPS_PROXY=http://127.0.0.1:3128, NO_PROXY empty"]
+    run --> relay["sandbox: own network namespace, loopback only, no DNS, same seccomp filter; relay listens on 127.0.0.1:3128"]
+    relay -->|"each accepted TCP connection, SCM_RIGHTS"| recv["host: Receive validates the fd (socket, TCP, not listening)"]
+    recv --> srv["CONNECT server parses one request, strict: non-CONNECT 405, malformed 400"]
+    srv --> list{"host:port in network_allow (user list AND project list)?"}
+    list -->|no| denied["403"]
+    list -->|yes| resolve["resolve"]
+    resolve --> class{"loopback, link-local/metadata, private, CGNAT, ULA, translated IPv6, host interface?"}
+    class -->|yes| denied
+    class -->|no| dial["dial (the dial hook re-checks the real address)"]
+    dial --> tunnel["200, pipe both ways"]
+    denied --> note["slog net.deny and one line in the bash tool result"]
+```
+
+- Protected: the sandbox never touches the host network (own network namespace, loopback only, no DNS, no `--share-net`), and every policy decision is made on the host, in torno's own process.
+- Protected: a hostile command can kill the relay or lie to it, but then it only loses its own network; the fd the host receives is validated and is not trusted for anything but bytes.
+- Not protected: an allowlisted host receives whatever the model sends through the tunnel; the proxy never sees inside TLS.
+- Not protected: only HTTPS over CONNECT is proxied, there is no plain HTTP and no SOCKS, so a client that ignores `HTTPS_PROXY` has no network at all.
+
 - **The sandbox** (`shell/bwrap_linux.go`):
   - Host `/` is read-only; `/dev` and `/proc` are fresh.
   - The working directory is writable, with its protected paths re-bound read-only.
@@ -184,7 +208,7 @@ flowchart TD
   - The Go build cache is a host directory, `<user cache dir>/torno/go-build`, writable and bound at its own path (`GOCACHE` points to it). Without it, the cache lives in the private `/tmp` and does not persist.
   - `DBUS_SESSION_BUS_ADDRESS`, `SSH_AUTH_SOCK`, `GPG_AGENT_INFO`, `XDG_RUNTIME_DIR`, `DISPLAY` and `WAYLAND_DISPLAY` are removed from the sandbox environment (D-031).
   - `$HOME` is an empty tmpfs except the working directory, `--add-dir`, GOROOT/GOMODCACHE, worktree git dirs and PATH entries (D-028).
-  - `--unshare-all`, with `--share-net` only when `sandbox_network = true`.
+  - `--unshare-all`, with `--share-net` only when `sandbox_network = true`; in proxy mode there is no `--share-net`, and the torno binary is bound read-only at `/run/torno` as the relay.
   - `--new-session` and `--die-with-parent`.
   - The run-task gate, close-task and the pre-push hook run `make check` in the sandbox (D-044): see the two flows below.
 

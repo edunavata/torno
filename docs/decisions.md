@@ -596,3 +596,35 @@ One entry per decision, in this format:
 - Lead decisions: the project layer ANDs with the user list (D-043); plan has no network; private ranges (RFC 1918, CGNAT, ULA) are denied by default; `sandbox_network = true` with a non-empty `network_allow` is a load error; denials go to slog and the tool-result note, no contract change; no upstream proxy in v1; a writable module cache is a separate decision (T182).
 - Alternatives: an unfiltered relay that installs the filter on the child (the command could ptrace it with ptrace_scope=0); allowing AF_UNIX when the netns is unshared (host path sockets outside /run, /tmp and $HOME stay reachable: nix daemon, snapd, libvirt).
 - Reversible: yes.
+
+## D-062 2026-12-08 security: egress policy details (T175)
+- Context: D-060 and D-061 fix the shape of the policy (domain allowlist, deny the host's own and non-public addresses) but not the strings that reach it.
+- Decision: a wildcard matches subdomains only, and a single-label wildcard such as `*.com` is rejected; a numeric or hex last label (`127.1`, `0x7f`) and a non-ASCII name (punycode required) are rejected; besides the D-061 classes, `0.0.0.0/8`, `240.0.0.0/4` and the translated IPv6 prefixes (NAT64 `64:ff9b::/96` and `64:ff9b:1::/48`, 6to4 `2002::/16`, Teredo `2001::/32`, IPv4-compatible `::/96`) are denied as a class and never unwrapped.
+- Decision: one denied resolved address denies the whole host; the host's interface addresses are read on every check and an unreadable list denies; the IP-literal override of the class check applies only when the target is that literal; the project list is composed with `Allow.And`, so an allowed literal needs both layers.
+- Alternatives: unwrapping the translated prefixes to judge the IPv4 they carry (more code, more ways to get it wrong); caching the interface addresses (misses VPN and bridge changes).
+- Why: every rule closes a spelling or a path by which the allowlist could be talked past without a denial.
+- Reversible: yes.
+
+## D-063 2026-12-08 security: CONNECT server limits (T176)
+- Context: the tunnel server is the one place a hostile sandboxed command talks to with its own bytes.
+- Decision: a hand-written strict HTTP/1.1 parser over `bufio` (`http.ReadRequest` drops `Host`, so a mismatch between the `Host` header and the CONNECT target could not be refused); one request per connection, `CONNECT` only (405 otherwise); 64 tunnels per command, 5 min idle, 10 s for the headers, 8 KiB of headers, 5 s per reply write.
+- Decision: bytes sent before the 200 are refused, not treated as tunnel data; a reply body never echoes client bytes, and the 502 body is generic.
+- Alternatives: a `net/http` server with a `Hijacker` (hides the raw request and its header quirks); no limits (a command could hold the proxy open).
+- Why: refusals must be cheap and must not reflect attacker-controlled text back; the limits are bloat control, not a tuning surface.
+- Reversible: yes.
+
+## D-064 2026-12-08 security: relay and fd transport (T177, T178)
+- Context: seccomp denies `socket(AF_UNIX)` in the whole sandbox (D-058), so the relay cannot reach a bind-mounted host socket as sandbox-runtime does.
+- Decision: one `SOCK_SEQPACKET` socketpair per command, one descriptor per message, and the host validates every received fd (a socket, `AF_INET` or `AF_INET6`, `SOCK_STREAM`, not listening) and treats the channel as hostile.
+- Decision: the relay is torno itself, bound read-only at `/run/torno`, and refuses to run anywhere else; the inherited fd is close-on-exec so the command never holds it; the relay listens before the command starts, so there is no readiness probe; the sandbox end of the pair is closed when the command ends, not right after start (there is no start hook in `Local.Run`, and cancel ends the receiver anyway).
+- Alternatives: a separate relay binary (one more artifact to ship and to keep in step with the host side); waiting for a readiness signal from the relay (a start hook in `Local.Run`).
+- Why: reusing the torno binary and one inherited descriptor keeps the artifact list and the sandbox surface at zero additions.
+- Reversible: yes.
+
+## D-065 2026-12-08 permissions: proxy mode in the permission model and the prompt (T180, T181)
+- Context: bash had to stop asking when the proxy is active (that is the friction milestone N removes), while nothing else about the profiles changes.
+- Decision: bash stays auto-allowed in `edit` with the proxy (no direct network, only the allowlist; extends D-030); `plan` never gets network; `torno sandbox` keeps none; without bwrap `network_allow` has no effect and one warning line says so.
+- Decision: the workspace note lists the user's raw `network_allow` entries (an upper bound when a project narrows it, a hint, not enforcement); a refusal reaches the model as one line in the bash result and the log keeps the `net.deny` record.
+- Alternatives: asking before each bash command in proxy mode (exactly the friction the milestone removed); keeping the note silent about the allowlist (the model would discover the limit by failing).
+- Why: the model must know what it may reach without being told a list it cannot rely on; a denial must be visible in both the transcript and the log.
+- Reversible: yes.

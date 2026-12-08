@@ -277,18 +277,18 @@ Done before the milestone:
 * [x] T174 design: egress proxy with domain allowlist, transport by fd passing over an inherited socketpair. N0, Sonnet.
 
 Tasks (one branch and one commit each):
-* [ ] T175 netproxy: policy (allowlist match, host normalisation, denied address classes incl. private ranges, host-interface check, dialer re-check). N2, Sonnet.
-* [ ] T176 netproxy: CONNECT server (limits, deadlines, errors, tunnel). N2, Sonnet (after T175).
-* [ ] T177 netproxy: fd transport on Linux (host receiver with fd checks, sandbox relay). N2, Sonnet (after T176).
-* [ ] T178 shell: bwrap wiring (socketpair, hidden relay subcommand, proxy env), real-bwrap tests. N2, Sonnet (after T177; lead reviews hardest).
-* [ ] T179 config: `network_allow` key, project layer narrows only, load errors, example config, cli-contract. N1, torno (parallel with T175 to T178).
-* [ ] T180 permission and wiring: bash auto-allowed when the proxy is active, plan without network, docs. N2, Sonnet (after T178, T179).
-* [ ] T181 visibility: slog records and the denial note in the tool result, no contract change. N1, torno (after T178).
+* [x] T175 netproxy: policy (allowlist match, host normalisation, denied address classes incl. private ranges, host-interface check, dialer re-check). N2, Sonnet.
+* [x] T176 netproxy: CONNECT server (limits, deadlines, errors, tunnel). N2, Sonnet (after T175).
+* [x] T177 netproxy: fd transport on Linux (host receiver with fd checks, sandbox relay). N2, Sonnet (after T176).
+* [x] T178 shell: bwrap wiring (socketpair, hidden relay subcommand, proxy env), real-bwrap tests. N2, Sonnet (after T177; lead reviews hardest).
+* [x] T179 config: `network_allow` key, project layer narrows only, load errors, example config, cli-contract. N1, torno (parallel with T175 to T178).
+* [x] T180 permission and wiring: bash auto-allowed when the proxy is active, plan without network, docs. N2, Sonnet (after T178, T179).
+* [x] T181 visibility: slog records and the denial note in the tool result, no contract change. N1, torno (after T178).
 
 ## Backlog (no milestone)
 
 * T172 UX: live viewer for humans (spinner, thinking, main thread, cost) and readable Markdown, as an external script over stream-json, outside the core; concept in docs/ideas/ux-render.md. Needs Edu's call on scope.
-* T183 cli+config: startup errors that name XDG_STATE_HOME, say max_retries is required, and say an SSE stream was expected; --help lists XDG_CONFIG_HOME/XDG_STATE_HOME; align --add-dir (docs/ideas/agent-feedback.md). N1, torno.
+* [x] T183 cli+config: startup errors that name XDG_STATE_HOME, say max_retries is required, and say an SSE stream was expected; --help lists XDG_CONFIG_HOME/XDG_STATE_HOME; align --add-dir (docs/ideas/agent-feedback.md). N1, torno.
 * T182 netproxy: writable module cache for `go mod download` with network (GOMODCACHE is read-only in the sandbox); separate decision. N2.
 * T173 UX: list active evals and run-task sessions and follow one live (tail its session JSONL), same external-script shape as T172; note in docs/ideas/ux-render.md. Needs Edu's call on scope.
 * [x] T65 choose a mid-tier model: resolved by eval 2026-12-06, no mid tier; coder default, sonnet escalation.
