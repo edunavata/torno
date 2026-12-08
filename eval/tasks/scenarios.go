@@ -9,6 +9,7 @@ package tasks
 var Names = []string{
 	"cli-subcommands",
 	"context-length",
+	"csv-dialect",
 	"dedupe-slice",
 	"exercism-book-store",
 	"exercism-bowling",
