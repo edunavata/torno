@@ -781,10 +781,42 @@ write_report() {
 	rm -f -- "$report.tmp"
 }
 
-# steps runs what follows a session: make check in the torno sandbox (D-044),
-# the gate, the report and the summary block. It runs once, and a second time
-# after an escalated session.
+# --- task metrics ---------------------------------------------------------
+# The metrics of every run of the task become the Torno-* trailers of its commit
+# (T197: usage becomes eval data). They are recorded in the worktree's private
+# git dir, where git never tracks them, and task-trailers.sh renders them from
+# the run json results; close-task.sh reads the block back before it merges.
+
+# record_metrics <model of the last run> renders the block of the runs of this
+# task and writes it to <absolute git dir>/torno-trailers. steps calls it after
+# the gate of every pass, so the closing question and the task commit carry the
+# metrics of the last run. A renderer that fails leaves one red line and no
+# block: the run itself is not aborted, and such a commit is made without
+# trailers.
+metrics_file=
+record_metrics() {
+	local block last_model=$1 gate jsons=("$run1")
+	if [ -n "${code2:-}" ]; then jsons+=("$run2"); fi
+	if [ -n "${code3:-}" ]; then jsons+=("$run3"); fi
+	gate=fail
+	if [ "$gate_code" -eq 0 ]; then gate=pass; fi
+	metrics_file=$(git -C "$wt" rev-parse --absolute-git-dir)/torno-trailers
+	if ! block=$("$(dirname "$0")/task-trailers.sh" --render --gate "$gate" \
+		--model "$last_model" "${jsons[@]}"); then
+		metrics_file=
+		fail_line "cannot render the task metrics: no trailers recorded"
+		return 0
+	fi
+	printf '%s\n' "$block" >"$metrics_file"
+	phase "task metrics in $metrics_file"
+}
+
+# steps <model of the last run> runs what follows a session: make check in the
+# torno sandbox (D-044), the gate, the report, the summary block and the task
+# metrics of the runs so far. It runs once, and a second time after an escalated
+# session.
 steps() {
+	local run_model=$1
 	phase "make check in $wt"
 	set +e
 	(cd "$wt" && "$torno" sandbox -- make check </dev/null) 2>&1 | tee "$check_log"
@@ -824,6 +856,7 @@ $summary"
 	"$root/scripts/clip.sh" <"$report" || phase "report is in $report"
 
 	final_summary
+	record_metrics "$run_model"
 }
 
 # --- the run -------------------------------------------------------------
@@ -902,7 +935,7 @@ The full task spec is:
 	add_cost "$run2"
 fi
 
-steps
+steps "$model"
 
 # 4. Both sessions exhausted: retry once with another model when one was given.
 exhausted=0
@@ -925,7 +958,7 @@ if [ "$exhausted" -eq 1 ] && [ -n "$escalate" ]; then
 	last_code=$code3
 	add_cost "$run3"
 	exhausted=0
-	steps
+	steps "$escalate"
 elif [ "$exhausted" -eq 1 ]; then
 	phase "both sessions hit max turns; --escalate-model M retries with another model"
 fi
@@ -1009,7 +1042,20 @@ y | Y)
 		echo "run-task: nothing to commit" >&2
 		exit 1
 	fi
-	git -C "$wt" commit -q -m "$subject"
+	# The commit carries the Torno-* trailers of the runs (T197), appended with
+	# git from the block steps recorded, so the message and the private git dir
+	# hold the same metrics.
+	trailer_args=()
+	if [ -s "$metrics_file" ]; then
+		while IFS= read -r line; do
+			trailer_args+=(--trailer "$line")
+		done <"$metrics_file"
+	fi
+	if [ "${#trailer_args[@]}" -gt 0 ]; then
+		git -C "$wt" commit -q -m "$subject" "${trailer_args[@]}"
+	else
+		git -C "$wt" commit -q -m "$subject"
+	fi
 	git -C "$root" fetch -q origin </dev/null
 	if ! git -C "$wt" rebase -q origin/main; then
 		echo "run-task: rebase conflict in $wt: resolve it, push, then run scripts/close-task.sh $branch $wt" >&2

@@ -79,6 +79,38 @@ a `## Fix rounds` heading. Briefs for other agents (Sonnet) are added by the
 orchestrator in the task commit the same way. `docs/specs/legacy/` holds older
 specs as they were.
 
+## Task metrics
+
+`run-task.sh` records the metrics of every run of a task in the private git dir
+of its worktree, `<absolute git dir>/torno-trailers` (git never tracks it), and
+appends them to the task commit as git trailers:
+
+- `Torno-Model`: the resolved model id of the last run, the one its json names in
+  `model` (the model that answered, after a fallback), and the alias the run was
+  started with when its json has no `model` field.
+- `Torno-Alias`: the alias the last run was started with (`--model`), right after
+  `Torno-Model` and only when it differs from the resolved model id; left out when
+  the last json has no `model` field.
+- `Torno-Runs`: number of runs: one, plus the fresh session and the escalated
+  one when they happened.
+- `Torno-Turns`: sum of `num_turns`.
+- `Torno-Cost`: sum of `total_cost_usd`, four decimals.
+- `Torno-Duration`: sum of the seconds of the runs (their `duration_ms`), as
+  `<N>s`.
+- `Torno-Session`: `session_id` of the last run; left out when its json has none.
+- `Torno-Gate`: `pass` or `fail`, the gate verdict after the last run.
+
+`scripts/task-trailers.sh <worktree>` prints the recorded block, for a commit
+made by hand: append it to the message file, or pass every line to `git commit
+--trailer ...` (`--render --gate pass|fail --model M <run json>...` renders the
+block from run jsons instead). `close-task.sh` prints one line when the worktree
+has the block and the commit lacks a `Torno-Model` trailer; it never rewrites
+history. Cost per task commit:
+
+```
+git log --format='%h %(trailers:key=Torno-Cost,valueonly,separator=%x2C)'
+```
+
 ## Turns
 
 - If max turns is reached, do not use `--continue`.

@@ -67,6 +67,25 @@ LIB_PREFIX=close-task:
 # shellcheck source=scripts/lib.sh
 . "$(dirname "$0")/lib.sh"
 
+# warn_task_metrics (T197): run-task.sh records the Torno-* trailers of a task's
+# runs in the private git dir of its worktree and appends them to the task
+# commit. A commit made by hand may lack them, and close-task.sh never rewrites
+# history: one line names the block to add before the branch is merged.
+warn_task_metrics() {
+	local gitdir file msg
+	[ -d "$worktree" ] || return 0
+	gitdir=$(git -C "$worktree" rev-parse --absolute-git-dir 2>/dev/null || true)
+	[ -n "$gitdir" ] || return 0
+	file=$gitdir/torno-trailers
+	[ -f "$file" ] || return 0
+	msg=$(git -C "$worktree" log -1 --format=%B 2>/dev/null || true)
+	case $msg in
+	*Torno-Model:*) return 0 ;;
+	esac
+	phase "HEAD of $branch has no Torno-Model trailer: add $file to the task commit (scripts/task-trailers.sh $worktree), not done here"
+}
+warn_task_metrics
+
 # sha is the commit being merged; pushed_sha the branch commit CI can see on
 # the remote, so a rebase or a failed push is pushed again on the next attempt;
 # reason names the last retryable failure; pre_rebase_sha is where the branch
