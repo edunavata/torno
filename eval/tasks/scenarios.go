@@ -30,6 +30,7 @@ var Names = []string{
 	"large-models-search",
 	"large-verify-reason",
 	"loop-detector",
+	"lru-ttl-cache",
 	"multi-file-rename",
 	"provider-json",
 	"retry-backoff",
