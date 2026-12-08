@@ -324,6 +324,34 @@ Tasks (one branch and one commit each):
 * [x] T242 test(eval): three hard scenarios (interval-set, expr-eval, dep-resolver); calibration in D-080. Sonnet.
 * [x] T243 refactor: one internal/cli package for the CLI helpers of the three binaries (size audit, D-075). torno.
 * [x] T244 chore: close milestone M with the calibration results (D-078 to D-081). torno.
+* [x] T245 study: why each of the 28 failed calibration-pilot runs failed (12 MB of session logs, verify output as ground truth); output docs/ideas/pilot-failures.md with cause codes and the hypotheses to measure. torno.
+* [x] T246 fix(agent): a response cut by max tokens is recoverable: drop the incomplete tool call, tell the model to write files in pieces, continue; end after 2 consecutive truncated turns. torno.
+* [x] T247 fix(eval): remove the lru-ttl-cache prompt ambiguity: state that a Set replacing an expired entry reports ReasonReplaced, only Get reports ReasonExpired. torno.
+* [x] T248 scripts: gate fixes: an eval smoke check when the diff touches eval code, and the stray-name rule skipped under eval/tasks/. torno.
+* [x] T249 config: coder is the default model, glm-flash its fallback, fallback price ceiling $0.50 (D-082). torno.
+* [x] T250 eval: target subsets (`--subset turns`, `--subset edges`) for the hypotheses of milestone I, and compare --subset. torno.
+
+## Public (docs/plan-public.md)
+
+The pre-flip audit and the work that made the repository public (D-085). T254 and T255 stay open in milestone I.
+
+* [x] T252 audit: read-only pre-public audit of the history (289 commits), secrets, licenses, the heldout scenarios, workflows and internal files; output docs/plan-public.md. lead.
+* [x] T253 eval: retire the 4 heldout scenarios to dev before the repo goes public (git mv, Names, drop Heldout and its tests and README, Makefile wildcard). torno.
+* [x] T256 docs: scrub personal paths and internal files before going public (docs, .gitignore, opencode.json, eval/mutate testdata). torno.
+* [x] T257 docs: MIT license, THIRD_PARTY_NOTICES.md with the dependency licenses, README License section. torno and lead (.github/).
+* [x] T258 docs: public-facing docs: SECURITY.md, a short CONTRIBUTING.md and a README status note. torno.
+* [x] T259 ci: run on fork pull requests and pin actions by SHA; job-level permissions and the release write permission. lead.
+* [x] T260 chore(agents): drop the personal lead profile from the public tree and reword AGENTS.md. lead.
+
+## I. Measured improvement (docs/plan-improvement.md)
+
+* [ ] T254 eval: heldout tooling: `TORNO_HELDOUT_DIR` in new-scenario.sh and the scenario tests, torno-eval help text, docs (D-083). torno.
+* [ ] T255 eval: first heldout batch: the private repository torno-heldout and 12 scenarios written by Sonnet there; calibration about $2. Sonnet.
+* [x] T264 chore: record the decisions since v0.4.0 (D-082 to D-086) and open the milestone "measured improvement". torno.
+* [ ] T265 eval: new baseline on dev with coder: 57 runs (19 scenarios x 3 reps), about $1.9. torno.
+* [ ] T266 agent: H1: turn the prompt's stated edge cases and examples into tests before finishing; verdict by the D-074 protocol. torno.
+* [ ] T267 agent: H2: the spec is the only oracle; verdict by the D-074 protocol. torno.
+* [ ] T268 agent: the finish tool (D-076); verdict by the D-074 protocol. torno.
 
 ## Backlog (no milestone)
 

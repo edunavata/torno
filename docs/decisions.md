@@ -731,3 +731,40 @@ One entry per decision, in this format:
 - Decision: mutation is not a source for heldout; the next sources are hand-written by Claude, then replay of history.
 - Alternatives: multi-site mutations now (unmeasured).
 - Reversible: yes.
+
+## D-082 2026-12-08 config: coder is the default model, glm-flash its fallback (T249) (Edu)
+- Context: the default task model and the fallback price ceiling were last fixed by D-073 on the Exercism scenarios, where coder and glm-flash tied.
+- Evidence: on the 15 discriminating scenarios coder passes 88.9% against glm-flash 53.3%, effect +0.36, 95% CI [0.11, 0.58], sign test p 0.02, cost per passed run $0.032 against $0.038.
+- Decision: coder is the default model and glm-flash its fallback; the fallback price ceiling rises from $0.40 to $0.50 per 1M output tokens so glm-flash qualifies (changes D-021 and D-024).
+- Alternatives discarded: keep glm-flash as the default (it fails more and costs more per solved task); mimo-flash as the fallback (unmeasured).
+- Reversible: yes.
+
+## D-083 2026-12-08 eval: what held-out means and where it lives (Edu)
+- Context: heldout must be a source that no decision or tuning has touched, and exposure to providers is already accepted (D-079).
+- Decision: heldout means "never used to decide or tune"; because the repository is public since 2026-12-08, nothing from it (scenarios, history, replay of past tasks) can be heldout, and replay goes to dev.
+- Decision: the heldout lives in a private repository (torno-heldout) and holds only scenarios written by Claude there.
+- Known bias of replay as a source: only merged tasks are in the history.
+- Alternatives discarded: replay as a heldout source (public history); submodule (publishes the private URL); encrypted folder (ciphertext public forever).
+- Reversible: yes.
+
+## D-084 2026-12-08 eval: the heldout is consulted only to close a hypothesis (Edu)
+- Context: the heldout is scarce, and consulting it while a change is still being shaped would leak it into the design, which is exactly what D-083 rules out.
+- Decision: the heldout is consulted only to close a hypothesis, never to iterate.
+- Decision: each consultation is logged (date, hypothesis, runs, result) in heldout-log.md of the private repository.
+- Alternatives discarded: consulting without a log (unrecoverable, and a silent way to iterate).
+- Reversible: yes.
+
+## D-085 2026-12-08 process: the repository is public (T252-T260) (Edu)
+- Context: the T252 audit found no secrets in 289 commits and no reason to rewrite the history (nothing to purge, and a rewrite would change hashes and tags).
+- Decision: MIT license; the 4 ambiguous scenarios retired to dev; personal paths scrubbed; the lead profile moved to user level; CI runs fork PRs with a read-only token and actions pinned by SHA; secret scanning, push protection, main protection and approval for outside contributors on.
+- Decision: the author email stays in history (accepted).
+- Alternatives discarded: a history rewrite (changes hashes, tags and every clone for nothing); Apache-2.0 (MIT chosen).
+- Reversible: no (the visibility flip and the published history are not reversible).
+
+## D-086 2026-12-08 eval: failures become tests, gate checks or dev scenarios (T250 and the "failures become scenarios" process)
+- Context: T250 added the turns and edges subsets, and the process needed a rule for what each failure becomes.
+- Decision: failures of torno's own code become Go tests or gate checks (T248 covers T231), not eval scenarios.
+- Decision: model or agent failures that are repeatable (2 of 3 reps), attributable (not a bad spec), verifiable by a hidden test and not already covered become dev scenarios.
+- Decision: the target subsets turns and edges (T250) judge H2/finish and H1 on the failures they target.
+- Decision: detection from trailers and sessions is backlog for a future harness command.
+- Reversible: yes.

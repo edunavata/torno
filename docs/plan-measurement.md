@@ -1,3 +1,5 @@
+Closed 2026-12-08 (v0.4.0). Next: docs/plan-improvement.md.
+
 # Plan: measurement (milestone M)
 
 Written 2026-12-08 after v0.3.0 (main at f0814fe). Pillars 2 (cost per verified task) and 3 (measurable), plus the pillar 4 audit that closes the milestone. Each task below is one spec, one branch and one commit. Decisions are in docs/decisions.md.
