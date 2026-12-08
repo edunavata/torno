@@ -65,8 +65,17 @@ type Options struct {
 
 // Result is the outcome of one scenario against one model.
 type Result struct {
-	Scenario  string
-	Model     string
+	Scenario string
+	Model    string
+	// Arm is the free-text label of the arm this run belongs to (--arm), empty
+	// when the batch has none. The harness stamps it on the result, like
+	// TornoVersion, so a batch can be split into arms after the fact (R1).
+	Arm string
+	// Rep is the 1-based repetition of the run inside its batch (--reps) and
+	// Seed the seed the batch's run order was shuffled with (--seed). Both are
+	// stamped by the harness.
+	Rep       int
+	Seed      int64
 	Pass      bool
 	Cancelled bool // the harness interrupted the run; neither a pass nor a failure
 	Turns     int
@@ -79,7 +88,13 @@ type Result struct {
 	Compactions     int
 	Usage           llm.Usage
 	Duration        time.Duration // how long torno ran
-	SessionPath     string
+	// Metrics are the run metrics of the result line (T196): the wall time
+	// spent on the model and on the tools, what the tools did and how often
+	// they failed, the provider retries, the model fallen back to and whether
+	// the budget note rode on a tool result. They are the zero value on a run
+	// that reported no result line.
+	Metrics     Metrics
+	SessionPath string
 	// TornoVersion is the one-line output of "<torno> --version" for the
 	// binary this run used, stamped by the harness so every JSONL row records
 	// which build produced it (D-037). It is empty on a run that never started.
@@ -89,7 +104,45 @@ type Result struct {
 	// tests, the exit code of torno, the turn limit. It is empty on a pass and
 	// is not part of the JSONL report.
 	Reason string
+	// FailReason is the machine-readable cause of a failure, one of the
+	// fail* constants: verify_failed, max_turns, max_cost, timeout,
+	// torno_error or setup_failed. A pass states no reason, and a cancelled
+	// run is not a failure: both carry "".
+	FailReason string
 }
+
+// Metrics are the run metrics torno reports in the result object (T196). The
+// zero value means the run reported none.
+type Metrics struct {
+	ModelMS       int64  `json:"model_ms"`
+	ToolMS        int64  `json:"tool_ms"`
+	NumToolCalls  int    `json:"num_tool_calls"`
+	NumToolErrors int    `json:"num_tool_errors"`
+	NumRetries    int    `json:"num_retries"`
+	ModelFallback string `json:"model_fallback"`
+	BudgetNote    bool   `json:"budget_note"`
+}
+
+// Fail reasons of the JSONL report: the machine-readable cause of a failed run.
+// A pass states no reason, and a cancelled run is not a failure: both carry "".
+const (
+	// failVerifyFailed is a run that ended and whose verify.sh failed.
+	failVerifyFailed = "verify_failed"
+	// failMaxTurns is a run that reached --max-turns (error_max_turns).
+	failMaxTurns = "max_turns"
+	// failMaxCost is a run that reached a cost budget, the harness's own or
+	// torno's (error_max_cost).
+	failMaxCost = "max_cost"
+	// failTimeout is a run, or a verify.sh, that reached --timeout.
+	failTimeout = "timeout"
+	// failTornoError is a run that ended in an error: torno reported one
+	// (error_during_execution, error_loop_detected, error_denied_streak), or
+	// its stream ended without a usable result line.
+	failTornoError = "torno_error"
+	// failSetupFailed is a run the harness never started: the temp copy, the
+	// git repository, the prompt or the torno binary failed.
+	failSetupFailed = "setup_failed"
+)
 
 // ErrCostBudget is the Error of a run the dollar budget stopped.
 const ErrCostBudget = "cost budget exceeded"
@@ -128,21 +181,21 @@ func runOne(ctx context.Context, sc Scenario, opt Options, model string) Result 
 	}
 	dir, err := os.MkdirTemp("", "torno-eval-")
 	if err != nil {
-		return failed(res, fmt.Errorf("temp dir: %w", err))
+		return setupFailed(res, fmt.Errorf("temp dir: %w", err))
 	}
 	defer os.RemoveAll(dir)
 	if err := copyTree(filepath.Join(sc.Dir, "repo"), dir); err != nil {
-		return failed(res, fmt.Errorf("copy repo: %w", err))
+		return setupFailed(res, fmt.Errorf("copy repo: %w", err))
 	}
 	if err := gitInit(ctx, dir); err != nil {
 		if ctx.Err() != nil {
 			return cancelled(res, outcome{})
 		}
-		return failed(res, err)
+		return setupFailed(res, err)
 	}
 	prompt, err := os.ReadFile(filepath.Join(sc.Dir, "prompt.md"))
 	if err != nil {
-		return failed(res, fmt.Errorf("read prompt: %w", err))
+		return setupFailed(res, fmt.Errorf("read prompt: %w", err))
 	}
 
 	runCtx, stopRun := withTimeout(ctx, opt.Timeout)
@@ -154,6 +207,7 @@ func runOne(ctx context.Context, sc Scenario, opt Options, model string) Result 
 	case over:
 		res.Error = ErrCostBudget
 		res.Reason = ErrCostBudget
+		res.FailReason = failMaxCost
 		if opt.MaxCostUSD > 0 {
 			res.Reason = fmt.Sprintf("%s ($%.2f)", ErrCostBudget, opt.MaxCostUSD)
 		}
@@ -166,13 +220,15 @@ func runOne(ctx context.Context, sc Scenario, opt Options, model string) Result 
 		}
 		res = failed(res, err)
 		res.Reason = errorReason(err, "torno")
+		res.FailReason = failReasonOnError(err)
 		return res
 	}
 
-	// Turns, usage, compactions and the session path come from the final result
-	// line, not from counting events.
+	// Turns, usage, compactions, metrics and the session path come from the
+	// final result line, not from counting events.
 	res.Turns, res.Compactions = out.NumTurns, out.NumCompactions
 	res.Usage, res.SessionPath = out.Usage, out.SessionPath
+	res.Metrics = out.Metrics
 	if res.Model == "" {
 		res.Model = out.Model
 	}
@@ -187,6 +243,7 @@ func runOne(ctx context.Context, sc Scenario, opt Options, model string) Result 
 			res.Error = "torno reported an error"
 		}
 		res.Reason = tornoReason(out, res.Error)
+		res.FailReason = failReasonOnSubtype(out.Subtype)
 		return res
 	}
 
@@ -200,11 +257,16 @@ func runOne(ctx context.Context, sc Scenario, opt Options, model string) Result 
 		}
 		res.Error = err.Error()
 		res.Reason = cleanReason(reason)
+		res.FailReason = failVerifyFailed
 		switch {
 		case errors.Is(verifyErr, context.DeadlineExceeded):
 			res.Reason = "verify.sh timed out"
+			res.FailReason = failTimeout
 		case verifyErr != nil:
+			// The harness stopped verify.sh under the run: neither a pass nor
+			// a failure of the run.
 			res.Reason = ErrCancelled
+			res.FailReason = ""
 		}
 		return res
 	}
@@ -222,12 +284,14 @@ func cancelled(res Result, out outcome) Result {
 	res.Cancelled = true
 	res.Error = ErrCancelled
 	res.Reason = ErrCancelled
+	res.FailReason = ""
 	if out.Model != "" && res.Model == "" {
 		res.Model = out.Model
 	}
 	if out.found {
 		res.Turns, res.Compactions = out.NumTurns, out.NumCompactions
 		res.Usage, res.SessionPath = out.Usage, out.SessionPath
+		res.Metrics = out.Metrics
 		return res
 	}
 	res.Turns = out.turns
@@ -240,6 +304,36 @@ func failed(res Result, err error) Result {
 	res.Error = err.Error()
 	res.Reason = cleanReason(firstLine(res.Error))
 	return res
+}
+
+// setupFailed marks res as a failure of the harness itself: the run never
+// started, so the temp copy, the git repository, the prompt or the torno
+// binary was the problem.
+func setupFailed(res Result, err error) Result {
+	res = failed(res, err)
+	res.FailReason = failSetupFailed
+	return res
+}
+
+// failReasonOnError is the fail reason of a run that ended in err: the harness
+// timeout, or a failure of the run itself.
+func failReasonOnError(err error) string {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return failTimeout
+	}
+	return failTornoError
+}
+
+// failReasonOnSubtype is the fail reason of a run torno reported as failed: the
+// turn limit, the cost budget, or any other error.
+func failReasonOnSubtype(subtype string) string {
+	switch subtype {
+	case subMaxTurns:
+		return failMaxTurns
+	case subMaxCost:
+		return failMaxCost
+	}
+	return failTornoError
 }
 
 // errorReason is the Reason of a run that ended in err: a timeout and a
@@ -323,6 +417,7 @@ func (o outcome) ok() bool {
 // Result subtypes of the headless runner.
 const (
 	subMaxTurns  = "error_max_turns"
+	subMaxCost   = "error_max_cost"
 	subCancelled = "cancelled"
 )
 
@@ -339,6 +434,7 @@ type event struct {
 	Usage          llm.Usage `json:"usage"`
 	Model          string    `json:"model"`
 	SessionPath    string    `json:"session_path"`
+	Metrics
 }
 
 // maxLine is the longest stream-json line accepted. The result line carries the

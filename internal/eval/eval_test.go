@@ -367,6 +367,125 @@ func TestRunReason(t *testing.T) {
 	}
 }
 
+// TestRunFailReason checks the machine-readable reason of every failure the
+// harness can produce, and that a pass and a cancelled run carry none (R1).
+func TestRunFailReason(t *testing.T) {
+	requireTools(t)
+	failingVerify := "#!/usr/bin/env bash\necho 'nope'\nexit 1\n"
+	timeoutVerify := "#!/usr/bin/env bash\nsleep 10\n"
+	tests := []struct {
+		name     string
+		verify   string // verify.sh body; empty keeps the passing one
+		body     string // torno stub body
+		opt      Options
+		dirProm  bool // make prompt.md a directory: the harness cannot read it
+		cancel   bool
+		want     string
+		wantPass bool
+	}{
+		{"pass", "", stream(passStream) + "exit 0\n", Options{}, false, false, "", true},
+		{"verify failed", failingVerify, stream(passStream) + "exit 0\n", Options{}, false, false, failVerifyFailed, false},
+		{"max turns", "", stream(maxTurnsStream) + "exit 2\n", Options{}, false, false, failMaxTurns, false},
+		{
+			"harness cost budget", "", stream(overBudgetResult) + "exit 0\n",
+			Options{MaxCostUSD: 0.01}, false, false, failMaxCost, false,
+		},
+		{
+			"torno cost budget", "",
+			stream(`{"type":"result","subtype":"error_max_cost","is_error":true,"error":"cost budget reached ($0.5)","num_turns":2}`) + "exit 3\n",
+			Options{}, false, false, failMaxCost, false,
+		},
+		{"torno timeout", "", "sleep 10\n", Options{Timeout: 200 * time.Millisecond}, false, false, failTimeout, false},
+		{"verify timeout", timeoutVerify, stream(passStream) + "exit 0\n", Options{Timeout: 500 * time.Millisecond}, false, false, failTimeout, false},
+		{
+			"torno error", "",
+			stream(`{"type":"result","subtype":"error_during_execution","is_error":true,"error":"provider down","num_turns":1}`) + "exit 1\n",
+			Options{}, false, false, failTornoError, false,
+		},
+		{"no result line", "", "exit 3\n", Options{}, false, false, failTornoError, false},
+		{"setup failed", "", stream(passStream) + "exit 0\n", Options{}, true, false, failSetupFailed, false},
+		{"cancelled", "", stream(passStream) + "exit 0\n", Options{}, false, true, "", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sc := writeScenario(t, t.TempDir(), "s")
+			logPaths(t)
+			if tt.verify != "" {
+				writeFile(t, filepath.Join(sc.Dir, "verify.sh"), tt.verify)
+			}
+			if tt.dirProm {
+				path := filepath.Join(sc.Dir, "prompt.md")
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Mkdir(path, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ctx := context.Background()
+			if tt.cancel {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				cancel()
+			}
+			tt.opt.Torno, tt.opt.Models = fakeTorno(t, tt.body), []string{"m"}
+
+			rs := Run(ctx, sc, tt.opt)
+			if len(rs) != 1 {
+				t.Fatalf("Run returned %d results, want 1", len(rs))
+			}
+			r := rs[0]
+			if r.Pass != tt.wantPass {
+				t.Errorf("Pass = %v, want %v (error %q)", r.Pass, tt.wantPass, r.Error)
+			}
+			if r.FailReason != tt.want {
+				t.Errorf("FailReason = %q, want %q", r.FailReason, tt.want)
+			}
+		})
+	}
+}
+
+// TestRunMetrics checks that the run metrics of the result line (T196) reach
+// the Result, and that a run that reported none keeps the zero value.
+func TestRunMetrics(t *testing.T) {
+	requireTools(t)
+	const metricsStream = `{"type":"result","subtype":"success","is_error":false,` +
+		`"num_turns":2,"num_compactions":0,"total_cost_usd":0.0025,` +
+		`"usage":{"input_tokens":100,"output_tokens":20,"cached_tokens":40,"cost_usd":0.0025},` +
+		`"model":"gemma-free","session_path":"/tmp/session.jsonl",` +
+		`"model_ms":3800,"tool_ms":410,"num_tool_calls":4,"num_tool_errors":1,` +
+		`"num_retries":1,"model_fallback":"backup-free","budget_note":true}`
+	tests := []struct {
+		name string
+		body string
+		want Metrics
+	}{
+		{
+			"result line",
+			stream(metricsStream) + "exit 0\n",
+			Metrics{
+				ModelMS: 3800, ToolMS: 410, NumToolCalls: 4, NumToolErrors: 1,
+				NumRetries: 1, ModelFallback: "backup-free", BudgetNote: true,
+			},
+		},
+		{"no metrics", stream(passStream) + "exit 0\n", Metrics{}},
+		{"no result line", "exit 3\n", Metrics{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sc := writeScenario(t, t.TempDir(), "s")
+			logPaths(t)
+			rs := Run(context.Background(), sc, Options{Torno: fakeTorno(t, tt.body), Models: []string{"m"}})
+			if len(rs) != 1 {
+				t.Fatalf("Run returned %d results, want 1", len(rs))
+			}
+			if rs[0].Metrics != tt.want {
+				t.Errorf("Metrics = %+v, want %+v", rs[0].Metrics, tt.want)
+			}
+		})
+	}
+}
+
 // TestRunCancelledReason checks that a run started with an already-cancelled
 // context is reported cancelled before it touched anything, with no turns and
 // no cost.

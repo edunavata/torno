@@ -68,6 +68,71 @@ func TestWriteJSONL(t *testing.T) {
 	}
 }
 
+// TestWriteJSONLRowFields checks the fields a row gained in R1: the arm, the
+// repetition, the seed of the batch, the run metrics of the result object and
+// the fail reason. A run that reported no metrics carries zero values for them,
+// never nothing.
+func TestWriteJSONLRowFields(t *testing.T) {
+	rs := []Result{
+		{
+			Scenario: "s", Model: "m", Arm: "cheap", Rep: 2, Seed: 42, Pass: true,
+			Metrics: Metrics{
+				ModelMS: 3800, ToolMS: 410, NumToolCalls: 4, NumToolErrors: 1,
+				NumRetries: 1, ModelFallback: "backup-free", BudgetNote: true,
+			},
+		},
+		{Scenario: "s", Model: "m", Rep: 1, Seed: 42, FailReason: failVerifyFailed, Error: "verify.sh: boom"},
+		{Scenario: "s", Model: "m", Rep: 3, Seed: 42, Cancelled: true},
+	}
+	var buf bytes.Buffer
+	if err := WriteJSONL(&buf, rs); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("WriteJSONL wrote %d lines, want 3", len(lines))
+	}
+
+	var got map[string]any
+	if err := json.Unmarshal([]byte(lines[0]), &got); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{
+		"arm": "cheap", "rep": float64(2), "seed": float64(42), "fail_reason": "",
+		"model_ms": float64(3800), "tool_ms": float64(410), "num_tool_calls": float64(4),
+		"num_tool_errors": float64(1), "num_retries": float64(1),
+		"model_fallback": "backup-free", "budget_note": true,
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("%s = %v, want %v", k, got[k], v)
+		}
+	}
+
+	// A failed run names its fail reason; a cancelled one is not a failure and
+	// states none, and both carry the metrics as zero values.
+	if err := json.Unmarshal([]byte(lines[1]), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got["fail_reason"] != failVerifyFailed {
+		t.Errorf("fail_reason = %v, want %s", got["fail_reason"], failVerifyFailed)
+	}
+	if err := json.Unmarshal([]byte(lines[2]), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got["fail_reason"] != "" || got["cancelled"] != true {
+		t.Errorf("row = %v, want a cancelled run without a fail reason", got)
+	}
+	for _, field := range []string{
+		"model_ms", "tool_ms", "num_tool_calls", "num_tool_errors",
+		"num_retries", "model_fallback", "budget_note",
+	} {
+		if _, ok := got[field]; !ok {
+			t.Errorf("a row without metrics has no %q field", field)
+		}
+	}
+}
+
 // TestReporterQueueOrder checks that results added from concurrent runs, out
 // of order, are written in queue order and kept for the summary table.
 func TestReporterQueueOrder(t *testing.T) {

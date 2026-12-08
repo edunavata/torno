@@ -22,11 +22,17 @@ const (
 
 // jsonResult is one line of the JSONL report.
 type jsonResult struct {
-	Scenario  string `json:"scenario"`
-	Model     string `json:"model"`
-	Pass      bool   `json:"pass"`
-	Cancelled bool   `json:"cancelled,omitempty"`
-	Turns     int    `json:"turns"`
+	Scenario string `json:"scenario"`
+	Model    string `json:"model"`
+	// Arm is the free-text label of the batch (--arm), "" when it has none.
+	Arm string `json:"arm"`
+	// Rep is the 1-based repetition inside the batch (--reps) and Seed the
+	// seed the run order was shuffled with (--seed).
+	Rep       int   `json:"rep"`
+	Seed      int64 `json:"seed"`
+	Pass      bool  `json:"pass"`
+	Cancelled bool  `json:"cancelled,omitempty"`
+	Turns     int   `json:"turns"`
 	// TurnsAfterGreen is -1 when the run made no green check (D-046).
 	TurnsAfterGreen int     `json:"turns_after_green"`
 	Compactions     int     `json:"compactions"`
@@ -35,25 +41,35 @@ type jsonResult struct {
 	CachedTokens    int     `json:"cached_tokens"`
 	CostUSD         float64 `json:"cost_usd"`
 	DurationMS      int64   `json:"duration_ms"`
-	SessionPath     string  `json:"session_path"`
-	TornoVersion    string  `json:"torno_version"`
-	Error           string  `json:"error,omitempty"`
+	// Metrics is embedded, so the run metrics of the result object (T196) are
+	// fields of the row itself; they are zero when the run reported none.
+	Metrics
+	SessionPath  string `json:"session_path"`
+	TornoVersion string `json:"torno_version"`
+	// FailReason is "" on a pass and the machine-readable cause of the failure
+	// otherwise.
+	FailReason string `json:"fail_reason"`
+	Error      string `json:"error,omitempty"`
 }
 
-// WriteJSONL writes one line per run with pass or fail, turns, turns after the
-// first green check, tokens, cached tokens, cost, duration, session path,
-// compactions and the torno version of the binary that ran it. A run the
-// harness interrupted carries "cancelled": true instead of a failure.
+// WriteJSONL writes one line per run: pass or fail, arm, repetition and seed of
+// the batch, turns, turns after the first green check, tokens, cached tokens,
+// cost, duration, the run metrics of the result object, session path,
+// compactions, the torno version of the binary that ran it and, on a failure,
+// its fail_reason. A run the harness interrupted carries "cancelled": true
+// instead of a failure.
 func WriteJSONL(w io.Writer, rs []Result) error {
 	enc := json.NewEncoder(w)
 	for _, r := range rs {
 		line := jsonResult{
-			Scenario: r.Scenario, Model: r.Model, Pass: r.Pass, Cancelled: r.Cancelled,
+			Scenario: r.Scenario, Model: r.Model, Arm: r.Arm, Rep: r.Rep, Seed: r.Seed,
+			Pass: r.Pass, Cancelled: r.Cancelled,
 			Turns: r.Turns, TurnsAfterGreen: r.TurnsAfterGreen, Compactions: r.Compactions,
 			InputTokens: r.Usage.InputTokens, OutputTokens: r.Usage.OutputTokens,
 			CachedTokens: r.Usage.CachedTokens, CostUSD: r.Usage.CostUSD,
-			DurationMS: r.Duration.Milliseconds(), SessionPath: r.SessionPath,
-			TornoVersion: r.TornoVersion, Error: r.Error,
+			DurationMS: r.Duration.Milliseconds(), Metrics: r.Metrics,
+			SessionPath:  r.SessionPath,
+			TornoVersion: r.TornoVersion, FailReason: r.FailReason, Error: r.Error,
 		}
 		if err := enc.Encode(line); err != nil {
 			return fmt.Errorf("write jsonl: %w", err)

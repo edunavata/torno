@@ -33,6 +33,15 @@ const resultStream = `{"type":"result","subtype":"success","is_error":false,` +
 	`"usage":{"input_tokens":10,"output_tokens":5,"cost_usd":0.001},` +
 	`"model":"m","session_path":"/tmp/s.jsonl"}`
 
+// metricsStream is the result line of a run that reported the run metrics of
+// the result object (T196).
+const metricsStream = `{"type":"result","subtype":"success","is_error":false,` +
+	`"num_turns":2,"num_compactions":0,"total_cost_usd":0.001,` +
+	`"usage":{"input_tokens":10,"output_tokens":5,"cost_usd":0.001},` +
+	`"model":"m","session_path":"/tmp/s.jsonl",` +
+	`"model_ms":3800,"tool_ms":410,"num_tool_calls":4,"num_tool_errors":1,` +
+	`"num_retries":1,"model_fallback":"backup-free","budget_note":true}`
+
 // fakeTornoVersion is the one line every torno stub prints for --version, so a
 // test can check the version the banner and the JSONL rows carry (D-037).
 const fakeTornoVersion = "torno test (0000000)"
@@ -44,7 +53,7 @@ func TestParseDefaults(t *testing.T) {
 	}
 	want := options{
 		Tasks: defaultTasks, TornoArgs: defaultTornoArgs,
-		MaxTurns: defaultMaxTurns, MaxCost: defaultMaxCost,
+		MaxTurns: defaultMaxTurns, MaxCost: defaultMaxCost, Reps: defaultReps,
 		Jobs: 1, PerModel: defaultPerModel,
 	}
 	if !reflect.DeepEqual(opt, want) {
@@ -73,6 +82,7 @@ func TestHelp(t *testing.T) {
 	for _, want := range []string{
 		"usage:", "--tasks DIR", "--models LIST", "--torno PATH", "--torno-arg ARG",
 		"--max-turns N", "--max-cost USD", "--timeout DURATION", "-j N", "--per-model N",
+		"--reps K", "--seed N", "--arm NAME",
 		"--jsonl FILE", "-v, --verbose", "-V, --version", "-h, --help",
 		"Exit codes:", "64   usage error", "(default: 30)", "(default: 1)", "(default: eval/tasks)",
 	} {
@@ -168,7 +178,7 @@ func TestParseFlags(t *testing.T) {
 			[]string{"--models", "a, b ,"},
 			options{
 				Models: []string{"a", "b"}, Tasks: defaultTasks, TornoArgs: defaultTornoArgs,
-				MaxTurns: defaultMaxTurns, MaxCost: defaultMaxCost,
+				MaxTurns: defaultMaxTurns, MaxCost: defaultMaxCost, Reps: defaultReps,
 				Jobs: 2, PerModel: defaultPerModel,
 			},
 		},
@@ -177,7 +187,7 @@ func TestParseFlags(t *testing.T) {
 			[]string{"--models", "a,,b"},
 			options{
 				Models: []string{"a", "b"}, Tasks: defaultTasks, TornoArgs: defaultTornoArgs,
-				MaxTurns: defaultMaxTurns, MaxCost: defaultMaxCost,
+				MaxTurns: defaultMaxTurns, MaxCost: defaultMaxCost, Reps: defaultReps,
 				Jobs: 2, PerModel: defaultPerModel,
 			},
 		},
@@ -186,13 +196,15 @@ func TestParseFlags(t *testing.T) {
 			[]string{
 				"--models", "m", "--tasks", "t", "--torno", "/bin/torno",
 				"--max-turns", "5", "--max-cost", "0.25", "--jsonl", "r.jsonl", "--timeout", "90s",
+				"--reps", "3", "--seed", "42", "--arm", "cheap",
 				"-j", "4", "--per-model", "2",
 				"--torno-arg", "--permission-mode", "--torno-arg", "plan", "-v",
 			},
 			options{
 				Models: []string{"m"}, Tasks: "t", Torno: "/bin/torno",
 				TornoArgs: []string{"--permission-mode", "plan"},
-				MaxTurns:  5, MaxCost: 0.25, Jobs: 4, PerModel: 2,
+				MaxTurns:  5, MaxCost: 0.25, Reps: 3, Seed: 42, Arm: "cheap",
+				Jobs: 4, PerModel: 2,
 				JSONL: "r.jsonl", Timeout: 90 * time.Second, Verbose: true,
 			},
 		},
@@ -201,7 +213,7 @@ func TestParseFlags(t *testing.T) {
 			[]string{"--verbose"},
 			options{
 				Tasks: defaultTasks, TornoArgs: defaultTornoArgs,
-				MaxTurns: defaultMaxTurns, MaxCost: defaultMaxCost,
+				MaxTurns: defaultMaxTurns, MaxCost: defaultMaxCost, Reps: defaultReps,
 				Jobs: 1, PerModel: defaultPerModel, Verbose: true,
 			},
 		},
@@ -226,6 +238,8 @@ func TestParseErrors(t *testing.T) {
 	}{
 		{"negative max turns", []string{"--max-turns", "-1"}},
 		{"negative max cost", []string{"--max-cost", "-0.01"}},
+		{"zero reps", []string{"--reps", "0"}},
+		{"negative seed", []string{"--seed", "-1"}},
 		{"negative timeout", []string{"--timeout", "-1s"}},
 		{"negative jobs", []string{"-j", "-1"}},
 		{"zero per model", []string{"--per-model", "0"}},
@@ -301,22 +315,28 @@ func TestRunWritesReports(t *testing.T) {
 	if len(lines) != 4 {
 		t.Fatalf("WriteJSONL wrote %d lines, want 4: %q", len(lines), lines)
 	}
-	want := []struct{ scenario, model string }{
-		{"one", "a"}, {"one", "b"}, {"two", "a"}, {"two", "b"},
-	}
-	for i, w := range want {
+	// The rows are in queue order, which the seed shuffles: the report of a
+	// batch is not ordered by scenario. Every (scenario, model) pair is there
+	// exactly once.
+	want := map[string]bool{"one/a": false, "one/b": false, "two/a": false, "two/b": false}
+	for i, line := range lines {
 		var got struct {
 			Scenario string `json:"scenario"`
 			Model    string `json:"model"`
 			Pass     bool   `json:"pass"`
 			Turns    int    `json:"turns"`
 		}
-		if err := json.Unmarshal([]byte(lines[i]), &got); err != nil {
+		if err := json.Unmarshal([]byte(line), &got); err != nil {
 			t.Fatalf("line %d: %v", i, err)
 		}
-		if got.Scenario != w.scenario || got.Model != w.model || !got.Pass || got.Turns != 2 {
-			t.Errorf("line %d = %+v, want %s/%s pass with 2 turns", i, got, w.scenario, w.model)
+		if !got.Pass || got.Turns != 2 {
+			t.Errorf("line %d = %+v, want a pass with 2 turns", i, got)
 		}
+		key := got.Scenario + "/" + got.Model
+		if _, ok := want[key]; !ok || want[key] {
+			t.Errorf("line %d = %s, want each scenario and model exactly once", i, key)
+		}
+		want[key] = true
 	}
 
 	table := stderr.String()
@@ -326,6 +346,309 @@ func TestRunWritesReports(t *testing.T) {
 	// The results file is named when the run starts and when it ends.
 	if n := strings.Count(table, path); n != 2 {
 		t.Errorf("stderr names the results file %d times, want 2:\n%s", n, table)
+	}
+}
+
+// TestRunReps checks that --reps K runs every (scenario, model) K times with a
+// 1-based rep index, that the batch seed reaches every row and that the rows
+// follow the shuffled queue (R2).
+func TestRunReps(t *testing.T) {
+	requireTools(t)
+	root := t.TempDir()
+	writeScenario(t, root, "one")
+	writeScenario(t, root, "two")
+
+	var stdout, stderr bytes.Buffer
+	code := run([]string{
+		"--tasks", root, "--torno", fakeTorno(t), "--models", "a,b",
+		"--reps", "3", "--seed", "11", "--jsonl", "-",
+	}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("run = %d, want 0; stderr: %s", code, stderr.String())
+	}
+
+	lines := reportLines(stdout.String())
+	if len(lines) != 12 {
+		t.Fatalf("the report has %d rows, want 12 (2 scenarios x 2 models x 3 reps)", len(lines))
+	}
+	scs, err := scenarios(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	queue := buildQueue(scs, []string{"a", "b"}, 3, 11)
+	seen := map[string]bool{}
+	for i, line := range lines {
+		var got struct {
+			Scenario string `json:"scenario"`
+			Model    string `json:"model"`
+			Rep      int    `json:"rep"`
+			Seed     int64  `json:"seed"`
+		}
+		if err := json.Unmarshal([]byte(line), &got); err != nil {
+			t.Fatalf("row %d: %v", i, err)
+		}
+		w := queue[i]
+		if got.Scenario != w.scenario.Name || got.Model != w.model || got.Rep != w.rep {
+			t.Errorf("row %d = %s/%s rep %d, want %s/%s rep %d",
+				i, got.Scenario, got.Model, got.Rep, w.scenario.Name, w.model, w.rep)
+		}
+		if got.Seed != 11 {
+			t.Errorf("row %d seed = %d, want 11", i, got.Seed)
+		}
+		seen[fmt.Sprintf("%s/%s/%d", got.Scenario, got.Model, got.Rep)] = true
+	}
+	if len(seen) != 12 {
+		t.Errorf("the report has %d distinct (scenario, model, rep) rows, want 12", len(seen))
+	}
+	if got := firstLine(stderr.String()); !strings.Contains(got, "2 scenarios x 2 models x 3 reps = 12 runs") {
+		t.Errorf("start line = %q, want the repetitions it ran", got)
+	}
+}
+
+// TestRunRowMetrics checks that the run metrics of the result line (T196)
+// reach the JSONL row, and stay zero values on a run that reported none.
+func TestRunRowMetrics(t *testing.T) {
+	requireTools(t)
+	root := t.TempDir()
+	writeScenario(t, root, "one")
+
+	for _, tt := range []struct {
+		name   string
+		stream string
+		want   map[string]any
+	}{
+		{"reported", metricsStream, map[string]any{
+			"model_ms": float64(3800), "tool_ms": float64(410), "num_tool_calls": float64(4),
+			"num_tool_errors": float64(1), "num_retries": float64(1),
+			"model_fallback": "backup-free", "budget_note": true,
+		}},
+		{"not reported", resultStream, map[string]any{
+			"model_ms": float64(0), "tool_ms": float64(0), "num_tool_calls": float64(0),
+			"num_tool_errors": float64(0), "num_retries": float64(0),
+			"model_fallback": "", "budget_note": false,
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			bin := fakeTornoStream(t, tt.stream)
+			code := run([]string{"--tasks", root, "--torno", bin, "--models", "a", "--jsonl", "-"},
+				&stdout, &stderr)
+			if code != 0 {
+				t.Fatalf("run = %d, want 0; stderr: %s", code, stderr.String())
+			}
+			var got map[string]any
+			if err := json.Unmarshal([]byte(strings.TrimSpace(stdout.String())), &got); err != nil {
+				t.Fatal(err)
+			}
+			for k, v := range tt.want {
+				if got[k] != v {
+					t.Errorf("%s = %v, want %v", k, got[k], v)
+				}
+			}
+		})
+	}
+}
+
+// fakeTornoStream writes an executable torno stub that prints stream as its
+// stream-json output, and returns its path.
+func fakeTornoStream(t *testing.T, stream string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "torno")
+	writeFile(t, path, `#!/usr/bin/env bash
+set -euo pipefail
+if [[ "${1:-}" == "--version" ]]; then printf '%s\n' "`+fakeTornoVersion+`"; exit 0; fi
+cat <<'JSON'
+`+stream+"\nJSON\n")
+	if err := os.Chmod(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// TestRunRowLabels checks the arm label and the batch seed of a row: --arm
+// reaches every row, a batch without one carries "", and the seed printed on
+// stderr is the one stored in the row (R1, R2).
+func TestRunRowLabels(t *testing.T) {
+	requireTools(t)
+	root := t.TempDir()
+	writeScenario(t, root, "one")
+
+	for _, tt := range []struct {
+		name string
+		args []string
+		arm  string
+	}{
+		{"with arm", []string{"--arm", "cheap"}, "cheap"},
+		{"without arm", nil, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			args := append([]string{
+				"--tasks", root, "--torno", fakeTorno(t), "--models", "a",
+				"--seed", "5", "--jsonl", "-",
+			}, tt.args...)
+			if code := run(args, &stdout, &stderr); code != 0 {
+				t.Fatalf("run = %d, want 0; stderr: %s", code, stderr.String())
+			}
+
+			var got struct {
+				Arm  string `json:"arm"`
+				Rep  int    `json:"rep"`
+				Seed int64  `json:"seed"`
+			}
+			if err := json.Unmarshal([]byte(strings.TrimSpace(stdout.String())), &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.Arm != tt.arm || got.Rep != 1 || got.Seed != 5 {
+				t.Errorf("arm/rep/seed = %q/%d/%d, want %q/1/5", got.Arm, got.Rep, got.Seed, tt.arm)
+			}
+			if want := orderLine(5); !strings.Contains(stderr.String(), want) {
+				t.Errorf("stderr =\n%s\nwant the line %q", stderr.String(), want)
+			}
+		})
+	}
+}
+
+// TestRunSeedOrder checks that the seed of the batch is printed on stderr and
+// stored in every row, that a fixed seed reproduces the order of the report and
+// that two seeds give different orders (R2).
+func TestRunSeedOrder(t *testing.T) {
+	requireTools(t)
+	root := t.TempDir()
+	for _, name := range []string{"one", "two", "three"} {
+		writeScenario(t, root, name)
+	}
+
+	// runOne runs one batch and returns the order of the rows as
+	// "scenario/model" and the seed its rows carry.
+	runBatch := func(t *testing.T, args ...string) ([]string, int64) {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		base := []string{"--tasks", root, "--torno", fakeTorno(t), "--models", "a,b", "--jsonl", "-"}
+		if code := run(append(base, args...), &stdout, &stderr); code != 0 {
+			t.Fatalf("run = %d, want 0; stderr: %s", code, stderr.String())
+		}
+
+		var printed, again int64
+		found := false
+		for _, line := range reportLines(stderr.String()) {
+			if _, err := fmt.Sscanf(line,
+				"torno-eval: order seed %d (rerun with --seed %d)", &printed, &again); err == nil {
+				found = true
+				if printed != again {
+					t.Errorf("seed line %q does not name the seed twice", line)
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("stderr has no seed line:\n%s", stderr.String())
+		}
+
+		var order []string
+		for i, line := range reportLines(stdout.String()) {
+			var row struct {
+				Scenario string `json:"scenario"`
+				Model    string `json:"model"`
+				Seed     int64  `json:"seed"`
+			}
+			if err := json.Unmarshal([]byte(line), &row); err != nil {
+				t.Fatalf("row %d: %v", i, err)
+			}
+			if row.Seed != printed {
+				t.Errorf("row %d seed = %d, want the printed %d", i, row.Seed, printed)
+			}
+			order = append(order, row.Scenario+"/"+row.Model)
+		}
+		return order, printed
+	}
+
+	first, seed := runBatch(t, "--seed", "1")
+	again, _ := runBatch(t, "--seed", "1")
+	other, _ := runBatch(t, "--seed", "2")
+	def, defSeed := runBatch(t)
+
+	if seed != 1 {
+		t.Errorf("--seed 1 printed the seed %d", seed)
+	}
+	if !slices.Equal(first, again) {
+		t.Errorf("the same seed gave two orders: %v and %v", first, again)
+	}
+	if slices.Equal(first, other) {
+		t.Errorf("seeds 1 and 2 gave the same order: %v", first)
+	}
+	if defSeed == 0 {
+		t.Error("a batch without --seed stored no seed")
+	}
+	if len(def) != len(first) {
+		t.Errorf("the default seed ran %d runs, want %d", len(def), len(first))
+	}
+}
+
+// TestBuildQueue checks the runs of a batch: every (scenario, model, rep)
+// triple once, each with its place and its label, and an order that is
+// reproducible for a fixed seed, shuffled at all, and different for another
+// seed.
+func TestBuildQueue(t *testing.T) {
+	scs := []eval.Scenario{{Name: "one"}, {Name: "two"}, {Name: "three"}}
+	models := []string{"a", "b"}
+
+	queue := buildQueue(scs, models, 3, 1)
+	if len(queue) != 18 {
+		t.Fatalf("queue = %d runs, want 18 (3 scenarios x 2 models x 3 reps)", len(queue))
+	}
+	seen := map[string]bool{}
+	reps := map[string][]int{}
+	for i, j := range queue {
+		if j.idx != i+1 {
+			t.Errorf("run %d has place %d, want %d", i, j.idx, i+1)
+		}
+		if want := fmt.Sprintf("[%d/%d] %s %s", i+1, len(queue), j.scenario.Name, j.model); j.label != want {
+			t.Errorf("run %d label = %q, want %q", i, j.label, want)
+		}
+		key := fmt.Sprintf("%s/%s/%d", j.scenario.Name, j.model, j.rep)
+		if seen[key] {
+			t.Errorf("run %s queued twice", key)
+		}
+		seen[key] = true
+		reps[j.scenario.Name+"/"+j.model] = append(reps[j.scenario.Name+"/"+j.model], j.rep)
+	}
+	if len(seen) != 18 {
+		t.Errorf("the queue has %d distinct runs, want 18", len(seen))
+	}
+	for cell, got := range reps {
+		sort.Ints(got)
+		if !reflect.DeepEqual(got, []int{1, 2, 3}) {
+			t.Errorf("the repetitions of %s are %v, want [1 2 3]", cell, got)
+		}
+	}
+
+	if got := buildQueue(scs, models, 3, 1); !reflect.DeepEqual(got, queue) {
+		t.Error("the same seed gave another order")
+	}
+	if got := buildQueue(scs, models, 3, 2); reflect.DeepEqual(got, queue) {
+		t.Error("two different seeds gave the same order")
+	}
+
+	// The order the queue is built in is the sorted one; at least one of the
+	// first seeds must shuffle it, or nothing is randomised at all.
+	var sorted []string
+	for _, sc := range scs {
+		for _, m := range models {
+			for rep := 1; rep <= 3; rep++ {
+				sorted = append(sorted, fmt.Sprintf("%s/%s/%d", sc.Name, m, rep))
+			}
+		}
+	}
+	shuffled := false
+	for seed := int64(1); seed <= 5 && !shuffled; seed++ {
+		var order []string
+		for _, j := range buildQueue(scs, models, 3, seed) {
+			order = append(order, fmt.Sprintf("%s/%s/%d", j.scenario.Name, j.model, j.rep))
+		}
+		shuffled = !slices.Equal(order, sorted)
+	}
+	if !shuffled {
+		t.Error("the queue keeps the sorted order for every seed")
 	}
 }
 
@@ -339,7 +662,7 @@ func TestRunPrintsProgress(t *testing.T) {
 	writeScenario(t, root, "two")
 
 	var stdout, stderr bytes.Buffer
-	code := run([]string{"--tasks", root, "--torno", fakeTorno(t), "--models", "a,b", "--jsonl", "-"},
+	code := run([]string{"--tasks", root, "--torno", fakeTorno(t), "--models", "a,b", "--seed", "7", "--jsonl", "-"},
 		&stdout, &stderr)
 	if code != 0 {
 		t.Fatalf("run = %d, want 0; stderr: %s", code, stderr.String())
@@ -357,26 +680,43 @@ func TestRunPrintsProgress(t *testing.T) {
 		}
 	}
 
-	// Quiet by default: a start line, one line per finished run and the
-	// summary. Runs are in flight together, so the lines of two runs swap
-	// places; the labels keep them readable and the test sorts them. Durations
-	// are replaced by T, the wall clock is not part of the golden output.
+	// Quiet by default: a start line, the seed of the run order, one line per
+	// finished run and the summary. Runs are in flight together, so the lines
+	// of two runs swap places; the labels keep them readable and the test
+	// sorts them. Durations are replaced by T, the wall clock and the seed are
+	// not part of the golden output beyond the seed line.
 	lines := reportLines(normalizeTimes(stderr.String()))
-	if len(lines) != 9 {
-		t.Fatalf("stderr has %d lines, want 9:\n%s", len(lines), stderr.String())
+	if len(lines) != 10 {
+		t.Fatalf("stderr has %d lines, want 10:\n%s", len(lines), stderr.String())
 	}
-	sort.Strings(lines[1:5])
+	sort.Strings(lines[2:6])
+	scs, err := scenarios(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	queue := buildQueue(scs, []string{"a", "b"}, 1, 7)
 	want := []string{
 		"torno-eval: 2 scenarios x 2 models = 4 runs, 2 in flight, " + fakeTornoVersion,
-		"[1/4] one a: PASS 2 turns $0.0010 T",
-		"[2/4] one b: PASS 2 turns $0.0010 T",
-		"[3/4] two a: PASS 2 turns $0.0010 T",
-		"[4/4] two b: PASS 2 turns $0.0010 T",
-		"MODEL  PASS  AVG TURNS  COST     TIME",
-		"a      2/2   2.0        $0.0020  T",
-		"b      2/2   2.0        $0.0020  T",
-		"total cost: $0.0040 (4 runs, 4 passed)",
+		"torno-eval: order seed 7 (rerun with --seed 7)",
 	}
+	for i, j := range queue {
+		want = append(want, fmt.Sprintf("[%d/%d] %s %s: PASS 2 turns $0.0010 T",
+			i+1, len(queue), j.scenario.Name, j.model))
+	}
+	sort.Strings(want[2:])
+	want = append(want, "MODEL  PASS  AVG TURNS  COST     TIME")
+	// The table keeps the order the models first appear in, which is the
+	// shuffled queue order.
+	var seen []string
+	for _, j := range queue {
+		if !slices.Contains(seen, j.model) {
+			seen = append(seen, j.model)
+		}
+	}
+	for _, model := range seen {
+		want = append(want, fmt.Sprintf("%s      2/2   2.0        $0.0020  T", model))
+	}
+	want = append(want, "total cost: $0.0040 (4 runs, 4 passed)")
 	if !reflect.DeepEqual(lines, want) {
 		t.Errorf("stderr =\n%s\nwant\n%s", strings.Join(lines, "\n"), strings.Join(want, "\n"))
 	}
@@ -461,7 +801,7 @@ func TestRunVerbose(t *testing.T) {
 	writeScenario(t, root, "one")
 
 	var stderr bytes.Buffer
-	code := run([]string{"--tasks", root, "--torno", fakeTorno(t), "--models", "a", "--jsonl", "-", "-v"},
+	code := run([]string{"--tasks", root, "--torno", fakeTorno(t), "--models", "a", "--seed", "7", "--jsonl", "-", "-v"},
 		io.Discard, &stderr)
 	if code != 0 {
 		t.Fatalf("run = %d, want 0; stderr: %s", code, stderr.String())
@@ -469,10 +809,11 @@ func TestRunVerbose(t *testing.T) {
 	got := reportLines(normalizeTimes(stderr.String()))
 	want := []string{
 		"torno-eval: 1 scenario x 1 model = 1 run, 1 in flight, " + fakeTornoVersion,
+		"torno-eval: order seed 7 (rerun with --seed 7)",
 		"[1/1] one a: running...",
 		"[1/1] one a: PASS 2 turns $0.0010 T",
 	}
-	if len(got) < len(want) || !reflect.DeepEqual(got[:3], want) {
+	if len(got) < len(want) || !reflect.DeepEqual(got[:4], want) {
 		t.Errorf("stderr =\n%s\nwant it to start with\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
@@ -510,12 +851,23 @@ func TestRunSignalCancels(t *testing.T) {
 	t.Setenv("FAKE_TORNO_MARKER", marker)
 	path := filepath.Join(t.TempDir(), "results.jsonl")
 
+	// Only the first run of the queue starts, so the test needs the order the
+	// seed gives it.
+	scs, err := scenarios(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(scs) != 3 {
+		t.Fatalf("scenarios = %d, want 3", len(scs))
+	}
+	want := buildQueue(scs, []string{"a"}, 1, 7)[0].scenario.Name
+
 	var stderr bytes.Buffer
 	done := make(chan int, 1)
 	go func() {
 		done <- run([]string{
 			"--tasks", root, "--torno", fakeTornoSlow(t), "--models", "a",
-			"-j", "1", "--jsonl", path,
+			"-j", "1", "--seed", "7", "--jsonl", path,
 		}, io.Discard, &stderr)
 	}()
 
@@ -551,15 +903,15 @@ func TestRunSignalCancels(t *testing.T) {
 	if err := json.Unmarshal([]byte(lines[0]), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Scenario != "one" || got.Model != "a" || got.Pass || !got.Cancelled {
-		t.Errorf("report line = %+v, want a cancelled run of one/a", got)
+	if got.Scenario != want || got.Model != "a" || got.Pass || !got.Cancelled {
+		t.Errorf("report line = %+v, want a cancelled run of %s/a", got, want)
 	}
 	if got.Turns != 1 || got.CostUSD != 0.25 {
 		t.Errorf("report line = %+v, want the 1 turn and the $0.25 the run had spent", got)
 	}
 
 	out := stderr.String()
-	if !strings.Contains(out, "[1/3] one a: cancelled 1 turns $0.2500") {
+	if !strings.Contains(out, "[1/3] "+want+" a: cancelled 1 turns $0.2500") {
 		t.Errorf("stderr =\n%s\nwant a cancelled line for the interrupted run", out)
 	}
 	for _, label := range []string{"[2/3]", "[3/3]"} {
@@ -672,22 +1024,33 @@ func TestProgress(t *testing.T) {
 }
 
 // TestStartLine checks the line a run opens with, including the version of the
-// torno binary the results come from (D-037).
+// torno binary the results come from (D-037) and the repetitions (R2).
 func TestStartLine(t *testing.T) {
 	tests := []struct {
-		scenarios, models, inFlight int
-		version, path, want         string
+		scenarios, models, reps, inFlight int
+		version, path, want               string
 	}{
-		{1, 1, 1, fakeTornoVersion, "",
+		{1, 1, 1, 1, fakeTornoVersion, "",
 			"torno-eval: 1 scenario x 1 model = 1 run, 1 in flight, " + fakeTornoVersion},
-		{10, 3, 3, fakeTornoVersion, "/r.jsonl",
+		{10, 3, 1, 3, fakeTornoVersion, "/r.jsonl",
 			"torno-eval: 10 scenarios x 3 models = 30 runs, 3 in flight, " + fakeTornoVersion + ", results to /r.jsonl"},
+		{2, 2, 3, 4, fakeTornoVersion, "",
+			"torno-eval: 2 scenarios x 2 models x 3 reps = 12 runs, 4 in flight, " + fakeTornoVersion},
 	}
 	for _, tt := range tests {
-		if got := startLine(tt.scenarios, tt.models, tt.inFlight, tt.version, tt.path); got != tt.want {
-			t.Errorf("startLine(%d, %d, %d, %q, %q) = %q, want %q",
-				tt.scenarios, tt.models, tt.inFlight, tt.version, tt.path, got, tt.want)
+		if got := startLine(tt.scenarios, tt.models, tt.reps, tt.inFlight, tt.version, tt.path); got != tt.want {
+			t.Errorf("startLine(%d, %d, %d, %d, %q, %q) = %q, want %q",
+				tt.scenarios, tt.models, tt.reps, tt.inFlight, tt.version, tt.path, got, tt.want)
 		}
+	}
+}
+
+// TestOrderLine checks the line that names the seed of the run order, so a
+// batch can be replayed (R2).
+func TestOrderLine(t *testing.T) {
+	want := "torno-eval: order seed 42 (rerun with --seed 42)"
+	if got := orderLine(42); got != want {
+		t.Errorf("orderLine(42) = %q, want %q", got, want)
 	}
 }
 
@@ -787,14 +1150,18 @@ func TestRunReportsFailure(t *testing.T) {
 		t.Fatalf("run = %d, want 0: a failed run belongs to the report", code)
 	}
 	var got struct {
-		Pass  bool   `json:"pass"`
-		Error string `json:"error"`
+		Pass       bool   `json:"pass"`
+		Error      string `json:"error"`
+		FailReason string `json:"fail_reason"`
 	}
 	if err := json.Unmarshal([]byte(strings.TrimSpace(stdout.String())), &got); err != nil {
 		t.Fatalf("jsonl line %q: %v", stdout.String(), err)
 	}
 	if got.Pass || !strings.Contains(got.Error, "verify.sh") {
 		t.Errorf("result = %+v, want a failed verify.sh", got)
+	}
+	if got.FailReason != "verify_failed" {
+		t.Errorf("fail_reason = %q, want verify_failed", got.FailReason)
 	}
 
 	// The result line carries the failure and the first line of the reason.
@@ -1160,7 +1527,7 @@ func TestParallelDeterministicReport(t *testing.T) {
 	var stderr bytes.Buffer
 	code := run([]string{
 		"--tasks", root, "--torno", fakeTornoBlocked(t), "--models", "a,b",
-		"-j", "4", "--jsonl", path,
+		"--seed", "7", "-j", "4", "--jsonl", path,
 	}, io.Discard, &stderr)
 	if code != 0 {
 		t.Fatalf("run = %d, want 0; stderr: %s", code, stderr.String())
@@ -1174,14 +1541,19 @@ func TestParallelDeterministicReport(t *testing.T) {
 		}
 	}
 
+	// The queue order is the shuffled one: the report follows it, not the
+	// order the runs finish in.
+	scs, err := scenarios(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	queue := buildQueue(scs, []string{"a", "b"}, 1, 7)
+
 	lines := readLines(t, path)
-	want := []struct{ scenario, model string }{
-		{"one", "a"}, {"one", "b"}, {"two", "a"}, {"two", "b"},
+	if len(lines) != len(queue) {
+		t.Fatalf("the report has %d lines, want %d", len(lines), len(queue))
 	}
-	if len(lines) != len(want) {
-		t.Fatalf("the report has %d lines, want %d", len(lines), len(want))
-	}
-	for i, w := range want {
+	for i, want := range queue {
 		var got struct {
 			Scenario string `json:"scenario"`
 			Model    string `json:"model"`
@@ -1189,19 +1561,26 @@ func TestParallelDeterministicReport(t *testing.T) {
 		if err := json.Unmarshal([]byte(lines[i]), &got); err != nil {
 			t.Fatalf("line %d: %v", i, err)
 		}
-		if got.Scenario != w.scenario || got.Model != w.model {
-			t.Errorf("line %d = %s/%s, want %s/%s", i, got.Scenario, got.Model, w.scenario, w.model)
+		if got.Scenario != want.scenario.Name || got.Model != want.model {
+			t.Errorf("line %d = %s/%s, want %s/%s",
+				i, got.Scenario, got.Model, want.scenario.Name, want.model)
 		}
 	}
 
 	var models []string
-	for _, line := range reportLines(stderr.String()) {
-		if f := strings.Fields(line); len(f) == 5 && (f[0] == "a" || f[0] == "b") {
-			models = append(models, f[0])
+	for _, j := range queue {
+		if !slices.Contains(models, j.model) {
+			models = append(models, j.model)
 		}
 	}
-	if !reflect.DeepEqual(models, []string{"a", "b"}) {
-		t.Errorf("table rows = %v, want the queue order [a b]", models)
+	var gotModels []string
+	for _, line := range reportLines(stderr.String()) {
+		if f := strings.Fields(line); len(f) == 5 && (f[0] == "a" || f[0] == "b") {
+			gotModels = append(gotModels, f[0])
+		}
+	}
+	if !reflect.DeepEqual(gotModels, models) {
+		t.Errorf("table rows = %v, want the queue order %v", gotModels, models)
 	}
 }
 

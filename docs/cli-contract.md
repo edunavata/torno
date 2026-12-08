@@ -77,6 +77,72 @@ Flags may come before or after the `ID|PATH|-` argument; `--` still ends the fla
 - The human output is for humans and is not part of the stable contract. `--json` is.
 - Exit codes: `0` ok, `1` runtime error (message on stderr), `2` usage error; for `torno-watch -` also `1` when the result is an error and `2` when the stream ends without a result.
 
+## torno-eval (unstable)
+
+A separate binary, `cmd/torno-eval`, that runs every scenario under `--tasks` against every model — one copy of the scenario repository and one `verify.sh` per run — and writes one JSONL row per run.
+
+```
+torno-eval [flags]
+torno-eval --version | -V
+```
+
+| flag | value | default | meaning |
+| --- | --- | --- | --- |
+| `--tasks` | dir | `eval/tasks` | scenario root: one directory per scenario |
+| `--models` | comma-separated list | the model torno is configured with | models, aliases or raw ids |
+| `--torno` | path | `torno` from `PATH` | the binary the runs start |
+| `--torno-arg` | arg, repeatable | `--permission-mode edit` | extra torno argument |
+| `--max-turns` | int ≥ 0 | 30 | model calls per run |
+| `--max-cost` | dollars ≥ 0 | 1.00 | budget per run, enforced by the harness |
+| `--timeout` | duration | none | limit for each torno run and for `verify.sh` |
+| `-j` | int ≥ 0 | one per model | runs in flight |
+| `--per-model` | int ≥ 1 | 1 | most runs of the same model at once |
+| `--reps` | int ≥ 1 | 1 | repetitions of every (scenario, model) pair |
+| `--seed` | int ≥ 0 | derived from the time | seed of the run order; the same seed replays the same order |
+| `--arm` | free text | `""` | label of the batch, copied to every row |
+| `--jsonl` | file | `~/torno-results/eval-<timestamp>.jsonl` | results file, `-` for stdout |
+| `-v`, `--verbose` | | off | one start line per run and its live output |
+| `-V`, `--version` | | | version to stdout, exit 0 |
+| `-h`, `--help` | | | usage to stdout, exit 0 |
+
+- The queue is every `(scenario, model, rep)` triple, shuffled with `--seed`; `-j` and `--per-model` bound how many runs are in flight, not the order of the queue. The seed is printed on stderr when the run starts and stored in every row, so a batch can be reproduced.
+- The report is one JSONL row per run, in queue order, whatever order the runs finish in. Rows are additive: readers must ignore unknown fields.
+- Exit codes are in the Exit codes section below (0, 1, 64, 130).
+
+### JSONL row (unstable)
+
+| field | meaning |
+| --- | --- |
+| `scenario` | scenario name: the directory under `--tasks` |
+| `model` | model that answered; the configured model when `--models` was not given |
+| `arm` | the `--arm` label of the batch, `""` when it has none |
+| `rep` | 1-based repetition inside the batch (`--reps`) |
+| `seed` | the order seed of the batch (`--seed`) |
+| `pass` | `true` when the run passed its `verify.sh` |
+| `cancelled` | `true` on a run a signal interrupted instead of failing it; absent otherwise |
+| `turns` | model calls |
+| `turns_after_green` | assistant messages after the first green check (D-046); `-1` when the run made none |
+| `compactions` | compactions of the run |
+| `input_tokens`, `output_tokens`, `cached_tokens`, `cost_usd` | usage of the run |
+| `duration_ms` | how long torno ran |
+| `model_ms`, `tool_ms`, `num_tool_calls`, `num_tool_errors`, `num_retries`, `model_fallback`, `budget_note` | the run metrics of the result object, copied from the result line; zero values when the run reported none |
+| `session_path` | the run's session file |
+| `torno_version` | the `torno --version` line of the binary that ran it |
+| `fail_reason` | machine-readable reason of a failure, `""` on a pass |
+| `error` | full error text, present only when the run failed |
+
+`fail_reason` is one of:
+
+| value | when |
+| --- | --- |
+| `""` | the run passed, or a signal cancelled it (a cancelled run is not a failure; `cancelled` is `true`) |
+| `verify_failed` | the run ended and its `verify.sh` failed |
+| `max_turns` | the run reached `--max-turns` (`error_max_turns`) |
+| `max_cost` | the run reached a cost budget, the harness's or torno's own (`error_max_cost`) |
+| `timeout` | the run, or its `verify.sh`, reached `--timeout` |
+| `torno_error` | the run ended in an error: `error_during_execution`, `error_loop_detected`, `error_denied_streak`, or a stream that ended without a result line |
+| `setup_failed` | the harness never started the run: the temp copy, the git repository, the prompt or the torno binary |
+
 ## Output streams (stable)
 
 - **stdout** carries only the product:

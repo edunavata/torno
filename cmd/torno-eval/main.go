@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -27,6 +28,8 @@ const (
 	defaultTasks    = "eval/tasks"
 	defaultMaxTurns = 30
 	defaultMaxCost  = 1.00
+	// defaultReps runs every scenario and model once.
+	defaultReps = 1
 	// defaultPerModel keeps one run per model in flight: the free models
 	// rate-limit, so the same model is not asked to run twice at once.
 	defaultPerModel = 1
@@ -74,6 +77,9 @@ type options struct {
 	TornoArgs []string      // --torno-arg, repeatable; empty means defaultTornoArgs
 	MaxTurns  int           // --max-turns
 	MaxCost   float64       // --max-cost, the dollar budget per run
+	Reps      int           // --reps, repetitions of every scenario and model
+	Seed      int64         // --seed, the seed of the run order; 0 means from the time
+	Arm       string        // --arm, free-text label of the batch, copied to every row
 	Jobs      int           // -j, runs in flight; 0 is resolved to one per model
 	PerModel  int           // --per-model, most runs of the same model at once
 	JSONL     string        // --jsonl; empty means the default file, "-" means stdout
@@ -88,7 +94,31 @@ type job struct {
 	idx      int // 1-based place in the queue, the [i/N] of its label
 	scenario eval.Scenario
 	model    string // the model asked for; empty means the configured one
+	rep      int    // 1-based repetition inside the batch (--reps)
 	label    string // "[i/N] scenario model", fixed when the queue is built
+}
+
+// buildQueue returns the runs of a batch: every (scenario, model, rep) triple,
+// shuffled with seed, each with the place and the label its lines carry. The
+// shuffle keeps provider drift and rate limits from lining up with an arm, and
+// the same seed reproduces the same order (R2).
+func buildQueue(scs []eval.Scenario, models []string, reps int, seed int64) []job {
+	total := len(scs) * len(models) * reps
+	queue := make([]job, 0, total)
+	for _, sc := range scs {
+		for _, model := range models {
+			for rep := 1; rep <= reps; rep++ {
+				queue = append(queue, job{scenario: sc, model: model, rep: rep})
+			}
+		}
+	}
+	r := rand.New(rand.NewPCG(uint64(seed), 0))
+	r.Shuffle(len(queue), func(i, j int) { queue[i], queue[j] = queue[j], queue[i] })
+	for i := range queue {
+		queue[i].idx = i + 1
+		queue[i].label = runLabel(i+1, total, queue[i].scenario.Name, queue[i].model)
+	}
+	return queue
 }
 
 // run parses the command line, loads every scenario under the tasks root, runs
@@ -155,21 +185,19 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if len(models) == 0 {
 		models = []string{""}
 	}
-	// The queue fixes the place of every run — scenario first, then model —
-	// so the labels and the report stay deterministic whatever the finish
-	// order.
-	total := len(scs) * len(models)
-	fmt.Fprintln(errw, st.bold(startLine(len(scs), len(models), min(opt.Jobs, total), version, path)))
-	queue := make([]job, 0, total)
-	for _, sc := range scs {
-		for _, model := range models {
-			i := len(queue) + 1
-			queue = append(queue, job{
-				idx: i, scenario: sc, model: model,
-				label: runLabel(i, total, sc.Name, model),
-			})
-		}
+	// A batch without --seed gets one from the clock, printed below and stored
+	// in every row, so the order can be reproduced (R2).
+	seed := opt.Seed
+	if seed == 0 {
+		seed = time.Now().UnixNano()
 	}
+	// The queue fixes the place of every run — the shuffled (scenario, model,
+	// rep) triples — so the labels and the report stay deterministic whatever
+	// the finish order.
+	queue := buildQueue(scs, models, opt.Reps, seed)
+	total := len(queue)
+	fmt.Fprintln(errw, st.bold(startLine(len(scs), len(models), opt.Reps, min(opt.Jobs, total), version, path)))
+	fmt.Fprintln(errw, st.bold(orderLine(seed)))
 
 	rep := eval.NewReporter(out)
 	runJob := func(j job) {
@@ -196,6 +224,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		stopBeat()
 		for _, r := range got {
 			r.TornoVersion = version
+			r.Arm, r.Rep, r.Seed = opt.Arm, j.rep, seed
 			progress(errw, st, j.label, r)
 			rep.Add(j.idx-1, r)
 		}
@@ -368,14 +397,25 @@ func shorten(s string, n int) string {
 
 // startLine is the one line a run opens with: what is about to run, and which
 // torno build produces the results (D-037). The version is the output of
-// "<torno> --version".
-func startLine(scenarios, models, inFlight int, version, path string) string {
-	line := fmt.Sprintf("torno-eval: %s x %s = %s, %d in flight, %s",
-		plural(scenarios, "scenario"), plural(models, "model"), plural(scenarios*models, "run"), inFlight, version)
+// "<torno> --version". One repetition of every scenario and model is the
+// default and is not spelled out.
+func startLine(scenarios, models, reps, inFlight int, version, path string) string {
+	what := fmt.Sprintf("%s x %s", plural(scenarios, "scenario"), plural(models, "model"))
+	if reps > 1 {
+		what += " x " + plural(reps, "rep")
+	}
+	line := fmt.Sprintf("torno-eval: %s = %s, %d in flight, %s",
+		what, plural(scenarios*models*reps, "run"), inFlight, version)
 	if path != "" {
 		line += ", results to " + path
 	}
 	return line
+}
+
+// orderLine is the line that follows the start line: the seed of the run order
+// of the batch, so the same order can be replayed (R2).
+func orderLine(seed int64) string {
+	return fmt.Sprintf("torno-eval: order seed %d (rerun with --seed %d)", seed, seed)
 }
 
 // tornoVersion is the one-line output of "<torno> --version" for the binary a
@@ -535,6 +575,14 @@ Budget:
   --max-cost USD       dollar budget per run (default: %g)
   --timeout DURATION   limit for each torno run and verify.sh, e.g. 10m (default: none)
 
+Repetitions:
+  --reps K             run every scenario and model K times (default: %d)
+  --seed N             seed of the run order, printed on stderr and stored in
+                       every row: the same seed replays the same order
+                       (default: derived from the time)
+  --arm NAME           free-text label of the batch, copied to every row, for
+                       a batch an A/B shares (default: none)
+
 Parallelism:
   -j N                 runs in flight (default: one per model)
   --per-model N        most runs of the same model at once (default: %d)
@@ -547,9 +595,10 @@ Output:
   -V, --version        print the version and exit
   -h, --help           show this help
 
-Quiet by default: stderr gets one line per finished run (PASS, FAIL or
-cancelled, with turns, cost, time and, on a failure, the reason) and a summary
-table with the total cost. stdout only carries the JSONL report, with --jsonl -.
+Quiet by default: stderr gets the start line, the seed of the run order, one
+line per finished run (PASS, FAIL or cancelled, with turns, cost, time and, on
+a failure, the reason) and a summary table with the total cost. stdout only
+carries the JSONL report, with --jsonl -.
 
 Exit codes:
   0    the harness ran (failed runs are in the report)
@@ -557,7 +606,7 @@ Exit codes:
   64   usage error
   130  cancelled (SIGINT, SIGTERM): runs in flight are cancelled, runs still
        queued are dropped and the summary counts them out
-`, defaultTasks, tornoArgsHelp(), defaultMaxTurns, defaultMaxCost, defaultPerModel, resultsDir)
+`, defaultTasks, tornoArgsHelp(), defaultMaxTurns, defaultMaxCost, defaultReps, defaultPerModel, resultsDir)
 
 // versionLine returns the one-line output of --version: the module version
 // ("devel" when unknown) and the short vcs revision, marked dirty when the
@@ -644,6 +693,9 @@ func parse(args []string, errw io.Writer) (options, error) {
 		torno    = fs.String("torno", "", "")
 		maxTurns = fs.Int("max-turns", defaultMaxTurns, "")
 		maxCost  = fs.Float64("max-cost", defaultMaxCost, "")
+		reps     = fs.Int("reps", defaultReps, "")
+		seed     = fs.Int64("seed", 0, "")
+		arm      = fs.String("arm", "", "")
 		jobs     = fs.Int("j", 0, "")
 		perModel = fs.Int("per-model", defaultPerModel, "")
 		jsonl    = fs.String("jsonl", "", "")
@@ -673,6 +725,10 @@ func parse(args []string, errw io.Writer) (options, error) {
 		return options{}, badUsage(errw, fmt.Errorf("invalid --max-turns %d: must be >= 0", *maxTurns))
 	case *maxCost < 0:
 		return options{}, badUsage(errw, fmt.Errorf("invalid --max-cost %v: must be >= 0", *maxCost))
+	case *reps < 1:
+		return options{}, badUsage(errw, fmt.Errorf("invalid --reps %d: must be >= 1", *reps))
+	case *seed < 0:
+		return options{}, badUsage(errw, fmt.Errorf("invalid --seed %d: must be >= 0", *seed))
 	case *timeout < 0:
 		return options{}, badUsage(errw, fmt.Errorf("invalid --timeout %v: must be >= 0", *timeout))
 	case *tasks == "":
@@ -694,7 +750,8 @@ func parse(args []string, errw io.Writer) (options, error) {
 	}
 	return options{
 		Models: ms, Tasks: *tasks, Torno: *torno, TornoArgs: tornoArg,
-		MaxTurns: *maxTurns, MaxCost: *maxCost, Jobs: *jobs, PerModel: *perModel,
+		MaxTurns: *maxTurns, MaxCost: *maxCost, Reps: *reps, Seed: *seed, Arm: *arm,
+		Jobs: *jobs, PerModel: *perModel,
 		JSONL: *jsonl, Timeout: *timeout, Verbose: verbose,
 	}, nil
 }
