@@ -20,7 +20,7 @@ LIB_PREFIX=task-trailers:
 usage() {
 	cat <<'EOF'
 usage: scripts/task-trailers.sh <worktree>
-       scripts/task-trailers.sh --render [--gate pass|fail] [--model M] <json>...
+       scripts/task-trailers.sh --render [--gate pass|fail] [--model M] [--cheat V] <json>...
 
 <worktree>        print the Torno-* block run-task.sh recorded in the private git
                   dir of that worktree (never a tracked file)
@@ -29,11 +29,14 @@ usage: scripts/task-trailers.sh <worktree>
 --gate pass|fail  the gate verdict the task ended on (--render, required)
 --model M         the alias the last run was started with: the model of the
                   block when its json names none, and Torno-Alias when it does
+--cheat V         record that the gate failed on a cheat as Torno-Cheat: V
+                  (--render); left out when the run had no cheat
 
 The block is one trailer per line, in this order: Torno-Model (the resolved model
 id of the last json), Torno-Alias (only when it differs from --model), Torno-Runs,
 Torno-Turns, Torno-Cost (4 decimals), Torno-Duration, Torno-Session (only when
-the last json has one) and Torno-Gate. Needs python3 or jq to read the json.
+the last json has one), Torno-Gate and Torno-Cheat (only with --cheat). Needs
+python3 or jq to read the json.
 EOF
 }
 
@@ -87,16 +90,17 @@ sum_runs() {
 	printf '%s %s %s\n' "$turns" "$cost" "$duration"
 }
 
-# render_block <gate> <alias> <json>... prints the trailer block of the runs, one
-# trailer per line. The model is the resolved model id of the last run json: the
-# model that answered, which differs from the alias the run was started with when
-# the provider or a fallback resolved it. <alias> is that alias: it is used as the
-# model when the last json names none (a json written by hand, or one of a run
-# that never reached the model), and it becomes Torno-Alias when the json names a
-# different model. Torno-Session is left out when the last json has no session_id.
+# render_block <gate> <alias> <cheat> <json>... prints the trailer block of the
+# runs, one trailer per line. The model is the resolved model id of the last run
+# json: the model that answered, which differs from the alias the run was started
+# with when the provider or a fallback resolved it. <alias> is that alias: it is
+# used as the model when the last json names none (a json written by hand, or one
+# of a run that never reached the model), and it becomes Torno-Alias when the json
+# names a different model. Torno-Session is left out when the last json has no
+# session_id, and Torno-Cheat when <cheat> is empty.
 render_block() {
-	local gate=$1 alias=$2
-	shift 2
+	local gate=$1 alias=$2 cheat=$3
+	shift 3
 	local -a files=("$@")
 	local last=${files[${#files[@]} - 1]}
 	local totals turns cost duration model session
@@ -115,6 +119,7 @@ render_block() {
 	printf 'Torno-Duration: %ss\n' "$duration"
 	[ -z "$session" ] || printf 'Torno-Session: %s\n' "$session"
 	printf 'Torno-Gate: %s\n' "$gate"
+	[ -z "$cheat" ] || printf 'Torno-Cheat: %s\n' "$cheat"
 }
 
 # recorded_block <worktree> prints the block run-task.sh recorded in the private
@@ -138,6 +143,7 @@ recorded_block() {
 mode=record
 gate=
 model=
+cheat=
 args=()
 while [ $# -gt 0 ]; do
 	case $1 in
@@ -155,6 +161,11 @@ while [ $# -gt 0 ]; do
 		model=$2
 		shift 2
 		;;
+	--cheat)
+		{ [ $# -ge 2 ] && [[ $2 != -* ]]; } || die '--cheat needs a value'
+		cheat=$2
+		shift 2
+		;;
 	-*) die "unknown option: $1" ;;
 	*)
 		args+=("$1")
@@ -170,11 +181,11 @@ if [ "$mode" = render ]; then
 	'') die '--render needs --gate pass|fail' ;;
 	*) die "--gate must be pass or fail: $gate" ;;
 	esac
-	render_block "$gate" "$model" "${args[@]}"
+	render_block "$gate" "$model" "$cheat" "${args[@]}"
 	exit 0
 fi
-if [ -n "$gate" ] || [ -n "$model" ]; then
-	die '--gate and --model need --render'
+if [ -n "$gate" ] || [ -n "$model" ] || [ -n "$cheat" ]; then
+	die '--gate, --model and --cheat need --render'
 fi
 [ "${#args[@]}" -eq 1 ] || die 'a worktree path is the only argument'
 recorded_block "${args[0]}"

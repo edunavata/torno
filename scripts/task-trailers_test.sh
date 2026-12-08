@@ -78,6 +78,20 @@ got=$("$here/task-trailers.sh" --render --gate pass --model deepseek/x \
 	"$tmp/resolved.json")
 expect 'the block of a json naming the alias' "$got" "$want_same"
 
+# A cheat that failed the gate is recorded as Torno-Cheat after Torno-Gate.
+want_cheat='Torno-Model: deepseek/x
+Torno-Runs: 1
+Torno-Turns: 3
+Torno-Cost: 0.0500
+Torno-Duration: 9s
+Torno-Session: 03HXXX
+Torno-Gate: fail
+Torno-Cheat: tests'
+got=$("$here/task-trailers.sh" --render --gate fail --model deepseek/x --cheat tests \
+	"$tmp/resolved.json")
+expect 'the block of a run that failed the gate on a cheat' "$got" "$want_cheat"
+printf 'block of a cheat:\n%s\n' "$got"
+
 # A json like the one of a hand-written run: no model, no session_id, no
 # duration_ms. The model falls back to --model, the session trailer is left out
 # and the duration is 0s. The cost keeps four decimals.

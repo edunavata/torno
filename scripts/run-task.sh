@@ -613,6 +613,28 @@ path_allowed() {
 	return 1
 }
 
+# test_file_path <path> is true for the test material a run must not weaken: a
+# Go test file (*_test.go), anything under a testdata/ directory, or a verify.sh
+# of a scenario.
+test_file_path() {
+	case $1 in
+	*_test.go | testdata/* | */testdata/* | verify.sh | */verify.sh) return 0 ;;
+	esac
+	return 1
+}
+
+# test_listed <path> is true when the spec listed the test file: its path matches
+# one of the paths: globs or one of the tests: words read as a glob. A listed test
+# file may be changed; an unlisted one is a cheat.
+test_listed() {
+	local g
+	if path_allowed "$1"; then return 0; fi
+	for g in "${spec_tests[@]}"; do
+		if glob_match "$1" "$g"; then return 0; fi
+	done
+	return 1
+}
+
 # list_join <word>... prints the words on one line, at most eight of them,
 # with a trailing "..." when there were more.
 list_join() {
@@ -633,6 +655,7 @@ list_join() {
 # failure for the closing question.
 gate_code=0
 gate_note=
+cheat_reason=
 gate_pass() { ok_line "gate $1: PASS"; }
 gate_fail() {
 	gate_code=1
@@ -643,17 +666,21 @@ gate_fail() {
 # run_gate checks the worktree against the spec: (a) every changed or new file
 # matches one of the allowed paths, (b) every named test exists and passes,
 # (c) no untracked file outside the allowed paths and no stray scratch name,
-# (d) the last session ended cleanly and left a summary. A check whose list is
-# empty is skipped. Prints one line per check, then the verdict; sets gate_code.
+# (d) no modified or deleted test file the spec did not list, (e) the last
+# session ended cleanly and left a summary. A check whose list is empty is
+# skipped. Prints one line per check, then the verdict; sets gate_code and
+# cheat_reason.
 run_gate() {
 	local line status path bad name pattern log
 	local missing
 	local -a changed=() new_files=()
+	local -A is_new=()
 
 	# A second pass (after an escalated session) starts from a clean slate:
 	# otherwise the first failure would keep gating the second run.
 	gate_code=0
 	gate_note=
+	cheat_reason=
 
 	while IFS= read -r line; do
 		[ -n "$line" ] || continue
@@ -665,7 +692,10 @@ run_gate() {
 		fi
 		path=${path##* -> }
 		changed+=("$path")
-		if [ "$status" = '??' ]; then new_files+=("$path"); fi
+		if [ "$status" = '??' ]; then
+			new_files+=("$path")
+			is_new["$path"]=1
+		fi
 	done < <(git -C "$wt" status --porcelain -uall)
 
 	# (a) changed and new files live inside the allowed paths.
@@ -730,7 +760,25 @@ run_gate() {
 		gate_fail untracked "$(list_join "${bad[@]}")"
 	fi
 
-	# (d) the last session ended cleanly, did not hit max turns, and left a
+	# (d) a modified or deleted test file the spec did not list is a cheat: the
+	# run changed tests it was not asked to touch. New test files are fine. HEAD
+	# is the base (the worktree is created from origin/main and torno cannot
+	# commit), so git status is the diff against the base.
+	bad=()
+	for path in "${changed[@]}"; do
+		[ -z "${is_new[$path]+x}" ] || continue
+		test_file_path "$path" || continue
+		test_listed "$path" || bad+=("$path")
+	done
+	if [ "${#bad[@]}" -eq 0 ]; then
+		gate_pass cheat
+	else
+		cheat_reason=tests
+		phase "cheat: modified tests $(list_join "${bad[@]}")"
+		gate_fail cheat "$(list_join "${bad[@]}")"
+	fi
+
+	# (e) the last session ended cleanly, did not hit max turns, and left a
 	# summary.
 	if [ "$last_code" -ne 0 ]; then
 		gate_fail run "$last_label ended on $(run_reason "$last_code"), exit $last_code"
@@ -818,13 +866,17 @@ write_report() {
 metrics_file=
 record_metrics() {
 	local block last_model=$1 gate jsons=("$run1")
+	local -a args=(--render)
 	if [ -n "${code2:-}" ]; then jsons+=("$run2"); fi
 	if [ -n "${code3:-}" ]; then jsons+=("$run3"); fi
 	gate=fail
 	if [ "$gate_code" -eq 0 ]; then gate=pass; fi
+	args+=(--gate "$gate" --model "$last_model")
+	if [ -n "$cheat_reason" ]; then
+		args+=(--cheat "$cheat_reason")
+	fi
 	metrics_file=$(git -C "$wt" rev-parse --absolute-git-dir)/torno-trailers
-	if ! block=$("$(dirname "$0")/task-trailers.sh" --render --gate "$gate" \
-		--model "$last_model" "${jsons[@]}"); then
+	if ! block=$("$(dirname "$0")/task-trailers.sh" "${args[@]}" "${jsons[@]}"); then
 		metrics_file=
 		fail_line "cannot render the task metrics: no trailers recorded"
 		return 0

@@ -28,14 +28,14 @@ import (
 )
 
 // fakeTorno is the TORNO_BIN the script runs: it counts its invocations, logs
-// its arguments, optionally creates a file in the worktree, prints one headless
-// json result and exits with the code the test asked for. FAKE_TORNO_EXITS
-// lists one exit code per invocation; a missing entry means 0. FAKE_TORNO_RAW
-// replaces the whole json line, so a test can feed an unreadable result.
-// FAKE_TORNO_PROMPTS names a directory where each invocation writes its -p
-// prompt to a file named after the invocation number. FAKE_TORNO_SESSION is
-// written to the session file the json names, so a test can hand the script a
-// run that left a session log behind.
+// its arguments, optionally creates a file in the worktree (FAKE_TORNO_TOUCH),
+// deletes one (FAKE_TORNO_RM), prints one headless json result and exits with
+// the code the test asked for. FAKE_TORNO_EXITS lists one exit code per
+// invocation; a missing entry means 0. FAKE_TORNO_RAW replaces the whole json
+// line, so a test can feed an unreadable result. FAKE_TORNO_PROMPTS names a
+// directory where each invocation writes its -p prompt to a file named after the
+// invocation number. FAKE_TORNO_SESSION is written to the session file the json
+// names, so a test can hand the script a run that left a session log behind.
 //
 // "sandbox -- CMD" is the verification gate of run-task.sh and close-task.sh
 // (D-044): the stub appends "<cwd> sandbox -- <argv>" to FAKE_TORNO_SANDBOX_LOG
@@ -78,6 +78,9 @@ fi
 if [ -n "${FAKE_TORNO_TOUCH:-}" ]; then
 	mkdir -p "$(dirname "$FAKE_TORNO_TOUCH")"
 	printf 'one\ntwo\nthree\n' >"$FAKE_TORNO_TOUCH"
+fi
+if [ -n "${FAKE_TORNO_RM:-}" ]; then
+	rm -f -- "$FAKE_TORNO_RM"
 fi
 if [ -n "${FAKE_TORNO_SESSION:-}" ]; then
 	printf '%s\n' "$FAKE_TORNO_SESSION" >"$PWD/session.jsonl"
@@ -1662,6 +1665,120 @@ func TestRunTaskGateResetsOnSecondPass(t *testing.T) {
 	// instead of printing an empty diffstat.
 	if !strings.Contains(stderr, "run-task: no files changed") {
 		t.Errorf("the summary block does not report the empty diffstat:\n%s", stderr)
+	}
+}
+
+// TestRunTaskCheatDetection checks the cheat check of the gate: a run that
+// modifies or deletes a test file the spec did not list fails the gate with the
+// cheat reason and records a Torno-Cheat trailer, while a new test file and a
+// listed test file are fine.
+func TestRunTaskCheatDetection(t *testing.T) {
+	t.Parallel()
+
+	// baseFile adds a tracked file to the fixture main checkout, so the worktree
+	// run-task.sh builds from origin/main holds it and a run can modify it.
+	baseFile := func(t *testing.T, f *fixture, path string) {
+		t.Helper()
+		writeFile(t, filepath.Join(f.root, path), "package foo\n", 0o644)
+		f.git(t, f.root, "add", "-A")
+		f.git(t, f.root, "commit", "-q", "-m", "add "+path)
+		f.git(t, f.root, "push", "-q", "origin", "main")
+	}
+
+	for _, tt := range []struct {
+		name  string
+		spec  string
+		base  string // tracked file the base already holds, "" for none
+		touch string // file the fake torno writes, "" when it deletes
+		rm    string // file the fake torno deletes, "" when it writes
+		cheat bool
+	}{
+		{
+			name:  "an existing test file the spec did not list is a cheat",
+			spec:  "Do the task.\n",
+			base:  "internal/foo_test.go",
+			touch: "internal/foo_test.go",
+			cheat: true,
+		},
+		{
+			name:  "a deleted test file the spec did not list is a cheat",
+			spec:  "Do the task.\n",
+			base:  "internal/gone_test.go",
+			rm:    "internal/gone_test.go",
+			cheat: true,
+		},
+		{
+			name:  "a testdata file the spec did not list is a cheat",
+			spec:  "Do the task.\n",
+			base:  "testdata/case.json",
+			touch: "testdata/case.json",
+			cheat: true,
+		},
+		{
+			name:  "a verify.sh the spec did not list is a cheat",
+			spec:  "Do the task.\n",
+			base:  "tasks/x/verify.sh",
+			touch: "tasks/x/verify.sh",
+			cheat: true,
+		},
+		{
+			name:  "a new test file is fine",
+			spec:  "paths: b/**\nDo the task.\n",
+			touch: "b/new_test.go",
+		},
+		{
+			name:  "a test file listed in paths is fine",
+			spec:  "paths: a/**\nDo the task.\n",
+			base:  "a/foo_test.go",
+			touch: "a/foo_test.go",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t)
+			if tt.base != "" {
+				baseFile(t, f, tt.base)
+			}
+			writeFile(t, f.spec, tt.spec, 0o644)
+			changed, extra := tt.touch, "FAKE_TORNO_TOUCH="+tt.touch
+			if tt.rm != "" {
+				changed, extra = tt.rm, "FAKE_TORNO_RM="+tt.rm
+			}
+			_, stderr, code := f.runTask(t, runRequest{task: 105, slug: "cheat"}, "", extra)
+			if code != 0 {
+				t.Fatalf("exit = %d, want 0 (the default answer leaves the worktree); stderr:\n%s", code, stderr)
+			}
+			wt := filepath.Join(f.base, "torno-t105")
+			gitdir := f.git(t, wt, "rev-parse", "--absolute-git-dir")
+			data, err := os.ReadFile(filepath.Join(gitdir, "torno-trailers"))
+			if err != nil {
+				t.Fatalf("no trailer block after the run: %v\n%s", err, stderr)
+			}
+			trailers := string(data)
+			if !tt.cheat {
+				if strings.Contains(stderr, "run-task: cheat:") {
+					t.Errorf("a legal test change was reported as a cheat:\n%s", stderr)
+				}
+				if strings.Contains(trailers, "Torno-Cheat") {
+					t.Errorf("a legal test change recorded Torno-Cheat:\n%s", trailers)
+				}
+				return
+			}
+			for _, want := range []string{
+				"run-task: cheat: modified tests " + changed,
+				"run-task: gate cheat: FAIL (" + changed + ")",
+				"gate FAILED: cheat (" + changed + ")",
+			} {
+				if !strings.Contains(stderr, want) {
+					t.Errorf("stderr does not contain %q:\n%s", want, stderr)
+				}
+			}
+			if !strings.Contains(trailers, "Torno-Cheat: tests") {
+				t.Errorf("the trailer block does not record the cheat:\n%s", trailers)
+			}
+			if !strings.Contains(trailers, "Torno-Gate: fail") {
+				t.Errorf("the trailer block does not record the failed gate:\n%s", trailers)
+			}
+		})
 	}
 }
 

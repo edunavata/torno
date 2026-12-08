@@ -99,6 +99,8 @@ appends them to the task commit as git trailers:
   `<N>s`.
 - `Torno-Session`: `session_id` of the last run; left out when its json has none.
 - `Torno-Gate`: `pass` or `fail`, the gate verdict after the last run.
+- `Torno-Cheat`: `tests` when the last gate failed on the cheat check (a
+  modified or deleted test file the spec did not list); left out otherwise.
 
 `scripts/task-trailers.sh <worktree>` prints the recorded block, for a commit
 made by hand: append it to the message file, or pass every line to `git commit
@@ -285,6 +287,16 @@ scripts/run-task.sh 55 run-task-script spec.md [--model M] [--max-turns T]
   - `untracked`: every untracked file is inside the allowed paths and no
     untracked name matches `*debug*`, `*probe*`, `*scratch*`, `del/*` or
     `*/del/*`. Without a `paths:` line only the names are checked.
+  - `cheat`: no modified or deleted test file the spec did not list. A test file
+    is a `*_test.go`, anything under a `testdata/` directory or a `verify.sh`;
+    a new file is fine, and so is a listed one, whose path matches one of the
+    `paths:` globs or one of the `tests:` words read as a glob. Anything else is
+    a run that weakened tests it was not asked to touch: the check prints
+    `run-task: cheat: modified tests <files>`, fails the gate with the `cheat`
+    reason and records `Torno-Cheat: tests` in the trailer block, so such a run
+    is never offered for commit as a pass without the lead's explicit `y`. The
+    check reuses the changed-file list of the `paths` check (HEAD is the base:
+    the worktree comes from `origin/main` and torno cannot commit).
   - `run`: the last session exited 0, did not end on the `error_max_turns`
     subtype of its result json, and left a non-empty summary (a `null` result
     counts as empty). A non-zero exit fails with `run N ended on <reason>, exit
