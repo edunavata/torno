@@ -85,20 +85,29 @@ type Init struct {
 }
 
 type result struct {
-	Type           string    `json:"type"`
-	Subtype        string    `json:"subtype"`
-	IsError        bool      `json:"is_error"`
-	Result         string    `json:"result"`
-	Error          string    `json:"error,omitempty"` // only when IsError
-	NumTurns       int       `json:"num_turns"`
-	NumDenials     int       `json:"num_denials"`
-	NumCompactions int       `json:"num_compactions"`
-	DurationMS     int64     `json:"duration_ms"`
-	CostUSD        float64   `json:"total_cost_usd"`
-	Usage          llm.Usage `json:"usage"`
-	Model          string    `json:"model"` // the model that answered, after any fallback
-	SessionID      string    `json:"session_id"`
-	SessionPath    string    `json:"session_path"`
+	Type           string `json:"type"`
+	Subtype        string `json:"subtype"`
+	IsError        bool   `json:"is_error"`
+	Result         string `json:"result"`
+	Error          string `json:"error,omitempty"` // only when IsError
+	NumTurns       int    `json:"num_turns"`
+	NumDenials     int    `json:"num_denials"`
+	NumCompactions int    `json:"num_compactions"`
+	DurationMS     int64  `json:"duration_ms"`
+	// Run metrics only the agent knows: what the Run waited for and what it did.
+	ModelMS       int64                     `json:"model_ms"`
+	ToolMS        int64                     `json:"tool_ms"`
+	NumToolCalls  int                       `json:"num_tool_calls"`
+	NumToolErrors int                       `json:"num_tool_errors"`
+	ToolCalls     map[string]agent.ToolStat `json:"tool_calls"`
+	NumRetries    int                       `json:"num_retries"`
+	ModelFallback string                    `json:"model_fallback"`
+	BudgetNote    bool                      `json:"budget_note"`
+	CostUSD       float64                   `json:"total_cost_usd"`
+	Usage         llm.Usage                 `json:"usage"`
+	Model         string                    `json:"model"` // the model that answered, after any fallback
+	SessionID     string                    `json:"session_id"`
+	SessionPath   string                    `json:"session_path"`
 }
 
 // Run sends prompt through run and writes only the answer (text), the result
@@ -194,6 +203,10 @@ func Run(ctx context.Context, w, summary io.Writer, format string, verbose *Verb
 		Type: "result", Subtype: subSuccess, Result: text.String(), NumTurns: turns,
 		NumDenials: denials, NumCompactions: compactions,
 		DurationMS: time.Since(start).Milliseconds(), CostUSD: end.Usage.CostUSD,
+		ModelMS: end.Metrics.ModelMS, ToolMS: end.Metrics.ToolMS,
+		NumToolCalls: end.Metrics.ToolCalls, NumToolErrors: end.Metrics.ToolErrors,
+		ToolCalls: end.Metrics.ByTool, NumRetries: end.Metrics.Retries,
+		ModelFallback: end.Metrics.Fallback, BudgetNote: end.Metrics.BudgetNote,
 		Usage: end.Usage, Model: model, SessionID: init.SessionID, SessionPath: init.SessionPath,
 	}
 	exit := ExitOK
@@ -277,6 +290,11 @@ func Fail(w io.Writer, format string, err error, model, sessionID, sessionPath s
 }
 
 func write(w io.Writer, format string, res result, exit int) int {
+	// tool_calls is always an object, also for a run that called no tool and for
+	// a failure before a run: a reader can index it without a nil check.
+	if res.ToolCalls == nil {
+		res.ToolCalls = map[string]agent.ToolStat{}
+	}
 	var err error
 	if format == FormatJSON || format == FormatStreamJSON {
 		err = json.NewEncoder(w).Encode(res)

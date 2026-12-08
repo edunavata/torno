@@ -91,6 +91,9 @@ It is written for `json` and `stream-json` for every run, and for every error af
 ```json
 {"type":"result","subtype":"success","is_error":false,"result":"…","error":"…",
  "num_turns":3,"num_denials":0,"num_compactions":0,"duration_ms":4210,
+ "model_ms":3800,"tool_ms":410,"num_tool_calls":4,"num_tool_errors":1,
+ "tool_calls":{"bash":{"calls":3,"errors":1},"read":{"calls":1,"errors":0}},
+ "num_retries":1,"model_fallback":"","budget_note":false,
  "total_cost_usd":0.0012,
  "usage":{"input_tokens":0,"output_tokens":0,"cached_tokens":0,"cache_write_tokens":0,"reasoning_tokens":0,"cost_usd":0},
  "model":"deepseek/deepseek-v4.1-flash","session_id":"…","session_path":"…"}
@@ -98,6 +101,15 @@ It is written for `json` and `stream-json` for every run, and for every error af
 
 - `error` is present only when `is_error` is true.
 - `num_denials` counts every denied tool result, from a deny rule or from an ask in `-p`.
+- Every other field is always present, with 0 (or `{}`) when the run had none of it.
+- `model_ms` is the wall time spent waiting on the model, retries included; a compaction summary is not counted.
+- `tool_ms` is the wall time spent running tools.
+- `num_tool_calls` counts the tool calls the loop gave a result to; a denied or malformed call is one of them, the calls skipped after a stop are not.
+- `num_tool_errors` counts the tool results with `is_error` true; a denied or malformed call is one of them.
+- `tool_calls` is per tool name, `{"calls":n,"errors":n}`, and `{}` when no tool ran.
+- `num_retries` counts the provider retries (the `retry` events).
+- `model_fallback` is the model fallen back to, `""` when none.
+- `budget_note` is true when the budget note was appended to a tool result.
 
 ## stream-json events
 

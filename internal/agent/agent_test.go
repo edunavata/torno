@@ -16,11 +16,13 @@ import (
 	"github.com/edunavata/torno/internal/tool"
 )
 
-// step is one Next() outcome; block waits for ctx cancellation.
+// step is one Next() outcome; block waits for ctx cancellation, sleep delays it
+// by that long (the metrics tests need a measurable model wait).
 type step struct {
 	chunk *llm.Chunk
 	err   error
 	block bool
+	sleep time.Duration
 }
 
 func text(s string) step { return step{chunk: &llm.Chunk{Text: s}} }
@@ -68,12 +70,18 @@ func (s *fakeStream) Next() (llm.Chunk, error) {
 	}
 	st := s.steps[0]
 	s.steps = s.steps[1:]
+	if st.sleep > 0 {
+		time.Sleep(st.sleep)
+	}
 	if st.block {
 		<-s.ctx.Done()
 		return llm.Chunk{}, s.ctx.Err()
 	}
 	if st.err != nil {
 		return llm.Chunk{}, st.err
+	}
+	if st.chunk == nil { // a pure sleep step: nothing in this chunk
+		return llm.Chunk{}, nil
 	}
 	return *st.chunk, nil
 }

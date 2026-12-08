@@ -212,15 +212,6 @@ type endRecord struct {
 	Compactions  int     `json:"compactions"`
 }
 
-// runCounts tallies what one Run did, for the end record: the tool results that
-// failed, the calls the permission engine refused and the compactions it made.
-// It lives for one Run.
-type runCounts struct {
-	denials     int
-	toolErrors  int
-	compactions int
-}
-
 // Config wires an Agent. Before and After are optional hooks around every tool
 // call (permissions plug in here); nil allows everything.
 type Config struct {
@@ -365,7 +356,7 @@ func (a *Agent) loop(ctx context.Context, input string, emit func(Event)) {
 			Denials: counts.denials, ToolErrors: counts.toolErrors,
 			Compactions: counts.compactions,
 		})
-		emit(TurnEnd{Usage: total, Reason: reason})
+		emit(TurnEnd{Usage: total, Reason: reason, Metrics: counts.report()})
 	}
 	_, err := a.add(llm.Message{Role: llm.RoleUser, Content: input})
 	if err != nil {
@@ -413,7 +404,7 @@ func (a *Agent) loop(ctx context.Context, input string, emit func(Event)) {
 		} else if ok {
 			counts.compactions++
 		}
-		resp, err := a.call(ctx, emit, forcedCompact)
+		resp, err := a.call(ctx, emit, forcedCompact, &counts)
 		addUsage(&total, resp.usage)
 		a.recordUsage(turn, modelOf(resp, a.model()), resp.usage)
 		if err != nil {
@@ -568,13 +559,21 @@ func (a *Agent) runTools(ctx context.Context, calls []llm.ToolCall, malformed *i
 			return ReasonCancelled
 		}
 		emit(ToolCallStart{c})
+		started := time.Now()
 		out := a.exec.run(ctx, c, emit)
+		// Counted before the result is persisted: a call the executor gave a
+		// result to is a call the metrics count, also when writing it fails.
+		counts.tool(c.Name, time.Since(started), out.res.IsError)
 		res := out.res
 		// An error result already says why it failed, usually the cancellation itself.
 		if ctx.Err() != nil && !res.IsError {
 			res.Content += "\n(run cancelled afterwards)"
 		}
-		if err := a.addResult(c, res, out.denied, note.take(), emit); err != nil {
+		noteLine := note.take()
+		if noteLine != "" {
+			counts.budgetNote = true
+		}
+		if err := a.addResult(c, res, out.denied, noteLine, emit); err != nil {
 			a.fill(calls[i+1:], "not run: session write failed", emit)
 			emit(Error{err})
 			return ReasonError
@@ -583,9 +582,6 @@ func (a *Agent) runTools(ctx context.Context, calls []llm.ToolCall, malformed *i
 		// toolErrors and again in denials.
 		if out.denied {
 			counts.denials++
-		}
-		if res.IsError {
-			counts.toolErrors++
 		}
 		if out.malformed {
 			// A malformed call is a failure too, but the malformed detector

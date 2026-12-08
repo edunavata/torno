@@ -26,13 +26,18 @@ type response struct {
 // goes out again, at most once per Run. The usage returned, also with an error,
 // adds up every attempt: a discarded one was billed too. last is only the
 // attempt that produced msg, so it is the prompt size of the request that was
-// actually answered.
-func (a *Agent) call(ctx context.Context, emit func(Event), compact func(context.Context) (bool, error)) (resp response, err error) {
+// actually answered. counts, when not nil, records the metrics of the call: the
+// time each attempt waited on the model, the retries and the fallback model.
+func (a *Agent) call(ctx context.Context, emit func(Event), compact func(context.Context) (bool, error), counts *runCounts) (resp response, err error) {
 	var spent llm.Usage
 	defer func() { resp.usage = spent }()
 	for attempt := 0; ; {
 		cur := a.model()
+		started := time.Now()
 		resp, err = a.consume(ctx, a.request(cur), emit)
+		if counts != nil {
+			counts.modelWait(time.Since(started))
+		}
 		if resp.usage.CostUSD == 0 {
 			resp.usage.CostUSD = cur.Info.Cost(resp.usage)
 		}
@@ -51,6 +56,9 @@ func (a *Agent) call(ctx context.Context, emit func(Event), compact func(context
 		switch d.action {
 		case actRetry:
 			attempt++
+			if counts != nil {
+				counts.retries++
+			}
 			emit(Retry{Attempt: attempt, Wait: d.wait, Err: err, Discarded: discarded})
 			select {
 			case <-time.After(d.wait):
@@ -61,6 +69,9 @@ func (a *Agent) call(ctx context.Context, emit func(Event), compact func(context
 			a.cur++
 			attempt = 0
 			to := a.model()
+			if counts != nil {
+				counts.fallback = to.ID
+			}
 			emit(ModelFallback{
 				From: cur.ID, To: to.ID,
 				FromPrice: cur.Info.CompletionPrice * 1e6, ToPrice: to.Info.CompletionPrice * 1e6,
@@ -83,6 +94,9 @@ func (a *Agent) call(ctx context.Context, emit func(Event), compact func(context
 			// The history the failed attempt was sent with is gone, so nothing
 			// it produced can be kept, whether or not it emitted anything.
 			attempt++
+			if counts != nil {
+				counts.retries++
+			}
 			emit(Retry{Attempt: attempt, Err: err, Discarded: true})
 		default:
 			return resp, d.err

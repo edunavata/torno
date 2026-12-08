@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"reflect"
 	"sort"
 	"strings"
 	"testing"
@@ -402,6 +403,72 @@ func TestRunJSONUsageAndTurns(t *testing.T) {
 	}
 	if r.NumTurns != 2 || r.Usage.InputTokens != 7 || r.CostUSD != 0.25 {
 		t.Fatalf("result = %+v", r)
+	}
+}
+
+// TestRunResultMetrics: the result object carries the run metrics the agent
+// counted, in both machine-readable formats.
+func TestRunResultMetrics(t *testing.T) {
+	end := agent.TurnEnd{Reason: "stop", Metrics: agent.Metrics{
+		ModelMS: 3800, ToolMS: 410, ToolCalls: 4, ToolErrors: 1,
+		ByTool: map[string]agent.ToolStat{
+			"bash": {Calls: 3, Errors: 1},
+			"read": {Calls: 1},
+		},
+		Retries: 1, Fallback: "b", BudgetNote: true,
+	}}
+	for _, format := range []string{FormatJSON, FormatStreamJSON} {
+		t.Run(format, func(t *testing.T) {
+			var out bytes.Buffer
+			if code := Run(context.Background(), &out, nil, format, nil, events(end), "p", testInit); code != ExitOK {
+				t.Fatalf("exit = %d", code)
+			}
+			line := out.Bytes()
+			if format == FormatStreamJSON {
+				lines := streamLines(t, out.Bytes())
+				line = lines[len(lines)-1]
+			}
+			var got map[string]any
+			if err := json.Unmarshal(line, &got); err != nil {
+				t.Fatal(err)
+			}
+			want := map[string]any{
+				"model_ms": float64(3800), "tool_ms": float64(410),
+				"num_tool_calls": float64(4), "num_tool_errors": float64(1),
+				"num_retries": float64(1), "model_fallback": "b", "budget_note": true,
+			}
+			for k, v := range want {
+				if got[k] != v {
+					t.Errorf("%s = %v, want %v", k, got[k], v)
+				}
+			}
+			wantTools := map[string]any{
+				"bash": map[string]any{"calls": float64(3), "errors": float64(1)},
+				"read": map[string]any{"calls": float64(1), "errors": float64(0)},
+			}
+			if !reflect.DeepEqual(got["tool_calls"], wantTools) {
+				t.Errorf("tool_calls = %v, want %v", got["tool_calls"], wantTools)
+			}
+		})
+	}
+}
+
+// TestRunResultMetricsNoTools: a run that called no tool, and a failure before a
+// run, both report tool_calls as an empty object, never null, so a reader can
+// index it.
+func TestRunResultMetricsNoTools(t *testing.T) {
+	var out bytes.Buffer
+	if code := Run(context.Background(), &out, nil, FormatJSON, nil, events(agent.TurnEnd{Reason: "stop"}), "p", testInit); code != ExitOK {
+		t.Fatalf("exit = %d", code)
+	}
+	if !strings.Contains(out.String(), `"tool_calls":{}`) {
+		t.Errorf("result = %s, want tool_calls to be an empty object", out.String())
+	}
+
+	var fail bytes.Buffer
+	Fail(&fail, FormatJSON, errors.New("no usable model"), "m", "sid", "sp")
+	if !strings.Contains(fail.String(), `"tool_calls":{}`) {
+		t.Errorf("fail result = %s, want tool_calls to be an empty object", fail.String())
 	}
 }
 

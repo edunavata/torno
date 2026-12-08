@@ -80,10 +80,13 @@ type (
 		Before int
 		After  int
 	}
-	// TurnEnd closes a Run; it is always the last event. Usage is the sum over the Run.
+	// TurnEnd closes a Run; it is always the last event. Usage is the sum over the
+	// Run. Metrics is what the Run counted about itself; the zero value is a Run
+	// that waited, called and retried nothing.
 	TurnEnd struct {
-		Usage  llm.Usage
-		Reason string
+		Usage   llm.Usage
+		Reason  string
+		Metrics Metrics
 	}
 	// Error is a real failure. It is always followed by TurnEnd{Reason: "error"}.
 	Error struct{ Err error }
