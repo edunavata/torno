@@ -26,6 +26,9 @@ type SandboxInfo struct {
 	Profile  string
 	Writable []string // absolute paths the sandbox allows writing to
 	Network  bool
+	// Proxy is the egress proxy mode (D-061): no direct network, only the
+	// destinations of network_allow through the proxy.
+	Proxy bool
 }
 
 // Bash runs a shell command through a shell.Shell.
@@ -77,17 +80,35 @@ func (b *Bash) Run(ctx context.Context, input json.RawMessage) (tool.Result, err
 		}
 		return errResult("%v", err)
 	}
+	content := res.Output
+	isError := false
 	switch {
 	case res.TimedOut:
-		return tool.Result{Content: fmt.Sprintf("%s\n[timed out after %s; process tree killed]", res.Output, timeout), IsError: true}, nil
+		content = fmt.Sprintf("%s\n[timed out after %s; process tree killed]", res.Output, timeout)
+		isError = true
 	case res.ExitCode != 0:
-		content := fmt.Sprintf("%s\n[exit code %d]", res.Output, res.ExitCode)
+		content = fmt.Sprintf("%s\n[exit code %d]", res.Output, res.ExitCode)
 		if note := b.sandboxNote(res.Output); note != "" {
 			content += "\n" + note
 		}
-		return tool.Result{Content: content, IsError: true}, nil
+		isError = true
 	}
-	return tool.Result{Content: res.Output}, nil
+	if note := proxyDeniedNote(res.ProxyDenied); note != "" {
+		content += "\n" + note
+	}
+	return tool.Result{Content: content, IsError: isError}, nil
+}
+
+// proxyDeniedNote is the line a bash result carries, success or failure, when
+// the egress proxy refused a destination (D-061): the command only saw a 403 or
+// a failed connection, the allowlist lives in the user config, and local or
+// private addresses are refused whatever that list says.
+func proxyDeniedNote(denied []string) string {
+	if len(denied) == 0 {
+		return ""
+	}
+	const suffix = "; only hosts in network_allow (user config) are reachable, and local or private addresses are always refused"
+	return "egress proxy refused: " + strings.Join(denied, "; ") + suffix
 }
 
 // sandboxNote returns one line explaining that the sandbox, not the command, caused
@@ -98,13 +119,19 @@ func (b *Bash) sandboxNote(output string) string {
 		return ""
 	}
 	network := "off"
-	if s.Network {
+	switch {
+	case s.Proxy:
+		network = "through the allowlist proxy"
+	case s.Network:
 		network = "on"
 	}
 	note := fmt.Sprintf("sandbox: this command hit the %s sandbox limit (writable: %s; network: %s)",
 		s.Profile, strings.Join(s.Writable, ", "), network)
 	if s.seccomp(output) {
 		note += "; unix sockets, io_uring, new namespaces and mount are blocked by the sandbox"
+	}
+	if s.Proxy && strings.Contains(output, noDNS) {
+		note += "; there is no DNS inside the sandbox, clients must use HTTPS_PROXY"
 	}
 	return note + ". Do not retry the same intent through another command."
 }
@@ -140,12 +167,16 @@ func (s *SandboxInfo) seccomp(output string) bool {
 	return false
 }
 
+// noDNS is the message curl prints when it cannot resolve a host: in proxy mode
+// the sandbox has no resolver at all, so the client must use the proxy.
+const noDNS = "Could not resolve host"
+
 // networkFailures are the messages a sandbox without network produces; they are only
 // explained when the sandbox really has no network.
 var networkFailures = []string{
 	"Network is unreachable",
 	"Temporary failure in name resolution",
-	"Could not resolve host",
+	noDNS,
 	"dial tcp",
 	"no such host",
 }

@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/edunavata/torno/internal/netproxy"
 )
@@ -142,8 +145,9 @@ type Bwrap struct {
 // without naming a field that only this sandbox has.
 func (b *Bwrap) SetGoRoot(root string) { b.GoRoot = root }
 
-// Run is Local.Run with the command wrapped in bwrap.
-func (b Bwrap) Run(ctx context.Context, c Cmd) (Result, error) {
+// Run is Local.Run with the command wrapped in bwrap. The result of a proxy
+// mode command also names the destinations the egress proxy refused (D-061).
+func (b Bwrap) Run(ctx context.Context, c Cmd) (res Result, err error) {
 	root, err := filepath.EvalSymlinks(b.Root)
 	if err != nil {
 		return Result{}, fmt.Errorf("resolve sandbox root: %w", err)
@@ -213,7 +217,12 @@ func (b Bwrap) Run(ctx context.Context, c Cmd) (Result, error) {
 		c.ExtraFiles = append(c.ExtraFiles, sandbox)
 		pctx, cancel := context.WithCancel(ctx)
 		done := make(chan struct{})
+		denied := &proxyDenials{}
 		srv := netproxy.NewServer(netproxy.NewDialer(*b.Egress))
+		srv.OnEvent = denied.event
+		// Registered before the cleanup below, so it runs after it: the events
+		// are reported by the tunnel goroutines, which the wait below ends.
+		defer func() { res.ProxyDenied = denied.entries() }()
 		go func() {
 			defer close(done)
 			if err := netproxy.Receive(pctx, host, srv.Serve); err != nil {
@@ -252,6 +261,79 @@ func (b Bwrap) Run(ctx context.Context, c Cmd) (Result, error) {
 	strip := append(append(append([]string(nil), b.Strip...), socketEnv...), gitEnv...)
 	strip = append(strip, gitConfigEnv()...)
 	return Local{Strip: strip}.Run(ctx, c)
+}
+
+// proxyDeniedKept is how many distinct refusals one command reports: the note
+// names those and counts the rest.
+const proxyDeniedKept = 5
+
+// proxyDenials collects the CONNECT attempts the egress proxy refused for one
+// command (D-061), so the bash tool can tell the model what the client's 403
+// meant. OnEvent runs in the tunnel goroutines of netproxy.Receive, hence the
+// mutex.
+type proxyDenials struct {
+	mu      sync.Mutex
+	seen    map[string]bool
+	kept    []string
+	omitted int
+}
+
+// event reports one event as the netproxy default logger would (setting
+// OnEvent replaces it, so the log lines must stay the same) and records a
+// refusal, deduplicated, keeping proxyDeniedKept of them.
+func (d *proxyDenials) event(ev netproxy.Event) {
+	logProxyEvent(ev)
+	if ev.Allowed {
+		return
+	}
+	e := net.JoinHostPort(ev.Host, strconv.Itoa(ev.Port)) + ": " + ev.Reason
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.seen == nil {
+		d.seen = make(map[string]bool)
+	}
+	if d.seen[e] {
+		return
+	}
+	d.seen[e] = true
+	if len(d.kept) < proxyDeniedKept {
+		d.kept = append(d.kept, e)
+		return
+	}
+	d.omitted++
+}
+
+// entries returns the kept refusals, sorted, with the count of the omitted ones
+// as the last entry.
+func (d *proxyDenials) entries() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if len(d.kept) == 0 {
+		return nil
+	}
+	out := append([]string(nil), d.kept...)
+	sort.Strings(out)
+	if d.omitted > 0 {
+		out = append(out, fmt.Sprintf("+%d more", d.omitted))
+	}
+	return out
+}
+
+// logProxyEvent logs one event exactly as netproxy.Server.report does with a
+// nil OnEvent: net.allow at DEBUG for a tunnel, net.deny at WARN otherwise. It
+// mirrors that reporter, which the proxy mode replaces by setting OnEvent.
+func logProxyEvent(ev netproxy.Event) {
+	attrs := []slog.Attr{slog.String("host", ev.Host), slog.Int("port", ev.Port), slog.Int("status", ev.Status)}
+	if ev.Status == http.StatusOK {
+		attrs = append(attrs, slog.Int64("up", ev.Up), slog.Int64("down", ev.Down))
+		slog.LogAttrs(context.Background(), slog.LevelDebug, "net.allow", attrs...)
+		return
+	}
+	attrs = append(attrs, slog.String("code", ev.Code), slog.String("reason", ev.Reason))
+	if ev.Err != nil {
+		attrs = append(attrs, slog.String("error", ev.Err.Error()))
+	}
+	slog.LogAttrs(context.Background(), slog.LevelWarn, "net.deny", attrs...)
 }
 
 // relayArgs returns, for the proxy mode, the bwrap argument that binds the torno

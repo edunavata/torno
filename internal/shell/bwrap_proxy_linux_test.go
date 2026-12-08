@@ -5,6 +5,9 @@ package shell
 import (
 	"bytes"
 	"context"
+	"fmt"
+	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -94,6 +98,105 @@ printf 'GET / HTTP/1.0\r\n\r\n' >&5
 cat <&5 | tail -n1; echo`
 
 func connect(target string) string { return "T=" + target + "\n" + connectScript }
+
+// connectMany opens one CONNECT per target through the relay, reusing the same
+// descriptor, and ignores the answers: the test only looks at the Result.
+func connectMany(targets ...string) string {
+	return "for T in " + strings.Join(targets, " ") + `; do
+  exec 5<>/dev/tcp/127.0.0.1/3128
+  printf 'CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n' "$T" "$T" >&5
+  read -r status <&5
+  exec 5<&-
+done`
+}
+
+// proxyDenials keeps distinct refusals, ignores allowed events, caps the list
+// and counts the rest; it is safe under concurrent events.
+func TestProxyDenials(t *testing.T) {
+	old := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(old) })
+	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil))) // the events log by design
+	refusal := func(host string, port int) netproxy.Event {
+		return netproxy.Event{Host: host, Port: port, Reason: host + ":443 is not in network_allow"}
+	}
+	d := &proxyDenials{}
+	d.event(netproxy.Event{Host: "example.com", Port: 443, Allowed: true, Status: 200})
+	if got := d.entries(); got != nil {
+		t.Fatalf("allowed event recorded: %q", got)
+	}
+	d.event(refusal("example.com", 443))
+	d.event(refusal("example.com", 443))
+	if got, want := d.entries(), []string{"example.com:443: example.com:443 is not in network_allow"}; !slices.Equal(got, want) {
+		t.Fatalf("entries %q, want %q", got, want)
+	}
+	// Nine distinct refusals in all: five kept, four counted.
+	for i := 0; i < 8; i++ {
+		d.event(refusal(fmt.Sprintf("host%d.example", i), 443))
+	}
+	got := d.entries()
+	if len(got) != proxyDeniedKept+1 || got[len(got)-1] != "+4 more" {
+		t.Fatalf("entries %q, want %d entries ending in +4 more", got, proxyDeniedKept+1)
+	}
+	if !sort.StringsAreSorted(got[:proxyDeniedKept]) {
+		t.Fatalf("entries not sorted: %q", got)
+	}
+
+	var wg sync.WaitGroup
+	conc := &proxyDenials{}
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				conc.event(refusal("example.com", 443))
+			}
+		}()
+	}
+	wg.Wait()
+	if got := conc.entries(); len(got) != 1 {
+		t.Fatalf("concurrent entries %q, want one", got)
+	}
+}
+
+// A refused CONNECT reaches the caller in Result.ProxyDenied, so the model
+// learns what its 403 meant: one entry per distinct destination, at most five
+// with the rest counted, and nothing for an allowed target.
+func TestBwrapProxyDeniedInResult(t *testing.T) {
+	needProxyMode(t)
+	port := hostServer(t)
+	res := proxyRun(t, []string{"127.0.0.1:" + port}, connect("127.0.0.1:"+port))
+	if len(res.ProxyDenied) != 0 {
+		t.Fatalf("allowed target recorded %q", res.ProxyDenied)
+	}
+
+	// The same refusal twice is one entry; the entries come sorted.
+	res = proxyRun(t, nil, connectMany("example.com:443", "example.com:443", "127.0.0.1:1"))
+	want := []string{
+		"127.0.0.1:1: 127.0.0.1:1 is not in network_allow",
+		"example.com:443: example.com:443 is not in network_allow",
+	}
+	if !slices.Equal(res.ProxyDenied, want) {
+		t.Fatalf("ProxyDenied %q, want %q", res.ProxyDenied, want)
+	}
+
+	// Over the cap: five entries and a count of the rest.
+	var targets []string
+	for i := 1; i <= proxyDeniedKept+2; i++ {
+		targets = append(targets, fmt.Sprintf("127.0.0.1:%d", i))
+	}
+	res = proxyRun(t, nil, connectMany(targets...))
+	if len(res.ProxyDenied) != proxyDeniedKept+1 {
+		t.Fatalf("ProxyDenied %q, want %d entries", res.ProxyDenied, proxyDeniedKept+1)
+	}
+	if last := res.ProxyDenied[len(res.ProxyDenied)-1]; last != "+2 more" {
+		t.Fatalf("last entry %q, want %q", last, "+2 more")
+	}
+	for _, e := range res.ProxyDenied[:proxyDeniedKept] {
+		if !strings.Contains(e, "is not in network_allow") {
+			t.Fatalf("entry %q", e)
+		}
+	}
+}
 
 func TestBwrapProxyReachesAllowedAndDeniesRest(t *testing.T) {
 	needProxyMode(t)

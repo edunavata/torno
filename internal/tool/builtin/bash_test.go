@@ -43,6 +43,80 @@ func (r *recShell) Run(_ context.Context, c shell.Cmd) (shell.Result, error) {
 	return shell.Result{}, nil
 }
 
+// TestBashEgressNote drives the note and the refused-destinations line of a
+// proxy mode sandbox (D-061): the proxy replaces "network: off", a resolution
+// failure is explained, and the refused destinations are appended to the result
+// whether the command failed or not. The note says what is reachable, since a
+// refusal of a local or private address is not fixed by editing network_allow.
+func TestBashEgressNote(t *testing.T) {
+	const (
+		egressLimit    = "sandbox: this command hit the edit sandbox limit (writable: /tmp; network: through the allowlist proxy)"
+		egressNote     = egressLimit + ". Do not retry the same intent through another command."
+		egressDNSNote  = egressLimit + "; there is no DNS inside the sandbox, clients must use HTTPS_PROXY. Do not retry the same intent through another command."
+		offNote        = "sandbox: this command hit the edit sandbox limit (writable: /tmp; network: off). Do not retry the same intent through another command."
+		refusedSuffix  = "; only hosts in network_allow (user config) are reachable, and local or private addresses are always refused"
+		refused        = "egress proxy refused: example.com:443: example.com:443 is not in network_allow" + refusedSuffix
+		refusedPrivate = "egress proxy refused: internal.test:443: internal.test:443 resolves to a private address, which is not allowed" + refusedSuffix
+	)
+	proxy := &SandboxInfo{Profile: "edit", Writable: []string{"/tmp"}, Proxy: true}
+	off := &SandboxInfo{Profile: "edit", Writable: []string{"/tmp"}}
+	online := &SandboxInfo{Profile: "edit", Writable: []string{"/tmp"}, Network: true}
+	denied := []string{"example.com:443: example.com:443 is not in network_allow"}
+	privateDenied := []string{"internal.test:443: internal.test:443 resolves to a private address, which is not allowed"}
+
+	tests := []struct {
+		name    string
+		sb      *SandboxInfo
+		res     shell.Result
+		want    string
+		wantErr bool
+	}{
+		{name: "proxy resolution failure", sb: proxy,
+			res:  shell.Result{Output: "curl: (6) Could not resolve host: example.com", ExitCode: 6},
+			want: "curl: (6) Could not resolve host: example.com\n[exit code 6]\n" + egressDNSNote, wantErr: true},
+		{name: "proxy denial on failure", sb: proxy,
+			res:  shell.Result{Output: "curl: (56) CONNECT tunnel failed, received HTTP code 403", ExitCode: 56, ProxyDenied: denied},
+			want: "curl: (56) CONNECT tunnel failed, received HTTP code 403\n[exit code 56]\n" + refused, wantErr: true},
+		{name: "proxy denial on success", sb: proxy,
+			res:  shell.Result{Output: "done\n", ProxyDenied: denied},
+			want: "done\n\n" + refused},
+		{name: "proxy denial of a private address", sb: proxy,
+			res:  shell.Result{Output: "curl: (56) CONNECT tunnel failed, received HTTP code 403", ExitCode: 56, ProxyDenied: privateDenied},
+			want: "curl: (56) CONNECT tunnel failed, received HTTP code 403\n[exit code 56]\n" + refusedPrivate, wantErr: true},
+		{name: "proxy without denials", sb: proxy,
+			res:  shell.Result{Output: "done\n"},
+			want: "done\n"},
+		{name: "proxy limit", sb: proxy,
+			res:  shell.Result{Output: "touch /x: Read-only file system", ExitCode: 1},
+			want: "touch /x: Read-only file system\n[exit code 1]\n" + egressNote, wantErr: true},
+		{name: "proxy resolution failure and denial", sb: proxy,
+			res:  shell.Result{Output: "curl: (6) Could not resolve host: blocked.example", ExitCode: 6, ProxyDenied: denied},
+			want: "curl: (6) Could not resolve host: blocked.example\n[exit code 6]\n" + egressDNSNote + "\n" + refused, wantErr: true},
+		{name: "no network, denial", sb: off,
+			res:  shell.Result{Output: "curl: (7) Network is unreachable", ExitCode: 7, ProxyDenied: denied},
+			want: "curl: (7) Network is unreachable\n[exit code 7]\n" + offNote + "\n" + refused, wantErr: true},
+		{name: "host network, denial on success", sb: online,
+			res:  shell.Result{Output: "ok", ProxyDenied: denied},
+			want: "ok\n" + refused},
+		{name: "no sandbox, denial", sb: nil,
+			res:  shell.Result{Output: "done", ProxyDenied: denied},
+			want: "done\n" + refused},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			b := NewBash(t.TempDir(), sandboxShell{res: tt.res})
+			b.Sandbox = tt.sb
+			res, err := b.Run(context.Background(), json.RawMessage(`{"command":"x"}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.IsError != tt.wantErr || res.Content != tt.want {
+				t.Fatalf("content %q (isError %v), want %q (%v)", res.Content, res.IsError, tt.want, tt.wantErr)
+			}
+		})
+	}
+}
+
 func TestBashTimeoutClamp(t *testing.T) {
 	tests := []struct {
 		name string

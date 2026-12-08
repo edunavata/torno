@@ -338,9 +338,12 @@ func TestWireSandboxEgress(t *testing.T) {
 			if tt.net == proxy {
 				egress = &allow
 			}
-			sh, sandboxed, _ := wireSandbox(shell.Bwrap{Root: root}, tt.mode, root, tt.net == hostNet, egress)
+			sh, sandboxed, info := wireSandbox(shell.Bwrap{Root: root}, tt.mode, root, tt.net == hostNet, egress)
 			if got := sh.(shell.Bwrap).Egress != nil; got != tt.wantProxy {
 				t.Errorf("Egress set = %v, want %v", got, tt.wantProxy)
+			}
+			if info.Proxy != tt.wantProxy {
+				t.Errorf("info.Proxy = %v, want %v", info.Proxy, tt.wantProxy)
 			}
 			if want := tt.net != hostNet; sandboxed != want {
 				t.Errorf("sandboxed = %v, want %v", sandboxed, want)

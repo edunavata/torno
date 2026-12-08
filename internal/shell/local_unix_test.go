@@ -5,6 +5,7 @@ package shell
 import (
 	"context"
 	"os"
+	"reflect"
 	"runtime"
 	"strconv"
 	"strings"
@@ -54,7 +55,7 @@ func TestRun(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := Local{}.Run(context.Background(), tt.cmd)
-			if err != nil || got != tt.want {
+			if err != nil || !reflect.DeepEqual(got, tt.want) {
 				t.Fatalf("got %+v, %v; want %+v", got, err, tt.want)
 			}
 		})

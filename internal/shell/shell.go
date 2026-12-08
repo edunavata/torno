@@ -34,6 +34,11 @@ type Result struct {
 	Output   string // stdout and stderr interleaved, head and tail if huge
 	ExitCode int    // -1 if killed by a signal
 	TimedOut bool
+	// ProxyDenied names the destinations the egress proxy refused for this
+	// command (D-061), each "host:port: reason": at most five, with a final
+	// "+N more" entry when the rest was omitted. Empty unless the command ran
+	// in proxy mode and a CONNECT was refused.
+	ProxyDenied []string
 }
 
 // Shell executes commands.

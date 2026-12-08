@@ -689,7 +689,7 @@ func wireSandbox(sh shell.Shell, mode permission.Mode, root string, sandboxNetwo
 	} else if !sandboxNetwork {
 		b.Egress = egress
 	}
-	info := &builtin.SandboxInfo{Profile: string(mode), Network: sandboxNetwork}
+	info := &builtin.SandboxInfo{Profile: string(mode), Network: sandboxNetwork, Proxy: b.Egress != nil}
 	if mode != permission.ModePlan {
 		info.Writable = []string{root}
 	}
