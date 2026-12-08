@@ -628,3 +628,29 @@ One entry per decision, in this format:
 - Alternatives: asking before each bash command in proxy mode (exactly the friction the milestone removed); keeping the note silent about the allowlist (the model would discover the limit by failing).
 - Why: the model must know what it may reach without being told a list it cannot rely on; a denial must be visible in both the transcript and the log.
 - Reversible: yes.
+
+## D-066 2026-12-08 security: writable Go module cache in proxy mode (T182)
+- Context: with the egress proxy, `go mod download` failed because the module cache is read-only inside the sandbox.
+- Decision: in proxy mode only, bwrap binds a torno-owned cache, `$XDG_CACHE_HOME/torno/gomod` (0700), read-write and sets GOMODCACHE to it; GOPROXY and GOSUMDB stay as they are, so the user allows proxy.golang.org and sum.golang.org.
+- Alternatives: binding the user's ~/go/pkg/mod read-write (a hostile command could poison modules the host builds trust later); a per-session cache (downloads everything every session).
+- Risk accepted: a hostile command can alter torno's own cache for later proxy-mode sessions; `go mod verify` checks it, and the user's cache is untouched.
+- Reversible: yes.
+
+## D-067 2026-12-08 process: task specs live in the repository (T193) (Edu)
+- Context: specs were kept outside the repo and lost, so a commit could not be traced to the instructions that produced it.
+- Decision: every task spec is committed in its task commit as docs/specs/t<N>-<slug>.md (run-task.sh copies it after the gate); fix rounds go in the same file; briefs for other agents are added by the orchestrator the same way; older specs are in docs/specs/legacy/.
+- Alternatives: a separate specs repository (loses the link to the commit); keeping them only in the scratchpad (lost on cleanup).
+- Why: pillar 3, a reproducible record of what each cheap-model run was asked to do.
+- Reversible: yes.
+
+## D-068 2026-12-08 cli: egress proxy refusals off stderr (T192)
+- Context: net.deny was logged at WARN, and torno prints WARN and above on stderr, so -p runs showed raw log lines.
+- Decision: net.deny is logged at INFO (log file only); the model still sees each refusal in the bash result.
+- Alternatives: a stderr filter for the netproxy records only (special case in the logger).
+- Reversible: yes.
+
+## D-069 2026-12-08 agent: budget note near the turn and cost limits (planned, T194)
+- Context: a run that hits max_turns or max_cost stops mid-task without a summary; budget-aware agents (Google BATS 2025) and context awareness (Anthropic) show that telling the model what is left helps it wrap up.
+- Decision: at 80% of max_turns or max_cost, one line appended to the next tool result (not the system prompt, so the prompt cache holds) states what is left and asks to finish, leave a verifiable state and summarize. No contract change. Measured with and without the note at a low turn limit.
+- Alternatives: asking the user for more turns (nobody answers headless; the caller sets the budget); a give-up tool (the model can already end with a summary that says it could not finish).
+- Reversible: yes.
