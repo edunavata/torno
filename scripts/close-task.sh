@@ -283,14 +283,14 @@ close_once() {
 
 # rebuild_stable rebuilds the installed torno binary when the commit that was just
 # merged touched cmd/ or internal/, so the stable binary keeps up with main. The
-# eval harness next to it is rebuilt too, so it does not run an older
-# torno-eval against a newer torno. TORNO_BIN names the binary (default
+# eval harness and the watcher next to it are rebuilt too, so they do not run
+# older binaries against a newer torno. TORNO_BIN names the binary (default
 # torno-stable) and `command -v` resolves it to the file to overwrite; with the
-# usual ~/.local/bin/torno-stable that is ~/.local/bin/torno-eval. A binary that
-# is not on PATH and a failed build are reported on one line and never fail the
-# close: the task is already merged.
+# usual ~/.local/bin/torno-stable that is ~/.local/bin/torno-eval and
+# ~/.local/bin/torno-watch. A binary that is not on PATH and a failed build are
+# reported on one line and never fail the close: the task is already merged.
 rebuild_stable() {
-	local name=${TORNO_BIN:-torno-stable} files bin eval_bin
+	local name=${TORNO_BIN:-torno-stable} files bin eval_bin watch_bin
 	files=$(git diff --name-only "$merged_base" "$sha" 2>/dev/null || true)
 	case $files in
 	cmd/* | internal/* | *$'\n'cmd/* | *$'\n'internal/*) ;;
@@ -312,6 +312,12 @@ rebuild_stable() {
 		return 0
 	fi
 	ok_line "rebuilt $eval_bin from main"
+	watch_bin=$(dirname "$bin")/torno-watch
+	if ! (cd "$root" && go build -o "$watch_bin" ./cmd/torno-watch); then
+		fail_line "rebuild of $watch_bin failed, not fatal"
+		return 0
+	fi
+	ok_line "rebuilt $watch_bin from main"
 }
 
 # --- retry loop -----------------------------------------------------------

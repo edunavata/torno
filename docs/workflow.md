@@ -180,7 +180,10 @@ is set.
 After a successful close, the commit that was just merged is diffed against the
 main it landed on. When it touched `cmd/` or `internal/`, the script rebuilds the
 installed torno binary from main, `go build -o "$(command -v "$TORNO_BIN")"
-./cmd/torno`, and prints one green `rebuilt <path> from main` line. `TORNO_BIN`
+./cmd/torno`, and prints one green `rebuilt <path> from main` line. The
+`torno-eval` and `torno-watch` binaries next to it are rebuilt the same way
+(`./cmd/torno-eval`, `./cmd/torno-watch`), each with its own green line, so they
+do not run older binaries against a newer torno. `TORNO_BIN`
 defaults to `torno-stable`. A binary that is not on `PATH` and a failed build are
 reported on one red line and are never fatal: the task is already merged.
 
