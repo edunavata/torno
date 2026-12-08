@@ -1,8 +1,10 @@
 // Package tasks holds the scenarios of the evaluation harness. Every scenario
 // is a directory with repo/ (the starting files), prompt.md (the task given to
-// the model), verify.sh (the hidden check, copied in at verify time) and
-// solved/ (a reference solution with the same layout as repo/). The dev
-// scenarios live under dev/, the held-out ones under heldout/ (D-074).
+// the model), verify.sh (the hidden check, copied in at verify time),
+// solved/ (a reference solution with the same layout as repo/) and meta.toml
+// (the creation date, the tier and, on a scenario created after T239, the
+// canary). The dev scenarios live under dev/, the held-out ones under heldout/
+// (D-074).
 package tasks
 
 // Names lists the dev scenarios, under dev/. Each one has the entries described

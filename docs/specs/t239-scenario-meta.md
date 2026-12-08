@@ -1,0 +1,7 @@
+paths: eval/tasks/** cmd/torno-eval/** internal/eval/**
+T239 eval: scenario metadata, creation date and canary (eval hygiene, Edu OK 2026-12-08).
+1. Each scenario dir under eval/tasks/dev/ gets a file `meta.toml` with `created = "YYYY-MM-DD"` (the date of the commit that first added that scenario's prompt.md: use `git log --diff-filter=A --format=%as -- <path>` on the old path eval/tasks/<name>/prompt.md or the new one; .git is readable) and `tier = "smoke"` or `"discriminating"` from the Smoke list in eval/tasks/scenarios.go. Existing scenarios get no canary.
+2. Define the canary for NEW scenarios: `canary = "torno-eval-canary-<uuid4>"` in meta.toml, and the same string as a comment line in prompt.md (as an HTML comment at the end), in verify.sh (a `#` comment) and in one solved/ source file (a `//` comment). Add `eval/tasks/new-scenario.sh NAME [dev|heldout]` that scaffolds a scenario dir with meta.toml (today's date, a fresh canary), empty repo/ and solved/, prompt.md and verify.sh stubs carrying the canary.
+3. Tests in eval/tasks: every scenario has meta.toml with a valid date and a known tier; when canary is set, all four places carry it; scenarios.go Smoke matches tier = "smoke". torno-eval adds "created" and "canary_set" to each result row (additive) if that is a small change; otherwise skip it and say so.
+Done when tested and `make check` passes.
+Follow AGENTS.md. Do not edit TASKS.md or docs/decisions.md. When `make check` passes and the items are covered, write the summary and stop. Finish with one line `commit: feat(eval): ... (T239)`.
