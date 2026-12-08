@@ -6,7 +6,7 @@ The code as it is: docs/architecture.md. External contract (flags, exit codes, J
 any change to it updates that file in the same commit. Current milestone: docs/plan-measurement.md.
 Tasks in TASKS.md. Do only the task you are asked to do.
 
-<!-- Note for Edu: keep this file short (<100 lines). It is loaded on every request. -->
+<!-- Note for the maintainer: keep this file short (<100 lines). It is loaded on every request. -->
 
 ## Rules
 1. Robust core before features.
@@ -35,7 +35,7 @@ Tasks in TASKS.md. Do only the task you are asked to do.
 - Never rewrite main, never merge with red CI.
 - The pre-push hook (`make check`) stays on.
 - In parallel batches the orchestrator marks tasks [x] in one chore commit per wave instead of in each task commit.
-- Implementers ask the orchestrator, not Edu. The orchestrator decides technical questions by engineering standard and the most conservative security option, logs each decision in docs/decisions.md, and escalates to Edu only important technical or strategic decisions.
+- Implementers ask the orchestrator, not the maintainer. The orchestrator decides technical questions by engineering standard and the most conservative security option, logs each decision in docs/decisions.md, and escalates to the maintainer only important technical or strategic decisions.
 
 ## Commands
 - Everything, same as CI: `make check` (gofmt, vet, build, test -race)
