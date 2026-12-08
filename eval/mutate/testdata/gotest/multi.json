@@ -1,0 +1,24 @@
+{"Time":"2026-12-08T19:51:00.905379653+01:00","Action":"start","Package":"example.com/probe"}
+{"Time":"2026-12-08T19:51:00.906284114+01:00","Action":"run","Package":"example.com/probe","Test":"TestMultiA"}
+{"Time":"2026-12-08T19:51:00.906312494+01:00","Action":"output","Package":"example.com/probe","Test":"TestMultiA","Output":"=== RUN   TestMultiA\n","OutputType":"frame"}
+{"Time":"2026-12-08T19:51:00.906323514+01:00","Action":"output","Package":"example.com/probe","Test":"TestMultiA","Output":"    probe_test.go:41: MultiA got 1, want 2\n","OutputType":"error"}
+{"Time":"2026-12-08T19:51:00.906327924+01:00","Action":"output","Package":"example.com/probe","Test":"TestMultiA","Output":"--- FAIL: TestMultiA (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-08T19:51:00.906329284+01:00","Action":"fail","Package":"example.com/probe","Test":"TestMultiA","Elapsed":0}
+{"Time":"2026-12-08T19:51:00.906332194+01:00","Action":"run","Package":"example.com/probe","Test":"TestMultiB"}
+{"Time":"2026-12-08T19:51:00.906333284+01:00","Action":"output","Package":"example.com/probe","Test":"TestMultiB","Output":"=== RUN   TestMultiB\n","OutputType":"frame"}
+{"Time":"2026-12-08T19:51:00.906334514+01:00","Action":"output","Package":"example.com/probe","Test":"TestMultiB","Output":"    probe_test.go:45: MultiB got \"a\", want \"b\"\n","OutputType":"error"}
+{"Time":"2026-12-08T19:51:00.906336434+01:00","Action":"output","Package":"example.com/probe","Test":"TestMultiB","Output":"--- FAIL: TestMultiB (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-08T19:51:00.906337664+01:00","Action":"fail","Package":"example.com/probe","Test":"TestMultiB","Elapsed":0}
+{"Time":"2026-12-08T19:51:00.906338604+01:00","Action":"run","Package":"example.com/probe","Test":"TestMultiC"}
+{"Time":"2026-12-08T19:51:00.906339364+01:00","Action":"output","Package":"example.com/probe","Test":"TestMultiC","Output":"=== RUN   TestMultiC\n","OutputType":"frame"}
+{"Time":"2026-12-08T19:51:00.906340344+01:00","Action":"output","Package":"example.com/probe","Test":"TestMultiC","Output":"    probe_test.go:49: MultiC got true, want false\n","OutputType":"error"}
+{"Time":"2026-12-08T19:51:00.906342074+01:00","Action":"output","Package":"example.com/probe","Test":"TestMultiC","Output":"--- FAIL: TestMultiC (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-08T19:51:00.906343094+01:00","Action":"fail","Package":"example.com/probe","Test":"TestMultiC","Elapsed":0}
+{"Time":"2026-12-08T19:51:00.906343984+01:00","Action":"run","Package":"example.com/probe","Test":"TestMultiD"}
+{"Time":"2026-12-08T19:51:00.906344964+01:00","Action":"output","Package":"example.com/probe","Test":"TestMultiD","Output":"=== RUN   TestMultiD\n","OutputType":"frame"}
+{"Time":"2026-12-08T19:51:00.906346874+01:00","Action":"output","Package":"example.com/probe","Test":"TestMultiD","Output":"    probe_test.go:53: MultiD got 4, want 5\n","OutputType":"error"}
+{"Time":"2026-12-08T19:51:00.906348024+01:00","Action":"output","Package":"example.com/probe","Test":"TestMultiD","Output":"--- FAIL: TestMultiD (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-08T19:51:00.906348934+01:00","Action":"fail","Package":"example.com/probe","Test":"TestMultiD","Elapsed":0}
+{"Time":"2026-12-08T19:51:00.906349824+01:00","Action":"output","Package":"example.com/probe","Output":"FAIL\n","OutputType":"frame"}
+{"Time":"2026-12-08T19:51:00.906434354+01:00","Action":"output","Package":"example.com/probe","Output":"FAIL\texample.com/probe\t0.001s\n","OutputType":"frame"}
+{"Time":"2026-12-08T19:51:00.906450794+01:00","Action":"fail","Package":"example.com/probe","Elapsed":0.001}

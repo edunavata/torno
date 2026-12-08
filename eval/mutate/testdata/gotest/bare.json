@@ -1,0 +1,8 @@
+{"Time":"2026-12-08T19:51:00.842332009+01:00","Action":"start","Package":"example.com/probe"}
+{"Time":"2026-12-08T19:51:00.84322115+01:00","Action":"run","Package":"example.com/probe","Test":"TestBareFail"}
+{"Time":"2026-12-08T19:51:00.84325144+01:00","Action":"output","Package":"example.com/probe","Test":"TestBareFail","Output":"=== RUN   TestBareFail\n","OutputType":"frame"}
+{"Time":"2026-12-08T19:51:00.84326413+01:00","Action":"output","Package":"example.com/probe","Test":"TestBareFail","Output":"--- FAIL: TestBareFail (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-08T19:51:00.84326609+01:00","Action":"fail","Package":"example.com/probe","Test":"TestBareFail","Elapsed":0}
+{"Time":"2026-12-08T19:51:00.84326905+01:00","Action":"output","Package":"example.com/probe","Output":"FAIL\n","OutputType":"frame"}
+{"Time":"2026-12-08T19:51:00.84333657+01:00","Action":"output","Package":"example.com/probe","Output":"FAIL\texample.com/probe\t0.001s\n","OutputType":"frame"}
+{"Time":"2026-12-08T19:51:00.84334799+01:00","Action":"fail","Package":"example.com/probe","Elapsed":0.001}

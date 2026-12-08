@@ -77,17 +77,17 @@ func tryMutant(ctx context.Context, root, pkgRel string, s site, skip string) (v
 	} else if !ok {
 		return brokenMutant, nil, nil
 	}
-	output, ok, err := runGo(ctx, dst, "test", packageRef(pkgRel))
+	output, ok, err := runGo(ctx, dst, "test", "-json", packageRef(pkgRel))
 	if err != nil {
 		return brokenMutant, nil, err
 	}
 	if ok {
 		return equivalentMutant, nil, nil
 	}
-	if isBuildFailure(output) {
+	if buildFailure(output) {
 		return brokenMutant, nil, nil
 	}
-	return killedMutant, failureLines(output), nil
+	return killedMutant, failureReport(output, dst), nil
 }
 
 // runGo runs one go command in dir and returns its combined output. A non-zero
@@ -125,56 +125,4 @@ func goEnv() []string {
 		env = append(env, kv)
 	}
 	return append(env, "GOFLAGS=-mod=readonly")
-}
-
-// isBuildFailure reports whether go test failed before running a test, because
-// the mutant broke the package or a test file does not compile with it. go test
-// marks that with "# pkg" lines and a "[build failed]" summary.
-func isBuildFailure(output string) bool {
-	if strings.Contains(output, "[build failed]") || strings.Contains(output, "[setup failed]") {
-		return true
-	}
-	for _, line := range strings.Split(output, "\n") {
-		if strings.HasPrefix(line, "# ") {
-			return true
-		}
-	}
-	return false
-}
-
-// maxFailureLines caps what the bug report of a scenario quotes from go test.
-const maxFailureLines = 8
-
-// failureLines picks the failing test names and the failure messages of a go
-// test output, in the order they appear, and nothing else.
-func failureLines(output string) []string {
-	var lines []string
-	for _, line := range strings.Split(output, "\n") {
-		t := strings.TrimSpace(line)
-		switch {
-		case strings.HasPrefix(t, "--- FAIL: "):
-			lines = append(lines, t)
-		case strings.Contains(t, "_test.go:"):
-			lines = append(lines, t)
-		}
-		if len(lines) >= maxFailureLines {
-			return lines
-		}
-	}
-	if len(lines) > 0 {
-		return lines
-	}
-	// A panic or a fatal error may print no FAIL line at all: quote the first
-	// lines of the output instead.
-	for _, line := range strings.Split(output, "\n") {
-		t := strings.TrimSpace(line)
-		if t == "" || strings.HasPrefix(t, "FAIL") || strings.HasPrefix(t, "ok ") {
-			continue
-		}
-		lines = append(lines, t)
-		if len(lines) >= 5 {
-			break
-		}
-	}
-	return lines
 }

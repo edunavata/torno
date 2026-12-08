@@ -1,0 +1,6 @@
+{"ImportPath":"example.com/probe [example.com/probe.test]","Action":"build-output","Output":"# example.com/probe [example.com/probe.test]\n"}
+{"ImportPath":"example.com/probe [example.com/probe.test]","Action":"build-output","Output":"./probe_test.go:10:2: undefined: undefinedCall\n"}
+{"ImportPath":"example.com/probe [example.com/probe.test]","Action":"build-fail"}
+{"Time":"2026-12-08T19:51:00.928844812+01:00","Action":"start","Package":"example.com/probe"}
+{"Time":"2026-12-08T19:51:00.928898332+01:00","Action":"output","Package":"example.com/probe","Output":"FAIL\texample.com/probe [build failed]\n","OutputType":"frame"}
+{"Time":"2026-12-08T19:51:00.928905272+01:00","Action":"fail","Package":"example.com/probe","Elapsed":0,"FailedBuild":"example.com/probe [example.com/probe.test]"}

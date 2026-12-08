@@ -121,11 +121,15 @@ func promptText(pkgRel string, failures []string) string {
 }
 
 // failureName is the name of the first failing test in lines, empty when no
-// line names one.
+// line names one. A test the report could say nothing about is named by the
+// noMessage sentence.
 func failureName(lines []string) string {
 	for _, line := range lines {
 		rest, ok := strings.CutPrefix(line, "--- FAIL: ")
 		if !ok {
+			if name, ok := strings.CutSuffix(line, noMessage); ok {
+				return name
+			}
 			continue
 		}
 		name, _, _ := strings.Cut(rest, " ")
