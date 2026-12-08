@@ -31,6 +31,7 @@ var Names = []string{
 	"loop-detector",
 	"multi-file-rename",
 	"provider-json",
+	"retry-backoff",
 	"session-lock",
 	"stdin-prompt",
 	"stream-idle-timeout",
