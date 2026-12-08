@@ -42,5 +42,6 @@ var Names = []string{
 	"session-lock",
 	"stdin-prompt",
 	"stream-idle-timeout",
+	"unified-diff",
 	"wrap-errors",
 }
