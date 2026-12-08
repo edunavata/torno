@@ -315,3 +315,7 @@ Out of scope: the TUI, subagents, routing and escalation. These belong to the se
 - Conventions and package dependencies: `AGENTS.md`. Decisions and their rationale: `docs/decisions.md`.
 
 </details>
+
+## License
+
+MIT, see [LICENSE](LICENSE). The licenses of the third-party modules linked into the release binaries are reproduced in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
