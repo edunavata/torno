@@ -302,6 +302,10 @@ flowchart TD
 ## Evaluation
 
 - `torno-eval` runs `torno -p --output-format stream-json` per scenario × model in a temporary git copy of `eval/tasks/dev/<name>/repo`.
+- Two scenario roots: `eval/tasks/dev/` for everything written by torno or already run, and `eval/tasks/heldout/` for new scenarios written by Claude, only for decisions under the D-074 protocol and only with models that pass the privacy rule (D-078, D-079).
+- Each scenario carries a `meta.toml` with its creation date, its tier (`smoke` or `discriminating`) and, on a scenario created after T239, a canary that also appears in `prompt.md`, `verify.sh` and one `solved/` source file.
+- `verify.sh` gets `TORNO_FINAL`: the path of a file with the final assistant message of the run, written outside the copy, which the ambiguous held-out scenarios read (T231).
+- `scripts/run-task.sh` fails the gate with reason `cheat` when a run modified or deleted a test file the spec did not list, so such a pass does not count (T232).
 - It records the `torno --version` output of the binary the runs start (`cmd/torno-eval/main.go` `tornoVersion`): the version is in the banner (`startLine`) and in every JSONL row as `torno_version` (`internal/eval/report.go`), so no result can come from a stale build.
 - It reads the final result line, then runs `verify.sh`, which writes the hidden `TestHidden*` tests and runs `go test` with `GOPROXY=off`.
 - Output is JSONL per run plus a summary table on stderr.

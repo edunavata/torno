@@ -299,21 +299,31 @@ Tasks (one branch and one commit each):
 * [x] T204 eval: larger run on the hard scenarios with more models (coder, glm-flash, qwen, gemini) to fix the cheapest model per verified task; recheck the budget note (D-072). About $2-3, needs Edu's OK. After T203.
 * [x] T205 netproxy: flaky TestReceiveInFlightCap waits for the last callback. torno.
 * [x] T207 study: a fresh Opus session researches the state of the art in LLM and agent evaluation (SWE-bench Verified method, pass@k and run variance, confidence intervals for small A/B samples, contamination, trajectory analysis, online evals from real use) and reviews ours (eval harness, logstats, cost-per-task, session format, commit trailers, D-069 to D-073); output docs/ideas/eval-strategy.md with prioritized recommendations, value and cost each. Research only. Opus tokens: Edu launches it.
-* T209 audit: size and dead code across the repo (pillar 4); report in docs/ideas/, no code changes. torno.
+* [x] T209 audit: size and dead code across the repo (pillar 4); report in docs/ideas/, no code changes. torno.
 * [x] T210 eval: labelled rows and `--reps` (R1-R2). torno.
 * [x] T211-T214, T217-T220 eval: discriminating scenarios (R4). torno.
 * [x] T215 eval: compare with paired bootstrap CI (R3). torno.
 * [x] T216 docs: outside review fixes (D-074). torno.
-* [ ] T221 eval: smoke tier and inconclusive verdicts (R5). torno.
-* [ ] T222-T225 eval: four more discriminating scenarios. torno.
+* [x] T221 eval: smoke tier and inconclusive verdicts (R5). torno.
+* [x] T222-T225 eval: four more discriminating scenarios. torno.
 * [x] T226 docs: Edu's direction for milestone M (D-075 to D-077). Documentation only. torno.
-* [ ] T227 study: audit of all model-facing text (system prompt, workspace note, tool descriptions, errors and denial notes, budget note, compaction prompt, run-task preamble, AGENTS.md) against the code and the decisions; findings classed FALSE, CONTRADICTION or IMPROVEMENT; output docs/ideas/prompt-audit.md. Sonnet.
-* [ ] T228 fix: one commit correcting every FALSE and CONTRADICTION from T227 (after T227). Sonnet.
-* [ ] T229 study: scenario sources table docs/ideas/scenario-sources.md, replay of task history against deterministic mutations. torno.
-* [ ] T230 eval: scenario generator from the chosen source (after T229). torno.
-* [ ] T231 eval: 3 or 4 deliberately ambiguous scenarios (prerequisite of D-076). torno.
-* [ ] T232 scripts: cheat detection in run-task.sh, diff of test files and of files outside the spec's paths, a pass with a cheat does not count (R11). torno.
-* [ ] T233 eval: calibration pilot, about 180 runs, about $4, Edu's explicit OK first. torno.
+* [x] T227 study: audit of all model-facing text (system prompt, workspace note, tool descriptions, errors and denial notes, budget note, compaction prompt, run-task preamble, AGENTS.md) against the code and the decisions; findings classed FALSE, CONTRADICTION or IMPROVEMENT; output docs/ideas/prompt-audit.md. Sonnet.
+* [x] T228 fix: one commit correcting every FALSE and CONTRADICTION from T227 (after T227). Sonnet.
+* [x] T229 study: scenario sources table docs/ideas/scenario-sources.md, replay of task history against deterministic mutations. torno.
+* [x] T230 eval: scenario generator from the chosen source (after T229). torno.
+* [x] T231 eval: 3 or 4 deliberately ambiguous scenarios (prerequisite of D-076). torno.
+* [x] T232 scripts: cheat detection in run-task.sh, diff of test files and of files outside the spec's paths, a pass with a cheat does not count (R11). torno.
+* [x] T233 eval: calibration pilot, about 180 runs, about $4, Edu's explicit OK first. torno.
+* [x] T235 fix: the workspace note must be true per profile (ask and plan), found by Edu after T228. torno.
+* [x] T236 eval/mutate: bug reports in generated prompts name the failing test, built from `go test -json` output. torno.
+* [x] T237 eval: split the scenarios into eval/tasks/dev/ and eval/tasks/heldout/ (eval hygiene). torno.
+* [x] T238 study: held-out privacy (OpenRouter `data_collection` deny and `zdr`) and public Go benchmarks as a source; docs/ideas/eval-privacy.md. Sonnet.
+* [x] T239 eval: scenario metadata `meta.toml` (creation date, tier, canary) and the canary in all four places. torno.
+* [x] T240 eval: mutation calibration: single-site mutants of internal/permission and internal/tool/builtin are too easy; mutation is not a held-out source (D-081). torno.
+* [x] T241 fix(eval): read the final message only from the result line, so tool events with a `result` object no longer fail the parse. torno.
+* [x] T242 test(eval): three hard scenarios (interval-set, expr-eval, dep-resolver); calibration in D-080. Sonnet.
+* [x] T243 refactor: one internal/cli package for the CLI helpers of the three binaries (size audit, D-075). torno.
+* [x] T244 chore: close milestone M with the calibration results (D-078 to D-081). torno.
 
 ## Backlog (no milestone)
 

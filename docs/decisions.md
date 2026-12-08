@@ -706,3 +706,28 @@ One entry per decision, in this format:
 - Decision: MCP client out (an MCP server runs on the host, outside bwrap, and would break the sandbox boundary); project hooks out (code from an untrusted repo, D-001; before and after a run is the harness's job); subagents stay out (the harness's job); skills only much later, as text in `.torno/skills` that runs nothing, and only if a task needs it.
 - Alternatives: an MCP client inside the sandbox (servers need the host); user-only hooks (still the harness's job).
 - Reversible: yes.
+
+## D-078 2026-12-08 eval: dev and held-out scenario folders (Edu)
+- Context: the pool mixed scenarios torno wrote with scenarios that have already run, with no line between them, so a leaked scenario could not be told from a memorised one.
+- Decision: two roots, `eval/tasks/dev/` and `eval/tasks/heldout/`. Everything written by torno or already run is dev; heldout gets only new scenarios written by Claude. Every scenario carries a `meta.toml` with its creation date and, after T239, a canary.
+- Alternatives: a private repository for heldout (friction, and nobody sees it yet).
+- Reversible: yes.
+
+## D-079 2026-12-08 eval: privacy of held-out runs (Edu)
+- Context: held-out scenarios must not reach a provider that trains on or keeps the data, and the eval runs them through OpenRouter like every other scenario.
+- Decision: trust OpenRouter for now, documented in docs/ideas/eval-privacy.md: provider `data_collection` deny and `zdr` exist, and coder, glm-flash, mimo-flash and sonnet qualify; free models do not. No code until something critical is at stake.
+- Alternatives: implement the `zero_retention` config and the refusal rule now (N2 work without a current need).
+- Reversible: yes.
+
+## D-080 2026-12-08 eval: T233 calibration pilot and the pool after M
+- Result: 15 scenarios x coder and glm-flash x 3 reps, 90 runs, $2.21. coder 40/45 (89%) at $0.032 per passed run; glm-flash 24/45 (53%) at $0.038 per passed run. 13 of 15 discriminate; csv-dialect and ini-config-merge go to smoke.
+- Coder is better and cheaper per solved hard task, unlike the Exercism eval of D-073 where they tied. Plus T242: interval-set discriminates (3/3 against 1/3), and expr-eval and dep-resolver go to smoke ($0.24).
+- Pool after M: 15 discriminating scenarios, the D-074 minimum.
+- Reversible: yes (the tiers can move again with more data).
+
+## D-081 2026-12-08 eval: mutation scenarios are not a held-out source (T240)
+- Context: single-site mutations of internal/permission and internal/tool/builtin, generated from the tests (T230), were run as scenarios.
+- Result: too easy: 13 of 14 passed 3/3 by both models (84 runs, $0.32); only mut-permission-adddir discriminated and is kept.
+- Decision: mutation is not a source for heldout; the next sources are hand-written by Claude, then replay of history.
+- Alternatives: multi-site mutations now (unmeasured).
+- Reversible: yes.

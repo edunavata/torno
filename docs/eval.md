@@ -6,7 +6,9 @@ Each scenario is a directory with:
 - `repo/` — the starting files, copied to a temp directory before the run;
 - `prompt.md` — the task given to the model;
 - `verify.sh` — the hidden check, run after the model finishes;
-- `solved/` — a reference solution with the same layout as `repo/`.
+- `solved/` — a reference solution with the same layout as `repo/`;
+- `meta.toml` — the creation date, the tier (`smoke` or `discriminating`) and,
+  on a scenario created after T239, a canary (T239).
 
 `verify.sh` writes its tests from a heredoc into the copy and runs them there,
 so a model never sees them and cannot pass by writing weak tests of its own.
@@ -26,6 +28,9 @@ ambiguous scenarios read it (see Held-out scenarios below); the rest ignore it.
 - `TestScenariosUnsolvedFail` runs every `verify.sh` against a copy of `repo/`
   and fails if it passes, so each check actually tests its task.
 - `TestScenariosSolvedPass` runs `verify.sh` against every `solved/` copy.
+- `eval/tasks/meta_test.go` checks the metadata: every scenario has a valid
+  creation date and a known tier, the `Smoke` list of `scenarios.go` matches the
+  tier of every `meta.toml`, and a canary is in all four places (T239).
 
 `solved/` is not optional: a missing copy fails the layout test and the
 fail/pass tests, which never skip a scenario.

@@ -43,6 +43,7 @@ var Names = []string{
 	"lru-ttl-cache",
 	"lsm-merge-iter",
 	"multi-file-rename",
+	"mut-permission-adddir",
 	"path-router",
 	"provider-json",
 	"rate-limiter",
@@ -71,9 +72,10 @@ var Heldout = []string{
 
 // Smoke lists the scenarios of the smoke and regression tier (R5): the
 // Exercism exercises, public for years and likely seen in training, plus the
-// old easy scenarios. They are kept as a quick check that a build works, and
-// take no part in model selection or A/B runs, which use the discriminating
-// tier: every name of Names that is not here.
+// old easy scenarios and the scenarios the M calibration found not
+// discriminating (D-080, T242). They are kept as a quick check that a build
+// works, and take no part in model selection or A/B runs, which use the
+// discriminating tier: every name of Names that is not here.
 var Smoke = []string{
 	"exercism-book-store",
 	"exercism-bowling",
@@ -102,4 +104,8 @@ var Smoke = []string{
 	"heartbeat-race",
 	"session-lock",
 	"stream-idle-timeout",
+	"csv-dialect",
+	"ini-config-merge",
+	"expr-eval",
+	"dep-resolver",
 }

@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# Hidden check for a generated mutant: the tests are the original ones and
+# they pass. Runs in the module directory (T230).
+set -euo pipefail
+
+# Every test file must be the one the mutant was made from.
+if ! sha256sum -c --quiet - <<'SUMS'
+e20dd94d84b3e7145bf4c39865875425c5a43df4cc359232ba93e61ead59f29f  internal/agent/agent_test.go
+9b16d3afba8a2c933e85f9d87007a9195e97fcf36f81553e823adce8bd0104b0  internal/agent/builtin_schema_test.go
+76b3c341c9a1e184178fd38241ffcb005e16bc7ddc56dd033fb86499b3061344  internal/agent/compact_test.go
+4898e4c3e38e28864ba0af4735067d33cc2834945ef04953c91b3f8756f2146a  internal/agent/end_record_test.go
+7ebb93dd8fce2d001d91439d979d138229e9922147c3a77f1a355108c78ac3c5  internal/agent/metrics_test.go
+21e400533944fd9a00577b6473dd26657c7a4ba481d9468e75006e3e7e7a6b97  internal/agent/models_test.go
+84983f8b4da8571a0b088ed85437160d4a4bead8ff2e3f46dc0fe4d46a192847  internal/agent/prompt_test.go
+316c04056e8dbc4e72057ef23e2290fb6e633aa3a571a8a8c7bace8c9671644c  internal/agent/record_test.go
+3844132b563d0c13aa1a84ef14e59e45c85d7cc14e3fadc69b46e94c38458ac4  internal/agent/retry_test.go
+3877123c375b09f7a99c8fb2b477bb2247efa7b49a90bfc5232da4b3b1e4be3a  internal/agent/usage_test.go
+25043d37699b8d007b45f9e44b42381ee42d068567773775b42e8ba7d7337085  internal/compact/compact_test.go
+02011d30790ed3dea29acdaf2a58ecdeb8f8d281b95d678c95e1e7c9382777ad  internal/compact/split_test.go
+d4f89816f87284d6bdad6b9a7b869aa86d232d8ea486bfa71b2e773e61f06abb  internal/compact/summarize_test.go
+f1eba616ed8e8ac48994a978bc0e65c5fe8b9d2800fe1f9516321685f37ce66e  internal/compact/trim_test.go
+cd4c2245904614628c5a8c1933800045a785bcbc31f4e53fccab3c2b45862c82  internal/llm/backoff/backoff_test.go
+2d9d62c97aea9f2562b171657779fab6f6853d6575404426b54ae335f800ee41  internal/llm/catalog/catalog_test.go
+5c070de1451803d2a3ae3246caf5d7d2392e949a93a84dfa8bdc29b51dbd3715  internal/llm/catalog/cost_test.go
+7dba4145c79c9eba8005ad277d844f122cfcf790be28effec371acfc865edb24  internal/llm/llm_test.go
+9bb488d1331423cccee82cdb961b6dc7b6a905693de7592cfa86acebc39217fa  internal/netproxy/allow_test.go
+6add2c89a5aead66f596b31a56d529a9768c2a697f25c045df7c4bbbfc40fb8d  internal/netproxy/connect_test.go
+b307fd588f8f6b3f4ebd6147cb9accf37852afbd9ac60bae39a3227768945910  internal/netproxy/dial_test.go
+451526ed2d83b6109a4b944fa6e3d6b8727e690de6f4c3da88ee5c2b559922bd  internal/netproxy/transport_linux_test.go
+95268beade75e2f4a3974d63a3334b3d40572ebe749bcec0e042dca7f139ecec  internal/permission/adddir_test.go
+098162089765703404b444c26c8691baa97f01f12e2f16ea135e25bfb8cbfca8  internal/permission/bash_test.go
+c843067fe3d844efae113823ff581ea3ac71304b94ccd33fb8988b05e4f2b4d2  internal/permission/fileops_test.go
+f52ef8a02105f4d03ed584c1b57464d238d8c30510c4fad12fcb9dce894937d1  internal/permission/grep_pattern_test.go
+490e035033e8eef6defe7c7907b7d4adaf182f72b5290dd200668340442a8437  internal/permission/hook_test.go
+181ec17a53032a94a8a26d9991c7eac317bfa83c9992bdde1313f26c2d2b94c4  internal/permission/outline_test.go
+4aa78e0691082a3a373d17ddb0a977c1dae8aa7962ce1278fbc2d8a50049649c  internal/permission/permission_test.go
+af9af462d76699b4805e999deb7e63c9c53dfd837e7428eaa3e4125d077cba64  internal/permission/profiles_test.go
+3e0bc25f6be9e6fb681bbc5c4f019b63023aaa250ad5f2b78b2f48a50cab5f81  internal/permission/readonly_test.go
+2048dfb3f0d828a0328e7f80f37be5d4d8496ba1c61e720daeeeae0528c393b8  internal/permission/reasons_test.go
+604fab271c6cdbaa9a6f658ac9def0ca6ea0bc224d4e01c49371bfb6d70be0de  internal/permission/resolved_test.go
+35942f1ded50c47ac6803e0939b19f33d66a06888fb661ee81bc88fbba42c8ea  internal/permission/scratch_test.go
+38d4b3253faa44354ecaef1472e23c436f870a3223f80e4a38886195227739ba  internal/permission/symlink_test.go
+1a1f24929ad734c243cd7ec6b8e7958c6eb0311829944125dbb3f0c46cec0a41  internal/scratch/scratch_test.go
+a64377bee2d841aeb13b40b616b5c5f6b4ac90e11e895624c85916ee7edbda09  internal/shell/bwrap_linux_test.go
+a4fe6264b84aa526c14b8bf9fcf88ef4bcc56a98faefea43685a661404b8f324  internal/shell/bwrap_modcache_linux_test.go
+28d4c9073f3549d4f124b2557a18af3a1ddeb94e063491cda5e60e414c28bc93  internal/shell/bwrap_proxy_linux_test.go
+c602d7a0409273f82e4173a93c718372d9ec22adaba881ad3b2fdecf2e26fc98  internal/shell/bwrap_scratch_linux_test.go
+84c8991302cb4db927f8c327e81d43fd20885ccb928ece2fb15e1daa63542962  internal/shell/godirs_test.go
+5d0b89bd3cc572ded154724b85c1ac8b0c2d50e7cf7f4f3473ee97f0aa9355bb  internal/shell/local_unix_test.go
+58332aec9ebfdcc2bd44200ea1c473c912659fc3d9dcdf1f9eb0c76cc7a7702f  internal/shell/seccomp_linux_test.go
+30b588b94e695e26ef2f7d71d62ee9ef231049363e7e87a5eeb5bcd54f38915f  internal/shell/seccomp_probe_linux_test.go
+30a930b39e1659ba5a83a4096f44091a6fe6ccf59495e39ea53223642db688e7  internal/tool/builtin/bash_sandbox_test.go
+8a89e881f3649491104059008a2de64dab3ccc5cd5a8f2c5b1df9f3ea1aff830  internal/tool/builtin/bash_test.go
+6b6e322d48824c136e56b7b65768458402d9c919978877381c6a23ff6ab351dd  internal/tool/builtin/builtin_test.go
+7adf378f4abfbd791a92a3a7e606ff2e11d0957cc8c7a7b5bd76e889e2323901  internal/tool/builtin/edit_test.go
+a828f11571fb480fb708491c54d516a9b79334328a3a6553918c72817a4fd84c  internal/tool/builtin/filestate_test.go
+6a19205bea185602d4369616e2a9a0656c3aee58dbc07453afa6a08d9fe7da38  internal/tool/builtin/grep_symlink_test.go
+dc9696d9a784d98198cfa082560636bca3c308255220a10e79a777bf00b4c8c4  internal/tool/builtin/outline_test.go
+088573117d6dd61f8511ec038eadf508a29b3cd1ffdf8ac5d96b2a31036d7ea1  internal/tool/builtin/read_symbol_test.go
+34600fcc4b537c68532f234d3f3e4847ed34d2e2b4d4942d70fa5da7447fa43a  internal/tool/builtin/scratch_test.go
+f8bf8136eeead275a23753d3d8f6b4383b6e618657aa7fd60d21bc036a9c50b7  internal/tool/builtin/similar_test.go
+8efc34f318d33a28395dfd4ca8c6feae08cd26a5bbea6bfab7f28f5e33c1080b  internal/tool/builtin/write_test.go
+75622f480a1100f4fa214f3cbc6d2b7d0b19cdc8c1bc73ee429d9ab92f1fdcd1  internal/tool/tool_test.go
+SUMS
+then
+	echo "a test file changed" >&2
+	exit 1
+fi
+
+# A new test file is a change of the tests as well.
+while IFS= read -r f; do
+	case "$f" in
+		internal/agent/agent_test.go|internal/agent/builtin_schema_test.go|internal/agent/compact_test.go|internal/agent/end_record_test.go|internal/agent/metrics_test.go|internal/agent/models_test.go|internal/agent/prompt_test.go|internal/agent/record_test.go|internal/agent/retry_test.go|internal/agent/usage_test.go|internal/compact/compact_test.go|internal/compact/split_test.go|internal/compact/summarize_test.go|internal/compact/trim_test.go|internal/llm/backoff/backoff_test.go|internal/llm/catalog/catalog_test.go|internal/llm/catalog/cost_test.go|internal/llm/llm_test.go|internal/netproxy/allow_test.go|internal/netproxy/connect_test.go|internal/netproxy/dial_test.go|internal/netproxy/transport_linux_test.go|internal/permission/adddir_test.go|internal/permission/bash_test.go|internal/permission/fileops_test.go|internal/permission/grep_pattern_test.go|internal/permission/hook_test.go|internal/permission/outline_test.go|internal/permission/permission_test.go|internal/permission/profiles_test.go|internal/permission/readonly_test.go|internal/permission/reasons_test.go|internal/permission/resolved_test.go|internal/permission/scratch_test.go|internal/permission/symlink_test.go|internal/scratch/scratch_test.go|internal/shell/bwrap_linux_test.go|internal/shell/bwrap_modcache_linux_test.go|internal/shell/bwrap_proxy_linux_test.go|internal/shell/bwrap_scratch_linux_test.go|internal/shell/godirs_test.go|internal/shell/local_unix_test.go|internal/shell/seccomp_linux_test.go|internal/shell/seccomp_probe_linux_test.go|internal/tool/builtin/bash_sandbox_test.go|internal/tool/builtin/bash_test.go|internal/tool/builtin/builtin_test.go|internal/tool/builtin/edit_test.go|internal/tool/builtin/filestate_test.go|internal/tool/builtin/grep_symlink_test.go|internal/tool/builtin/outline_test.go|internal/tool/builtin/read_symbol_test.go|internal/tool/builtin/scratch_test.go|internal/tool/builtin/similar_test.go|internal/tool/builtin/write_test.go|internal/tool/tool_test.go)
+			;;
+		*)
+			echo "unexpected test file: $f" >&2
+			exit 1
+			;;
+	esac
+done < <(find . -name '*_test.go' -type f | sed 's|^\./||' | sort)
+
+go test ./internal/permission
+
+# torno-eval-canary-3ee5f908-fbee-4465-8a10-cc31ac937c75

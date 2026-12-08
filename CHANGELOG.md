@@ -12,10 +12,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A budget note when a run reaches 80% of `max_turns` or `max_cost`: one line appended to the next tool result says what is left and asks to finish, leave a verifiable state and summarize (T194, D-069, D-072).
 - Run metrics in the result JSON: `model_ms`, `tool_ms`, `num_tool_calls`, `num_tool_errors`, `tool_calls` per tool, `num_retries`, `model_fallback` and `budget_note` (T196, D-070).
 - `torno-watch`, a read-only viewer for sessions and live `stream-json` runs, listing the runs grouped with totals and the active ones first (T200, T202, D-071).
+- Held-out eval scenarios: `eval/tasks/heldout/`, separate from `eval/tasks/dev/`, never inspected or tuned against (T237, D-078).
+- Scenario metadata: every scenario ships a `meta.toml` with its creation date, its tier and a canary that also appears in `prompt.md`, `verify.sh` and one `solved/` source file (T239).
+- Cheat detection in the task gate: `scripts/run-task.sh` fails a run that modified or deleted a test file the spec did not list (T232).
 
 ### Changed
 
 - Harder eval scenarios: `ini-config-merge`, `retry-backoff` and `cli-subcommands` separate the models (T195).
+- The note that opens the first user message is true per profile: in `ask` and `plan` it no longer promises a scratch `/tmp` or a network that a `-p` run cannot use (T228, T235).
+- Eval scenarios: `interval-set` separates the models, while `expr-eval` and `dep-resolver` move to the smoke tier with `csv-dialect` and `ini-config-merge` (T242, D-080).
+
+### Fixed
+
+- `torno-eval`: the final message is read only from the result line, so a tool event whose `result` is an object no longer fails the run (T241).
 
 ## [0.3.0] - 2026-12-08
 
