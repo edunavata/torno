@@ -7,6 +7,7 @@ package tasks
 // Names lists the scenarios in this directory. Each one has the entries
 // described in the package comment.
 var Names = []string{
+	"cli-subcommands",
 	"context-length",
 	"dedupe-slice",
 	"exercism-book-store",
