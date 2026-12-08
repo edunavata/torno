@@ -674,3 +674,10 @@ One entry per decision, in this format:
 - Result: with the note 10/18 passed, without 7/18; glm-flash 5/9 against 2/9, coder 5/9 both; cost per passed run lower with the note (coder $0.034 against $0.036, glm-flash $0.014 against $0.039).
 - Decision: keep it as shipped. The sample is small; recheck in the next larger eval.
 - Reversible: yes.
+
+## D-073 2026-12-08 eval: default cheap models after the hard-scenario eval (T204)
+- Context: the three harder scenarios (ini-config-merge, retry-backoff, cli-subcommands) against four models, three passes each, 36 runs, max_turns 40 and max_cost $0.30 ($1.20 total). Separates the models where the earlier 12/12 run did not (T195), and rechecks the budget note on a larger sample (D-072).
+- Result: coder 8/9 (88.9%) at $0.0231 per passed run, glm-flash 8/9 (88.9%) at $0.0175, google/gemini-3-flash-preview 4/9 (44.4%) at $0.1154, qwen/qwen3-coder-next 0/9 (no cost per passed run; $0.0459 per run). Full tables in docs/ideas/cost-per-task.md.
+- Decision: coder and glm-flash stay the default task models, glm-flash first for cost when both pass; gemini-3-flash and qwen3-coder-next are not used for tasks (5.0x to 6.6x the cost per passed run, or no passed run at all). Recheck when new models appear.
+- Alternatives: keep gemini-3-flash as a mid tier between coder and the sonnet escalation (it passes 4/9 at 6.6x glm-flash, so there is no tier between them); a fourth model not in this run (no data).
+- Reversible: yes.

@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- A budget note when a run reaches 80% of `max_turns` or `max_cost`: one line appended to the next tool result says what is left and asks to finish, leave a verifiable state and summarize (T194, D-069, D-072).
+- Run metrics in the result JSON: `model_ms`, `tool_ms`, `num_tool_calls`, `num_tool_errors`, `tool_calls` per tool, `num_retries`, `model_fallback` and `budget_note` (T196, D-070).
+- `torno-watch`, a read-only viewer for sessions and live `stream-json` runs, listing the runs grouped with totals and the active ones first (T200, T202, D-071).
+
+### Changed
+
+- Harder eval scenarios: `ini-config-merge`, `retry-backoff` and `cli-subcommands` separate the models (T195).
+
 ## [0.3.0] - 2026-12-08
 
 ### Added
