@@ -52,7 +52,7 @@ func TestParseDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := options{
-		Tasks: defaultTasks, TornoArgs: defaultTornoArgs,
+		Tasks: defaultTasks, Tier: TierAll, TornoArgs: defaultTornoArgs,
 		MaxTurns: defaultMaxTurns, MaxCost: defaultMaxCost, Reps: defaultReps,
 		Jobs: 1, PerModel: defaultPerModel,
 	}
@@ -80,11 +80,12 @@ func TestHelp(t *testing.T) {
 		out = stdout.String()
 	}
 	for _, want := range []string{
-		"usage:", "--tasks DIR", "--models LIST", "--torno PATH", "--torno-arg ARG",
+		"usage:", "--tasks DIR", "--tier NAME", "--models LIST", "--torno PATH", "--torno-arg ARG",
 		"--max-turns N", "--max-cost USD", "--timeout DURATION", "-j N", "--per-model N",
 		"--reps K", "--seed N", "--arm NAME",
 		"--jsonl FILE", "-v, --verbose", "-V, --version", "-h, --help",
 		"Exit codes:", "64   usage error", "(default: 30)", "(default: 1)", "(default: eval/tasks)",
+		"(default: all)",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("help lacks %q:\n%s", want, out)
@@ -128,6 +129,7 @@ func TestUsageErrors(t *testing.T) {
 		{"negative max cost", []string{"--max-cost", "-1"}, "torno-eval: invalid --max-cost -1: must be >= 0\n"},
 		{"zero per model", []string{"--per-model", "0"}, "torno-eval: invalid --per-model 0: must be >= 1\n"},
 		{"bad number", []string{"-j", "x"}, "torno-eval: invalid value"},
+		{"bad tier", []string{"--tier", "fast"}, "torno-eval: invalid --tier \"fast\": must be smoke, discriminating, all\n"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -177,7 +179,7 @@ func TestParseFlags(t *testing.T) {
 			"models list",
 			[]string{"--models", "a, b ,"},
 			options{
-				Models: []string{"a", "b"}, Tasks: defaultTasks, TornoArgs: defaultTornoArgs,
+				Models: []string{"a", "b"}, Tasks: defaultTasks, Tier: TierAll, TornoArgs: defaultTornoArgs,
 				MaxTurns: defaultMaxTurns, MaxCost: defaultMaxCost, Reps: defaultReps,
 				Jobs: 2, PerModel: defaultPerModel,
 			},
@@ -186,22 +188,31 @@ func TestParseFlags(t *testing.T) {
 			"empty model entries",
 			[]string{"--models", "a,,b"},
 			options{
-				Models: []string{"a", "b"}, Tasks: defaultTasks, TornoArgs: defaultTornoArgs,
+				Models: []string{"a", "b"}, Tasks: defaultTasks, Tier: TierAll, TornoArgs: defaultTornoArgs,
 				MaxTurns: defaultMaxTurns, MaxCost: defaultMaxCost, Reps: defaultReps,
 				Jobs: 2, PerModel: defaultPerModel,
 			},
 		},
 		{
+			"tier",
+			[]string{"--tier", TierSmoke},
+			options{
+				Tasks: defaultTasks, Tier: TierSmoke, TornoArgs: defaultTornoArgs,
+				MaxTurns: defaultMaxTurns, MaxCost: defaultMaxCost, Reps: defaultReps,
+				Jobs: 1, PerModel: defaultPerModel,
+			},
+		},
+		{
 			"every flag",
 			[]string{
-				"--models", "m", "--tasks", "t", "--torno", "/bin/torno",
+				"--models", "m", "--tasks", "t", "--tier", TierDiscriminating, "--torno", "/bin/torno",
 				"--max-turns", "5", "--max-cost", "0.25", "--jsonl", "r.jsonl", "--timeout", "90s",
 				"--reps", "3", "--seed", "42", "--arm", "cheap",
 				"-j", "4", "--per-model", "2",
 				"--torno-arg", "--permission-mode", "--torno-arg", "plan", "-v",
 			},
 			options{
-				Models: []string{"m"}, Tasks: "t", Torno: "/bin/torno",
+				Models: []string{"m"}, Tasks: "t", Tier: TierDiscriminating, Torno: "/bin/torno",
 				TornoArgs: []string{"--permission-mode", "plan"},
 				MaxTurns:  5, MaxCost: 0.25, Reps: 3, Seed: 42, Arm: "cheap",
 				Jobs: 4, PerModel: 2,
@@ -212,7 +223,7 @@ func TestParseFlags(t *testing.T) {
 			"long verbose",
 			[]string{"--verbose"},
 			options{
-				Tasks: defaultTasks, TornoArgs: defaultTornoArgs,
+				Tasks: defaultTasks, Tier: TierAll, TornoArgs: defaultTornoArgs,
 				MaxTurns: defaultMaxTurns, MaxCost: defaultMaxCost, Reps: defaultReps,
 				Jobs: 1, PerModel: defaultPerModel, Verbose: true,
 			},
@@ -244,6 +255,7 @@ func TestParseErrors(t *testing.T) {
 		{"negative jobs", []string{"-j", "-1"}},
 		{"zero per model", []string{"--per-model", "0"}},
 		{"empty tasks", []string{"--tasks", ""}},
+		{"invalid tier", []string{"--tier", "fast"}},
 		{"unexpected argument", []string{"extra"}},
 		{"unknown flag", []string{"--nope"}},
 	}
@@ -290,6 +302,84 @@ func TestScenarios(t *testing.T) {
 	t.Run("empty root", func(t *testing.T) {
 		if _, err := scenarios(t.TempDir()); err == nil {
 			t.Error("scenarios succeeded on an empty root")
+		}
+	})
+}
+
+// TestFilterTier checks the tiers applied to the scenarios of a root: smoke is
+// the list eval/tasks marks, discriminating is every other scenario — one of a
+// custom root is not in the smoke list — and all keeps them all (R5).
+func TestFilterTier(t *testing.T) {
+	scs := []eval.Scenario{
+		{Name: "exercism-say"},
+		{Name: "cron-next"},
+		{Name: "stdin-prompt"},
+		{Name: "custom"},
+	}
+	tests := []struct {
+		tier string
+		want []string
+	}{
+		{TierAll, []string{"exercism-say", "cron-next", "stdin-prompt", "custom"}},
+		{TierSmoke, []string{"exercism-say", "stdin-prompt"}},
+		{TierDiscriminating, []string{"cron-next", "custom"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.tier, func(t *testing.T) {
+			var names []string
+			for _, sc := range filterTier(scs, tt.tier) {
+				names = append(names, sc.Name)
+			}
+			if !reflect.DeepEqual(names, tt.want) {
+				t.Errorf("filterTier(%s) = %q, want %q", tt.tier, names, tt.want)
+			}
+		})
+	}
+}
+
+// TestRunTier checks that --tier applies to the scenarios found under --tasks:
+// a run of one tier runs its scenarios only, and a root that holds no scenario
+// of the tier is one setup error.
+func TestRunTier(t *testing.T) {
+	requireTools(t)
+	root := t.TempDir()
+	writeScenario(t, root, "exercism-say")
+	writeScenario(t, root, "cron-next")
+
+	tests := []struct {
+		name string
+		tier string
+		want string
+	}{
+		{"smoke", TierSmoke, `"scenario":"exercism-say"`},
+		{"discriminating", TierDiscriminating, `"scenario":"cron-next"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			code := run([]string{"--tasks", root, "--torno", fakeTorno(t), "--models", "a",
+				"--tier", tt.tier, "--jsonl", "-"}, &stdout, &stderr)
+			if code != 0 {
+				t.Fatalf("run = %d, want 0; stderr: %s", code, stderr.String())
+			}
+			lines := reportLines(stdout.String())
+			if len(lines) != 1 || !strings.Contains(lines[0], tt.want) {
+				t.Errorf("%s run = %q, want one row holding %s", tt.tier, lines, tt.want)
+			}
+		})
+	}
+
+	t.Run("empty tier", func(t *testing.T) {
+		root := t.TempDir()
+		writeScenario(t, root, "cron-next")
+		var stdout, stderr bytes.Buffer
+		code := run([]string{"--tasks", root, "--torno", fakeTorno(t), "--models", "a",
+			"--tier", TierSmoke, "--jsonl", "-"}, &stdout, &stderr)
+		if code != 1 {
+			t.Errorf("run = %d, want 1", code)
+		}
+		if !strings.Contains(stderr.String(), "no smoke scenarios under ") {
+			t.Errorf("stderr = %q, want a no smoke scenarios error", stderr.String())
 		}
 	})
 }

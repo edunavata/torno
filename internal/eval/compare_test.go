@@ -481,6 +481,53 @@ func TestCompareVerdictNone(t *testing.T) {
 	}
 }
 
+// TestCompareVerdictInconclusive checks the two verdicts of a comparison that
+// reaches no conclusion: two files that share no scenario, and paired scenarios
+// whose cost per passed run is defined in neither arm, so the bootstrap defines
+// no interval.
+func TestCompareVerdictInconclusive(t *testing.T) {
+	tests := []struct {
+		name   string
+		a, b   map[string][]repRun
+		opt    CompareOptions
+		want   string
+		paired int
+	}{
+		{
+			name: "no paired scenarios",
+			a:    map[string][]repRun{"s1": pass(1)},
+			b:    map[string][]repRun{"s2": pass(1)},
+			want: VerdictNoPaired,
+		},
+		{
+			name:   "CI undefined",
+			a:      map[string][]repRun{"s1": fail(2)},
+			b:      map[string][]repRun{"s1": fail(2)},
+			opt:    CompareOptions{Metric: MetricCost, Boot: 20},
+			want:   VerdictUndefinedCI,
+			paired: 1,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := compare(t, tt.a, tt.b, tt.opt)
+			if len(c.Paired) != tt.paired {
+				t.Fatalf("paired = %d scenarios, want %d", len(c.Paired), tt.paired)
+			}
+			if c.Verdict != tt.want {
+				t.Errorf("verdict = %q, want %q", c.Verdict, tt.want)
+			}
+			var buf bytes.Buffer
+			if err := WriteCompare(&buf, c); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.HasSuffix(strings.TrimSpace(buf.String()), tt.want) {
+				t.Errorf("report does not end with %q:\n%s", tt.want, buf.String())
+			}
+		})
+	}
+}
+
 // TestCompareJSON checks the --json object: one line with every number of the
 // analysis, null where the data does not define one.
 func TestCompareJSON(t *testing.T) {

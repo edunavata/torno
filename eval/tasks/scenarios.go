@@ -46,3 +46,38 @@ var Names = []string{
 	"unified-diff",
 	"wrap-errors",
 }
+
+// Smoke lists the scenarios of the smoke and regression tier (R5): the
+// Exercism exercises, public for years and likely seen in training, plus the
+// old easy scenarios. They are kept as a quick check that a build works, and
+// take no part in model selection or A/B runs, which use the discriminating
+// tier: every name of Names that is not here.
+var Smoke = []string{
+	"exercism-book-store",
+	"exercism-bowling",
+	"exercism-dominoes",
+	"exercism-pig-latin",
+	"exercism-say",
+	"exercism-sublist",
+	"exercism-transpose",
+	"exercism-two-bucket",
+	"exercism-variable-length-quantity",
+	"exercism-wordy",
+	"dedupe-slice",
+	"fix-off-by-one",
+	"implement-clamp",
+	"wrap-errors",
+	"exit-codes",
+	"flag-parser",
+	"multi-file-rename",
+	"provider-json",
+	"stdin-prompt",
+	"context-length",
+	"large-eval-shorten",
+	"large-models-search",
+	"large-verify-reason",
+	"loop-detector",
+	"heartbeat-race",
+	"session-lock",
+	"stream-idle-timeout",
+}

@@ -90,6 +90,7 @@ torno-eval --version | -V
 | flag | value | default | meaning |
 | --- | --- | --- | --- |
 | `--tasks` | dir | `eval/tasks` | scenario root: one directory per scenario |
+| `--tier` | `smoke`, `discriminating` or `all` | `all` | which scenarios of the root to run: `smoke` is the contaminated and easy tier of `eval/tasks` (the Exercism exercises and the old easy scenarios, R5), `discriminating` is every other scenario |
 | `--models` | comma-separated list | the model torno is configured with | models, aliases or raw ids |
 | `--torno` | path | `torno` from `PATH` | the binary the runs start |
 | `--torno-arg` | arg, repeatable | `--permission-mode edit` | extra torno argument |
@@ -107,6 +108,7 @@ torno-eval --version | -V
 | `-h`, `--help` | | | usage to stdout, exit 0 |
 
 - The queue is every `(scenario, model, rep)` triple, shuffled with `--seed`; `-j` and `--per-model` bound how many runs are in flight, not the order of the queue. The seed is printed on stderr when the run starts and stored in every row, so a batch can be reproduced.
+- `--tier` filters the scenarios found under `--tasks` by name: `smoke` keeps the names the smoke list of `eval/tasks` holds, `discriminating` keeps every other scenario and `all` keeps them all. A root with no scenario of the tier is a setup error (exit 1).
 - The report is one JSONL row per run, in queue order, whatever order the runs finish in. Rows are additive: readers must ignore unknown fields.
 - Exit codes are in the Exit codes section below (0, 1, 64, 130).
 
@@ -164,7 +166,7 @@ torno-eval compare A.jsonl B.jsonl [--metric pass|cost] [--boot N] [--seed N] [-
 - The paired analysis is over the scenarios present in both files; the scenarios present in one file only are listed (`only in A:`, `only in B:`) and excluded. Per paired scenario: repetitions and passed runs per arm, pass rate per arm, the difference B - A in percentage points (always the pass-rate difference, whatever `--metric`), a flaky marker (the repetitions of the scenario disagree within an arm) and the cost per passed run per arm with the ratio B/A.
 - The effect is the mean of the per-scenario differences B - A: pass rates with `--metric pass` (default), cost per passed run with `--metric cost` (the scenarios where either arm has no passed run do not take part). Its 95% interval comes from a clustered bootstrap: each of the `--boot` iterations resamples the paired scenarios with replacement and then the repetitions within every chosen scenario, and the interval is the percentile interval of the resampled effects. The same resamples give the interval of the cost per passed run ratio B/A (the ratio of the sums of the resampled runs); the ratio itself is the two arms' total cost per passed run, over all of their rows.
 - The sign test counts, over the paired scenarios, how many are better in B, better in A and tied (pass rates), with the exact two-sided binomial p over the non-ties (`1` when there is none).
-- The output is a plain table for humans and the summary lines. The last two lines are exactly `flaky scenarios: N` (paired scenarios whose repetitions disagree within an arm) and the verdict: `difference detected` when the effect interval excludes 0, else `no difference detected (CI includes 0)`.
+- The output is a plain table for humans and the summary lines. The last two lines are exactly `flaky scenarios: N` (paired scenarios whose repetitions disagree within an arm) and the verdict: `difference detected` when the effect interval excludes 0, `no difference detected (CI includes 0)` when it includes 0, `inconclusive: no paired scenarios` when the two files share no scenario and `inconclusive: CI undefined` when the paired scenarios define no effect interval.
 - `--json` prints one object instead (one line) with `metric`, `boot`, `seed`, `arms` (label, file, scenarios, reps, runs, passes, pass_rate, pass_k, cost_usd, cost_per_pass, median_turns), `only_a`, `only_b`, `paired`, `scenarios` (one entry per paired scenario, with reps, passes, pass rates, diff, costs and flaky), `effect` and `effect_ci`, `cost_ratio` and `cost_ratio_ci`, `sign` (b_better, a_better, tie, p), `flaky_scenarios` and `verdict`. A number the data does not define is `null`.
 - Exit codes: 0 the analysis ran, 1 a result file could not be read, 64 a usage error.
 

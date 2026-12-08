@@ -61,6 +61,20 @@ func TestScenariosWellFormed(t *testing.T) {
 	}
 }
 
+// TestSmokeNamesExist checks that every name of the smoke tier is a scenario of
+// Names, so the tier can never list a scenario that does not exist (R5).
+func TestSmokeNamesExist(t *testing.T) {
+	known := make(map[string]bool, len(Names))
+	for _, name := range Names {
+		known[name] = true
+	}
+	for _, name := range Smoke {
+		if !known[name] {
+			t.Errorf("Smoke holds %q, which is not in Names", name)
+		}
+	}
+}
+
 // checkDir fails when p is missing or holds no files.
 func checkDir(t *testing.T, p string) {
 	t.Helper()

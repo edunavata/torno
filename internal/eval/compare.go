@@ -31,13 +31,19 @@ const (
 	DefaultCompareSeed int64 = 1
 )
 
-// The verdict lines of a comparison: the effect interval either excludes 0 or
-// it does not.
+// The verdict lines of a comparison: the effect interval either excludes 0, it
+// includes 0, or the data does not define it at all.
 const (
 	// VerdictDifference is the verdict of an effect interval that excludes 0.
 	VerdictDifference = "difference detected"
 	// VerdictNone is the verdict of an effect interval that includes 0.
 	VerdictNone = "no difference detected (CI includes 0)"
+	// VerdictNoPaired is the verdict when the two files share no scenario, so
+	// there is nothing to compare.
+	VerdictNoPaired = "inconclusive: no paired scenarios"
+	// VerdictUndefinedCI is the verdict when the paired scenarios define no
+	// effect interval.
+	VerdictUndefinedCI = "inconclusive: CI undefined"
 )
 
 // LoadReport reads the JSONL result file at path: one row per line, as
@@ -264,7 +270,7 @@ func CompareArms(a, b Arm, opt CompareOptions) (Compare, error) {
 	effects, ratios := bootstrap(c.Seed, c.Paired, aBy, bBy, boot, metric)
 	c.EffectLo, c.EffectHi = percentileInterval(effects)
 	c.CostRatioLo, c.CostRatioHi = percentileInterval(ratios)
-	c.Verdict = verdictFor(c.EffectLo, c.EffectHi)
+	c.Verdict = verdictFor(len(c.Paired), c.EffectLo, c.EffectHi)
 	return c, nil
 }
 
@@ -556,10 +562,16 @@ func percentile(sorted []float64, p float64) float64 {
 	return sorted[i]
 }
 
-// verdictFor is the verdict of an effect interval: a difference is detected
-// when the interval excludes 0. An undefined interval detects nothing.
-func verdictFor(lo, hi float64) string {
-	if !math.IsNaN(lo) && (lo > 0 || hi < 0) {
+// verdictFor is the verdict of a comparison: no paired scenario leaves nothing
+// to compare, an interval the paired scenarios do not define detects nothing,
+// and a difference is detected when the interval excludes 0.
+func verdictFor(paired int, lo, hi float64) string {
+	switch {
+	case paired == 0:
+		return VerdictNoPaired
+	case math.IsNaN(lo) || math.IsNaN(hi):
+		return VerdictUndefinedCI
+	case lo > 0 || hi < 0:
 		return VerdictDifference
 	}
 	return VerdictNone

@@ -160,6 +160,7 @@ func TestCompareHelp(t *testing.T) {
 		"--metric M", "--boot N", "--seed N", "--json", "-h, --help",
 		"(default: pass)", "(default: 2000)", "(default: 1)", "Exit codes:",
 		"64   usage error", eval.VerdictDifference, eval.VerdictNone,
+		eval.VerdictNoPaired, eval.VerdictUndefinedCI,
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("help lacks %q:\n%s", want, out)

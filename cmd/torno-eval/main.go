@@ -14,12 +14,14 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
+	"github.com/edunavata/torno/eval/tasks"
 	"github.com/edunavata/torno/internal/eval"
 )
 
@@ -42,6 +44,21 @@ const exitUsage = 64
 // exitCancelled is the exit code of a harness a signal stopped (SIGINT), the
 // one torno uses.
 const exitCancelled = 130
+
+// Tiers of a harness run: which of the scenarios under --tasks to run. The
+// smoke tier is the list eval/tasks marks as contaminated or easy, and the
+// discriminating tier is every other scenario (R5).
+const (
+	// TierAll runs every scenario of the tasks root.
+	TierAll = "all"
+	// TierSmoke runs the smoke and regression scenarios only.
+	TierSmoke = "smoke"
+	// TierDiscriminating runs every scenario outside the smoke tier.
+	TierDiscriminating = "discriminating"
+)
+
+// tiers lists the accepted --tier values, for the usage error and the help.
+var tiers = []string{TierSmoke, TierDiscriminating, TierAll}
 
 // heartbeatInterval is how often a run that is still going reports its elapsed
 // time.
@@ -73,6 +90,7 @@ var defaultTornoArgs = []string{
 type options struct {
 	Models    []string      // --models; empty means the model torno is configured with
 	Tasks     string        // --tasks, the scenario root
+	Tier      string        // --tier: which scenarios of the root to run
 	Torno     string        // --torno; empty means "torno" from PATH
 	TornoArgs []string      // --torno-arg, repeatable; empty means defaultTornoArgs
 	MaxTurns  int           // --max-turns
@@ -236,6 +254,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 	scs, err := scenarios(opt.Tasks)
 	if err != nil {
 		fmt.Fprintf(stderr, "torno-eval: %v\n", err)
+		return 1
+	}
+	scs = filterTier(scs, opt.Tier)
+	if len(scs) == 0 {
+		fmt.Fprintf(stderr, "torno-eval: no %s scenarios under %s\n", opt.Tier, opt.Tasks)
 		return 1
 	}
 	// A missing torno binary is one setup error, not one failed run per
@@ -657,6 +680,10 @@ usage:
 
 What to run:
   --tasks DIR          scenario root: one directory per scenario (default: %s)
+  --tier NAME          which scenarios of the root to run: smoke (the
+                       contaminated and easy tier of eval/tasks, R5),
+                       discriminating (every other scenario) or all
+                       (default: %s)
   --models LIST        comma-separated models, aliases or raw ids
                        (default: the model torno is configured with)
   --torno PATH         torno binary (default: torno from PATH)
@@ -708,7 +735,7 @@ Exit codes:
   64   usage error
   130  cancelled (SIGINT, SIGTERM): runs in flight are cancelled, runs still
        queued are dropped and the summary counts them out
-`, defaultTasks, tornoArgsHelp(), defaultMaxTurns, defaultMaxCost, defaultReps, defaultPerModel, resultsDir)
+`, defaultTasks, TierAll, tornoArgsHelp(), defaultMaxTurns, defaultMaxCost, defaultReps, defaultPerModel, resultsDir)
 
 // compareHelpText is the usage of the compare subcommand.
 var compareHelpText = fmt.Sprintf(`torno-eval compare: paired analysis of the result files of two arms.
@@ -733,8 +760,11 @@ Flags:
                        table
   -h, --help           show this help
 
-The verdict is 'difference detected' when the effect interval excludes 0, else
-'no difference detected (CI includes 0)'.
+The verdict is 'difference detected' when the effect interval excludes 0 and
+'no difference detected (CI includes 0)' when it includes 0. Two cases leave the
+comparison inconclusive: 'inconclusive: no paired scenarios' when the two files
+share no scenario, and 'inconclusive: CI undefined' when the paired scenarios
+define no effect interval.
 
 Exit codes:
   0    the analysis ran
@@ -824,6 +854,7 @@ func parse(args []string, errw io.Writer) (options, error) {
 	var (
 		models   = fs.String("models", "", "")
 		tasks    = fs.String("tasks", defaultTasks, "")
+		tier     = fs.String("tier", TierAll, "")
 		torno    = fs.String("torno", "", "")
 		maxTurns = fs.Int("max-turns", defaultMaxTurns, "")
 		maxCost  = fs.Float64("max-cost", defaultMaxCost, "")
@@ -867,6 +898,9 @@ func parse(args []string, errw io.Writer) (options, error) {
 		return options{}, badUsage(errw, fmt.Errorf("invalid --timeout %v: must be >= 0", *timeout))
 	case *tasks == "":
 		return options{}, badUsage(errw, errors.New("invalid --tasks: must not be empty"))
+	case !slices.Contains(tiers, *tier):
+		return options{}, badUsage(errw,
+			fmt.Errorf("invalid --tier %q: must be %s", *tier, strings.Join(tiers, ", ")))
 	case *jobs < 0:
 		return options{}, badUsage(errw, fmt.Errorf("invalid -j %d: must be >= 0", *jobs))
 	case *perModel < 1:
@@ -883,7 +917,7 @@ func parse(args []string, errw io.Writer) (options, error) {
 		*jobs = max(1, len(ms))
 	}
 	return options{
-		Models: ms, Tasks: *tasks, Torno: *torno, TornoArgs: tornoArg,
+		Models: ms, Tasks: *tasks, Tier: *tier, Torno: *torno, TornoArgs: tornoArg,
 		MaxTurns: *maxTurns, MaxCost: *maxCost, Reps: *reps, Seed: *seed, Arm: *arm,
 		Jobs: *jobs, PerModel: *perModel,
 		JSONL: *jsonl, Timeout: *timeout, Verbose: verbose,
@@ -955,6 +989,22 @@ func scenarios(root string) ([]eval.Scenario, error) {
 		scs = append(scs, sc)
 	}
 	return scs, nil
+}
+
+// filterTier keeps the scenarios of a tier: smoke is the list eval/tasks marks
+// as contaminated or easy, discriminating is every scenario that is not in it,
+// and all keeps every scenario of the root (R5).
+func filterTier(scs []eval.Scenario, tier string) []eval.Scenario {
+	if tier == TierAll {
+		return scs
+	}
+	out := make([]eval.Scenario, 0, len(scs))
+	for _, sc := range scs {
+		if slices.Contains(tasks.Smoke, sc.Name) == (tier == TierSmoke) {
+			out = append(out, sc)
+		}
+	}
+	return out
 }
 
 // reportPath resolves --jsonl: "-" is stdout, an empty value is the default
