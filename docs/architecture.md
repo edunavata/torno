@@ -243,6 +243,24 @@ flowchart LR
 - **Without usable bwrap,** torno refuses to start unless the user config says `sandbox = "off"` (D-016).
 - → D-030 replaces modes with profiles (`plan`, `ask`, `edit`): in `plan` and `edit`, bash runs inside the sandbox without asking, and the parser keeps only rule matching, compound splitting and the `ask` read-only list.
 
+### Run metrics and budget note (T194, T196, T197)
+
+```mermaid
+flowchart TD
+    loop1["Run loop: one model call per turn (internal/agent/agent.go, stream.go)"] --> counts1["runCounts (internal/agent/metrics.go): model and tool wall time, tool calls and errors by tool, retries, fallback"]
+    counts1 --> close{"budgetClose: turns >= ceil(0.8*MaxTurns) with MaxTurns >= 5, or cost >= 0.8*MaxCostUSD?"}
+    close -->|yes| armnote["budgetNote.arm(budgetLine): one line waits for the next tool result"]
+    armnote -->|"take() on that tool result, at most once per Run"| result["result JSON (internal/ui/headless/headless.go)"]
+    close -->|no| next1["next turn"]
+    next1 --> loop1
+    result --> trailers["scripts/run-task.sh record_metrics: scripts/task-trailers.sh --render into the worktree git dir (torno-trailers), then git commit --trailer"]
+```
+
+- The agent loop counts, per Run, the wall time waiting on the model (every attempt, retries included) and running tools, the tool calls and their error results by tool, the provider retries and the model a fallback switched to (`runCounts` in `internal/agent/metrics.go`, filled from `agent.go` and `stream.go`).
+- The budget note: `budgetClose` fires at 80% of `max_turns` (rounded up, only when the limit is at least 5) or of `max_cost` (only when set); `budgetLine` builds the one line and the next tool result carries it, once per Run. A Run that makes no further tool call sends nothing.
+- At the end the metrics ride the `TurnEnd` event into the `result` JSON of `--output-format json` and stream-json: `model_ms`, `tool_ms`, `num_tool_calls`, `num_tool_errors`, `tool_calls`, `num_retries`, `model_fallback`, `budget_note`.
+- `scripts/run-task.sh` renders the run JSONs into the worktree's private git dir (`<absolute git dir>/torno-trailers`) and the task commit gets that block with `git commit --trailer`: Torno-Model (the resolved model id), Torno-Alias, Torno-Runs, Torno-Turns, Torno-Cost, Torno-Duration, Torno-Session, Torno-Gate. `scripts/close-task.sh` never rewrites the message: it only names the block to add when the commit lacks it.
+
 ## Configuration
 
 - Layers: embedded `internal/config/config.example.toml` < the user file < `.torno/config.toml` < flags.
