@@ -23,6 +23,7 @@ var Names = []string{
 	"exit-codes",
 	"fix-off-by-one",
 	"flag-parser",
+	"glob-match",
 	"heartbeat-race",
 	"implement-clamp",
 	"ini-config-merge",
