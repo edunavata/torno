@@ -329,7 +329,7 @@ func (d *proxyDenials) entries() []string {
 }
 
 // logProxyEvent logs one event exactly as netproxy.Server.report does with a
-// nil OnEvent: net.allow at DEBUG for a tunnel, net.deny at WARN otherwise. It
+// nil OnEvent: net.allow at DEBUG for a tunnel, net.deny at INFO otherwise. It
 // mirrors that reporter, which the proxy mode replaces by setting OnEvent.
 func logProxyEvent(ev netproxy.Event) {
 	attrs := []slog.Attr{slog.String("host", ev.Host), slog.Int("port", ev.Port), slog.Int("status", ev.Status)}
@@ -342,7 +342,7 @@ func logProxyEvent(ev netproxy.Event) {
 	if ev.Err != nil {
 		attrs = append(attrs, slog.String("error", ev.Err.Error()))
 	}
-	slog.LogAttrs(context.Background(), slog.LevelWarn, "net.deny", attrs...)
+	slog.LogAttrs(context.Background(), slog.LevelInfo, "net.deny", attrs...)
 }
 
 // relayArgs returns, for the proxy mode, the bwrap argument that binds the torno

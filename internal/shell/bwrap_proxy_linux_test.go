@@ -158,6 +158,29 @@ func TestProxyDenials(t *testing.T) {
 	}
 }
 
+// A refusal logs net.deny at INFO: cmd/torno sends WARN and above to stderr, so
+// at WARN a -p run would print the refusal even though the model already gets it
+// in the bash result. A tunnel stays at DEBUG.
+func TestLogProxyEventLevels(t *testing.T) {
+	var buf bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(old) })
+
+	logProxyEvent(netproxy.Event{Host: "other.test", Port: 443, Status: http.StatusForbidden, Code: "not_allowed", Reason: "other.test:443 is not in network_allow"})
+	logProxyEvent(netproxy.Event{Host: "example.com", Port: 443, Allowed: true, Status: http.StatusOK, Up: 1, Down: 2})
+
+	got := buf.String()
+	for _, want := range []string{"level=INFO msg=net.deny", "host=other.test", "port=443", "status=403", "code=not_allowed", "level=DEBUG msg=net.allow"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("log %q lacks %q", got, want)
+		}
+	}
+	if strings.Contains(got, "level=WARN") {
+		t.Errorf("log %q has a WARN record", got)
+	}
+}
+
 // A refused CONNECT reaches the caller in Result.ProxyDenied, so the model
 // learns what its 403 meant: one entry per distinct destination, at most five
 // with the rest counted, and nothing for an allowed target.

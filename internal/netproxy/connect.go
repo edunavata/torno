@@ -63,7 +63,7 @@ type Event struct {
 type Server struct {
 	Dialer *Dialer
 	// OnEvent receives every Event. Nil logs through slog.Default: net.deny at
-	// WARN for refusals and failures, net.allow at DEBUG for tunnels.
+	// INFO for refusals and failures, net.allow at DEBUG for tunnels.
 	OnEvent func(Event)
 
 	sem           chan struct{}
@@ -177,7 +177,7 @@ func (s *Server) report(ev Event) {
 	if ev.Err != nil {
 		attrs = append(attrs, slog.String("error", ev.Err.Error()))
 	}
-	slog.LogAttrs(context.Background(), slog.LevelWarn, "net.deny", attrs...)
+	slog.LogAttrs(context.Background(), slog.LevelInfo, "net.deny", attrs...)
 }
 
 // pipe copies both ways and returns the byte counts (client to upstream,

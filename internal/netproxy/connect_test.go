@@ -478,7 +478,7 @@ func TestConnectDefaultsToSlog(t *testing.T) {
 		t.Fatalf("status %d", status)
 	}
 	got := buf.String()
-	for _, want := range []string{"net.deny", "level=WARN", "host=other.test", "port=443", "status=403", "code=not_allowed"} {
+	for _, want := range []string{"net.deny", "level=INFO", "host=other.test", "port=443", "status=403", "code=not_allowed"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("log %q lacks %q", got, want)
 		}
