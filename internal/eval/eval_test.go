@@ -156,6 +156,36 @@ cp "$TORNO_FINAL" "$FAKE_FINAL_COPY"
 	}
 }
 
+// TestRunToolResultAndFinal checks that a stream whose tool_result line carries
+// "result" as an object does not fail to parse, and that only the final result
+// line's string is the message verify.sh reads (T241).
+func TestRunToolResultAndFinal(t *testing.T) {
+	requireTools(t)
+	sc := writeScenario(t, t.TempDir(), "implement-clamp")
+	logPaths(t)
+	copyLog := filepath.Join(t.TempDir(), "final-copy")
+	t.Setenv("FAKE_FINAL_COPY", copyLog)
+	writeFile(t, filepath.Join(sc.Dir, "verify.sh"), `#!/usr/bin/env bash
+set -euo pipefail
+cp "$TORNO_FINAL" "$FAKE_FINAL_COPY"
+`)
+	const lines = `{"type":"tool_result","call":{"id":"call_1","name":"bash","input":{"command":"go test"}},"result":{"content":"ok","is_error":false},"denied":false}
+{"type":"result","subtype":"success","is_error":false,"result":"the limit is there","num_turns":2}
+`
+	bin := fakeTorno(t, stream(lines)+"exit 0\n")
+
+	r := Run(context.Background(), sc, Options{Torno: bin})[0]
+	if r.Error != "" {
+		t.Fatalf("Error = %q, want none", r.Error)
+	}
+	if !r.Pass {
+		t.Fatalf("Pass = false, want the run to pass")
+	}
+	if got := strings.Join(readLines(t, copyLog), "\n"); got != "the limit is there" {
+		t.Errorf("TORNO_FINAL held %q, want the final result line's message", got)
+	}
+}
+
 // TestRunPassesTornoArgs checks that Options.TornoArgs reaches the torno command
 // line, after the arguments the runner builds itself.
 func TestRunPassesTornoArgs(t *testing.T) {

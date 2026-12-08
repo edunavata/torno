@@ -1,0 +1,5 @@
+paths: internal/eval/** docs/cli-contract.md
+T241 fix(eval): torno-eval fails every run since T231 with "parse stream line N: json: cannot unmarshal object into Go struct field event.result".
+T231 added a `Result string` field (json "result") to the stream event struct in internal/eval to capture the final message, but other stream event types carry "result" as an object (tool results), so decoding them fails. Fix it so only the final result line's string is captured: e.g. make the field json.RawMessage and unmarshal it to string only when the event is the final result line (type "result"), ignoring other shapes. Add a test that feeds a recorded stream with a tool event whose "result" is an object plus the final result line, asserting no error and the final text captured. Check the stream format in docs/cli-contract.md (stream-json section) to pick the right discriminator.
+Done when tested and `make check` passes.
+Follow AGENTS.md. Do not edit TASKS.md or docs/decisions.md. When `make check` passes and the items are covered, write the summary and stop. Finish with one line `commit: fix(eval): ... (T241)`.

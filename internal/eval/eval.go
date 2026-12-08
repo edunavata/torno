@@ -248,7 +248,7 @@ func runOne(ctx context.Context, sc Scenario, opt Options, model string) Result 
 	}
 
 	verifyCtx, stopVerify := withTimeout(ctx, opt.Timeout)
-	reason, err := runVerify(verifyCtx, sc, dir, out.Result)
+	reason, err := runVerify(verifyCtx, sc, dir, out.final)
 	verifyErr := verifyCtx.Err()
 	stopVerify()
 	if err != nil {
@@ -402,9 +402,21 @@ func withTimeout(ctx context.Context, d time.Duration) (context.Context, context
 type outcome struct {
 	event
 	found bool
+	final string  // final assistant message of the result line; "" when none
 	exit  int     // exit code of the process; 0 when it did not exit with a code
 	spent float64 // cost of the usage_update lines seen
 	turns int     // usage_update lines seen: one per model call
+}
+
+// resultText decodes the "result" field of the final result line. Only that line
+// carries a string there; a tool_result line has an object, so a shape that does
+// not decode to a string leaves the text empty and is ignored.
+func resultText(raw json.RawMessage) string {
+	var s string
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return ""
+	}
+	return s
 }
 
 // ok reports whether the run finished without an error. is_error is what the
@@ -424,17 +436,17 @@ const (
 // event is the part of a stream-json line the runner reads. Unknown fields are
 // ignored, so the format can grow without breaking the harness.
 type event struct {
-	Type           string    `json:"type"`
-	Subtype        string    `json:"subtype"`
-	IsError        bool      `json:"is_error"`
-	Error          string    `json:"error"`
-	Result         string    `json:"result"` // the final assistant message
-	NumTurns       int       `json:"num_turns"`
-	NumCompactions int       `json:"num_compactions"`
-	CostUSD        float64   `json:"total_cost_usd"`
-	Usage          llm.Usage `json:"usage"`
-	Model          string    `json:"model"`
-	SessionPath    string    `json:"session_path"`
+	Type           string          `json:"type"`
+	Subtype        string          `json:"subtype"`
+	IsError        bool            `json:"is_error"`
+	Error          string          `json:"error"`
+	Result         json.RawMessage `json:"result"` // string on the result line, object on tool_result lines
+	NumTurns       int             `json:"num_turns"`
+	NumCompactions int             `json:"num_compactions"`
+	CostUSD        float64         `json:"total_cost_usd"`
+	Usage          llm.Usage       `json:"usage"`
+	Model          string          `json:"model"`
+	SessionPath    string          `json:"session_path"`
 	Metrics
 }
 
@@ -499,6 +511,7 @@ func runTorno(ctx context.Context, dir string, opt Options, args []string) (outc
 			out.spent += ev.Usage.CostUSD
 		case "result":
 			out.event, out.found = ev, true
+			out.final = resultText(ev.Result)
 			// The result line carries the total; keep the larger of the two, so a
 			// total that only counts the last call cannot hide the spent budget.
 			out.spent = max(out.spent, ev.CostUSD)
