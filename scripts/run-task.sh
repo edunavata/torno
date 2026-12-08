@@ -930,6 +930,19 @@ elif [ "$exhausted" -eq 1 ]; then
 	phase "both sessions hit max turns; --escalate-model M retries with another model"
 fi
 
+# The task's own commit carries the spec that produced it: copy the spec into
+# the worktree as docs/specs/t<N>-<slug>.md, overwriting an earlier copy, and
+# stage it with the task's changes. It runs after the gate, which would flag the
+# file as outside the spec's allowed paths, and before the closing question. A
+# run that changed nothing else is skipped: the spec alone would turn the
+# "nothing to commit" guard below into a commit of its own.
+if [ -n "$(git -C "$wt" status --porcelain -uall)" ]; then
+	spec_rel=docs/specs/t$n-$slug.md
+	mkdir -p "$wt/docs/specs"
+	cp -- "$spec" "$wt/$spec_rel"
+	git -C "$wt" add -- "$spec_rel"
+fi
+
 # main_ready <root> checks that the main checkout can receive the close:
 # on main, no local changes and no local commit origin/main lacks (checked
 # after a fetch). It prints one red line per problem, the status output of a

@@ -70,6 +70,15 @@ push from machines that may not have it.
   with `read_paths: not an absolute path or ~/...: <p>` or `read_paths: no such
   directory: <p>` and exit 1, before the worktree is created.
 
+## Task specs
+
+Every torno task's spec lives in `docs/specs/t<N>-<slug>.md` and lands in the
+task's own commit: `run-task.sh` copies the spec into the worktree and stages it
+just before it offers to commit. A fix round is appended to the same file under
+a `## Fix rounds` heading. Briefs for other agents (Sonnet) are added by the
+orchestrator in the task commit the same way. `docs/specs/legacy/` holds older
+specs as they were.
+
 ## Turns
 
 - If max turns is reached, do not use `--continue`.
