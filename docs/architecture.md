@@ -1,6 +1,6 @@
 # Architecture
 
-The state of the code at 2026-12-07 (HEAD ecfc84f). The "why" lives in docs/design.md and docs/decisions.md, the external contract in docs/cli-contract.md. Planned changes are marked → with their D-entry.
+The state of the code at 2026-12-08 (main at f0814fe). The "why" lives in docs/design.md and docs/decisions.md, the external contract in docs/cli-contract.md. Planned changes are marked → with their D-entry.
 
 ## Package graph
 
@@ -11,26 +11,36 @@ flowchart TD
     cmd_torno["cmd/torno: flags, wiring, models and sandbox subcommands"]
     cmd_eval["cmd/torno-eval: flags, wiring"]
     eval["internal/eval: scenario runner (spawns torno -p)"]
+    cmd_watch["cmd/torno-watch: flags, wiring"]
+    watch["internal/watch: read-only viewer of sessions and stream-json"]
     headless["internal/ui/headless: -p output, exit codes, -v"]
     perm["internal/permission: profiles, rules, bash parser"]
     agent["internal/agent: loop, retry, fallback, compaction, events"]
     session["internal/session: JSONL, lock, repair"]
     builtin["internal/tool/builtin: read outline grep glob edit write bash"]
     tool["internal/tool: Tool, Registry, truncation"]
-    shell["internal/shell: Local, Bwrap"]
+    shell["internal/shell: Local, Bwrap, egress relay"]
+    netproxy["internal/netproxy: network_allow policy, CONNECT server, fd transport"]
+    scratch["internal/scratch: session /tmp directory for file tools"]
+    config["internal/config: layers, network_allow"]
     openai["internal/llm/openai: the only HTTP client"]
     catalog["internal/llm/catalog: model list, prices, 24h cache"]
     llm["internal/llm: Message, Provider, errors"]
     compact["internal/compact"]
-    misc["config, instructions, id, llm/backoff: leaves"]
+    misc["instructions, id, llm/backoff: leaves"]
 
-    cmd_torno --> headless & perm & agent & session & builtin & openai & catalog & shell & misc
+    cmd_torno --> headless & perm & agent & session & builtin & openai & catalog & shell & netproxy & scratch & config & misc
     cmd_eval --> eval
-    eval --> llm
-    headless --> agent
-    perm --> agent & tool
-    agent --> compact & tool & catalog & llm
-    session --> compact & llm
+    cmd_watch --> watch
+    eval --> llm & session
+    watch --> llm & session
+    config --> netproxy
+    shell --> netproxy
+    scratch --> tool
+    headless --> agent & llm
+    perm --> agent & tool & scratch & llm
+    agent --> compact & tool & catalog & llm & misc
+    session --> compact & llm & misc
     builtin --> tool & shell
     tool --> llm
     openai --> llm
@@ -43,7 +53,8 @@ Rules (AGENTS.md):
 - `llm/openai` is the only package with `net/http` outside tests.
 - `ui/*` consumes agent events and never the reverse.
 - `permission` plugs into `agent` through the `Before` hook (`permission/hook.go`), so it imports `agent` and not the other way round.
-- `internal/watch` (the `cmd/torno-watch` viewer) reads session JSONL and stream-json; nothing in the core imports it.
+- `internal/watch` (the `cmd/torno-watch` viewer, D-071) imports only `llm` and `session`, reads session JSONL and stream-json, and is read-only; nothing in the core imports it. `internal/eval` is the same kind of leaf client: only `cmd/torno-eval` imports it.
+- `internal/netproxy` imports nothing from the module; `config` (policy parsing) and `shell` (relay and receiver) import it.
 - `cmd/torno/models.go` (the table renderer) and `cmd/torno-eval/main.go` hold presentation code beyond plain wiring. This is accepted: it is subcommand output with no other consumer.
 
 ## Data flow of one run
@@ -207,6 +218,7 @@ flowchart TD
   - `/tmp` is the session's scratch directory, shared with the file tools, when the session has one (T160); otherwise (`torno sandbox`) it is a private tmpfs per command. The working directory and any `--add-dir` under `/tmp` are bound back on top of it.
   - Every sandboxed command runs under a seccomp filter (`shell/seccomp_linux.go`, D-058): AF_UNIX sockets, io_uring, namespace creation and mount are refused.
   - The Go build cache is a host directory, `<user cache dir>/torno/go-build`, writable and bound at its own path (`GOCACHE` points to it). Without it, the cache lives in the private `/tmp` and does not persist.
+  - In proxy mode `GOMODCACHE` is a torno-owned writable host directory, `<user cache dir>/torno/gomod` (D-066), never the user's own module cache; without a usable cache directory the modules stay read-only.
   - `DBUS_SESSION_BUS_ADDRESS`, `SSH_AUTH_SOCK`, `GPG_AGENT_INFO`, `XDG_RUNTIME_DIR`, `DISPLAY` and `WAYLAND_DISPLAY` are removed from the sandbox environment (D-031).
   - `$HOME` is an empty tmpfs except the working directory, `--add-dir`, GOROOT/GOMODCACHE, worktree git dirs and PATH entries (D-028).
   - `--unshare-all`, with `--share-net` only when `sandbox_network = true`; in proxy mode there is no `--share-net`, and the torno binary is bound read-only at `/run/torno` as the relay.
@@ -266,7 +278,8 @@ flowchart TD
 
 - Layers: embedded `internal/config/config.example.toml` < the user file < `.torno/config.toml` < flags.
 - The user file is `config.UserPath()` (`internal/config/config.go`): `$XDG_CONFIG_HOME/torno/config.toml`, else `~/.config/torno/config.toml`.
-- The project layer can add deny/ask rules, set mode `plan` or `ask`, set `default_model`, add new aliases on known providers, lower `max_turns` and lower `max_cost`. Anything else is a load error: `checkProject` rejects `sandbox`, `sandbox_network`, `permissions.allow`, `compaction.threshold`, a raise of `max_turns` and a `max_cost` above the budget below it, so an untrusted project file can only lower a budget.
+- The project layer is untrusted (`checkProject`, `internal/config/config.go`). It can add deny/ask rules, set mode `plan` or `ask`, set `default_model`, add new aliases on providers the lower layers define, lower `max_turns`, lower `max_cost` (a value that does not lower the budget is ignored), and narrow `network_allow`. Anything else is a load error: `providers`, `sandbox`, `sandbox_network`, `permissions.allow`, `compaction.threshold`, a raise of `max_turns`, `allow_paid_fallback` or `reasoning_effort` on a model, and redefining an existing alias.
+- `network_allow` is a user-layer list of destinations the sandbox may reach through the egress proxy (`parseAllow` into `netproxy.Allow`). The project layer may only narrow it: its list is ANDed with the user's (`Allow.And`), never merged, and `network_allow = []` in the project turns the network off. `Config.NetworkEnabled` is true when the effective user list is non-empty and the project did not empty it. Setting it together with `sandbox_network = true` is a load error.
 
 ## Session format
 
@@ -292,3 +305,9 @@ flowchart TD
 - It reads the final result line, then runs `verify.sh`, which writes the hidden `TestHidden*` tests and runs `go test` with `GOPROXY=off`.
 - Output is JSONL per run plus a summary table on stderr.
 - Runs go in parallel: `-j` and `--per-model`.
+
+## Viewer
+
+- `torno-watch` (`cmd/torno-watch`, `internal/watch`, D-071) lists the sessions of the last 24 h, shows one session and follows it while it is active, or renders a `stream-json` run from stdin. It is read-only: it reads session JSONL (through `internal/session`) and stream-json, never writes, locks for writing, calls a model or runs torno.
+- A session is active when a writer holds its `flock`: the viewer tries a shared non-blocking lock on a read-only descriptor and releases it at once (`lock_unix.go`; other platforms cannot tell and show `?`).
+- Only `--json` is a stable contract (docs/cli-contract.md). `close-task.sh` rebuilds it next to `torno-stable`.

@@ -2,7 +2,7 @@
 
 This is what scripts and the harness may rely on. Decisions: D-033 (no compatibility before the first tag), D-035 (this contract), D-041 (releases).
 
-**Stability:** from the first tag (`v0.1.0`), everything marked *stable* changes only in a new minor version and after one minor version of deprecation. *Unstable* items may change in any release. Before the first tag, the core-polish milestone may still change anything in this file. A line marked with a task id names the task in `docs/plan-core-polish.md` that brings the code in line with this document. Until that task is done, the code differs from this document on that point.
+**Stability:** since the first tag (`v0.1.0`), everything marked *stable* changes only in a new minor version and after one minor version of deprecation. *Unstable* items may change in any release.
 
 ## Invocation
 
@@ -37,7 +37,8 @@ torno -h | --help              help to stdout, exit 0
 Environment variables:
 - The provider's `api_key_env` (e.g. `OPENROUTER_API_KEY`). It is never logged.
 - `XDG_STATE_HOME`, for sessions and logs.
-- `XDG_CONFIG_HOME`, for the user config **(T123)**.
+- `XDG_CONFIG_HOME`, for the user config.
+- `XDG_CACHE_HOME`, for the model catalog cache and, in proxy mode, the module cache (`torno/gomod`).
 - `NO_COLOR`.
 
 ## torno sandbox (stable)

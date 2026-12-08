@@ -4,8 +4,8 @@ How a task (Tn in TASKS.md) is executed by the agent, and what the human does.
 
 ## Binaries
 
-- Build `torno` and `torno-eval` into `~/.local/bin`.
-- Never build binaries into the repo: no `torno`/`torno-eval` artifacts, no `bin/` in git.
+- Build `torno` (installed as `torno-stable`), `torno-eval` and `torno-watch` into `~/.local/bin`; `close-task.sh` rebuilds the three after a merge that touches `cmd/` or `internal/`.
+- Never build binaries into the repo: no `torno`, `torno-eval` or `torno-watch` artifacts, no `bin/` in git.
 - An eval never runs the installed `torno`: build the tree's binary into a
   temporary directory and pass it with `--torno` (D-037, docs/eval.md).
 
@@ -70,7 +70,7 @@ push from machines that may not have it.
   with `read_paths: not an absolute path or ~/...: <p>` or `read_paths: no such
   directory: <p>` and exit 1, before the worktree is created.
 
-## Task specs
+## Task specs (D-067)
 
 Every torno task's spec lives in `docs/specs/t<N>-<slug>.md` and lands in the
 task's own commit: `run-task.sh` copies the spec into the worktree and stages it
@@ -79,7 +79,7 @@ a `## Fix rounds` heading. Briefs for other agents (Sonnet) are added by the
 orchestrator in the task commit the same way. `docs/specs/legacy/` holds older
 specs as they were.
 
-## Task metrics
+## Task metrics (D-070)
 
 `run-task.sh` records the metrics of every run of a task in the private git dir
 of its worktree, `<absolute git dir>/torno-trailers` (git never tracks it), and

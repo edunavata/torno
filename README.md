@@ -13,7 +13,7 @@
 - **Small and Go-native.** A custom agent loop with streaming, `context` cancellation and typed events — no agent framework. Two dependencies: `BurntSushi/toml` and `mvdan.cc/sh/v3` for parsing bash before deciding on it.
 - **OpenRouter.** One OpenAI-compatible client speaks Chat Completions to OpenRouter, with SSE streaming, classified errors (429, 5xx, mid-stream, context length), retries, and fallback chains between model aliases.
 - **Permissions *and* an OS sandbox.** Profiles (`plan`, `ask`, `edit`) plus `deny`/`ask`/`allow` rules decide what runs; bubblewrap is the boundary that actually contains bash.
-- **Built for automation.** `-p` runs unattended with semantic exit codes and `text`, `json` or `stream-json` output — the format the evaluation harness consumes. Every run reports tokens and dollar cost.
+- **Built for automation.** `-p` runs unattended with semantic exit codes and `text`, `json` or `stream-json` output (the format the evaluation harness consumes). Every run reports tokens and dollar cost, plus metrics: model and tool time, tool calls and errors per tool, retries and fallback.
 
 ## Install
 
@@ -27,11 +27,11 @@ go install github.com/edunavata/torno/cmd/torno-eval@latest   # optional: the ev
 go install github.com/edunavata/torno/cmd/torno-watch@latest  # optional: the read-only session viewer
 ```
 
-From the GitHub release page (`v0.1.0`): `torno-linux-amd64` and `torno-linux-arm64`, with `SHA256SUMS`.
+From the GitHub release page (`v0.3.0`): `torno-linux-amd64` and `torno-linux-arm64`, with `SHA256SUMS`.
 
 ```bash
-curl -LO https://github.com/edunavata/torno/releases/download/v0.1.0/torno-linux-amd64
-curl -LO https://github.com/edunavata/torno/releases/download/v0.1.0/SHA256SUMS
+curl -LO https://github.com/edunavata/torno/releases/download/v0.3.0/torno-linux-amd64
+curl -LO https://github.com/edunavata/torno/releases/download/v0.3.0/SHA256SUMS
 sha256sum -c SHA256SUMS --ignore-missing
 chmod +x torno-linux-amd64
 mkdir -p ~/.local/bin && mv torno-linux-amd64 ~/.local/bin/torno   # or anywhere in PATH
@@ -55,7 +55,7 @@ torno -p "fix the off-by-one in paging.go and run the tests" \
   --permission-mode edit --max-turns 40 -v
 ```
 
-From a clone, `make check` runs exactly what CI runs (gofmt, vet, build for Linux and Windows, `go test -race`). `make fmt` formats.
+From a clone, `make check` runs exactly what CI runs (shellcheck, gofmt, vet, build, a macOS cross-build, `go test -race`). `make fmt` formats.
 
 <details>
 <summary><b>All flags</b></summary>
@@ -76,6 +76,7 @@ From a clone, `make check` runs exactly what CI runs (gofmt, vet, build for Linu
 | `--quiet` | Do not print the usage line (text format). |
 | `-V`, `--version` | Print `torno <version> (<revision>[, dirty])` and exit 0. |
 | `--debug` | Debug logging to stderr and the session log file. |
+| `-h`, `--help` | Print usage, exit codes and config paths, exit 0. |
 
 </details>
 
@@ -87,16 +88,18 @@ From a clone, `make check` runs exactly what CI runs (gofmt, vet, build for Linu
 | OpenRouter Chat Completions client (SSE, retries, usage/cost) | done | `internal/llm/openai` |
 | Model catalog with a 24 h on-disk cache, browsable with `torno models` | done | `internal/llm/catalog`, `cmd/torno` |
 | Fallback chains, opt-in free→paid under a $0.40/1M output ceiling | done | `internal/agent`, `internal/config` |
-| Tools: `read`, `glob`, `grep`, `edit`, `write`, `bash` | done | `internal/tool/builtin` |
+| Tools: `read` (a file or one symbol), `outline`, `glob`, `grep`, `edit`, `write`, `bash` | done | `internal/tool/builtin` |
 | Permission profiles and `deny`/`ask`/`allow` rules | done | `internal/permission` |
-| OS sandbox for bash (bubblewrap, Linux) | done; macOS Seatbelt planned | `internal/shell` |
+| OS sandbox for bash (bubblewrap, Linux) | done; macOS Seatbelt deferred (D-034) | `internal/shell` |
 | Sessions: append-only JSONL, `--resume`, `--continue` | done | `internal/session` |
 | Automatic compaction and context-length recovery | done | `internal/compact`, `internal/agent` |
 | `AGENTS.md` project instructions | done | `internal/instructions` |
 | Headless `text` / `json` / `stream-json`, semantic exit codes | done | `internal/ui/headless` |
 | `-v` verbose event log | done | `internal/ui/headless` |
-| Evaluation harness `torno-eval` + 10 scenarios | done | `internal/eval`, `eval/tasks` |
-| Efficient reading for cheap models (`outline`, read by symbol, repo map) | next milestone (H6), only if the eval shows a gain | `docs/design.md` §4 |
+| Evaluation harness `torno-eval` + 30 scenarios | done | `internal/eval`, `eval/tasks` |
+| Network egress through a proxy with a domain allowlist (`network_allow`) | done | `internal/netproxy`, `internal/shell`, `internal/config` |
+| Run metrics in the result JSON and budget note near the turn or cost limit | done | `internal/agent`, `internal/ui/headless` |
+| `torno-watch`: read-only viewer for sessions and live `stream-json` runs | done | `internal/watch`, `cmd/torno-watch` |
 | MCP client, hooks, skills | planned | `docs/design.md` §4 |
 | TUI (Bubble Tea v2) | moved to the separate multi-agent harness | `docs/design.md` §0 |
 
@@ -135,9 +138,9 @@ Permission profiles (`plan`, `ask`, `edit`) over the OS sandbox (D-030). The pro
 - **Without the sandbox,** or with `sandbox_network = true`, bash in `plan` and `edit` falls back to the `ask` rules; `plan` denies what is not read-only.
 - **Rules:** `allow`, `ask`, `deny` in config, written `Tool(pattern)` such as `Bash(go test *)` or `Edit(src/**)`. Evaluated deny → ask → allow, first match wins, and a `deny` from any config layer beats an `allow` from another.
 - **Compound bash:** parsed with `mvdan.cc/sh/v3`; every subcommand must be allowed, redirect targets are decided as reads or writes, and a built-in read-only list (`ls`, `cat`, `pwd`, `git status`…) avoids prompts.
-- **Protected paths:** `.git/`, `.torno/`, `AGENTS.md`, `CLAUDE.md`, `.envrc`, `.github/workflows`, `.vscode` and anything outside the working directory ask in every profile.
+- **Protected paths:** `.git/`, `.torno/`, `.claude/`, `AGENTS.md`, `CLAUDE.md`, `.envrc`, `.github/workflows`, `.vscode` and anything outside the working directory ask in every profile.
 - **In `-p` mode** nothing can answer a prompt: whatever would ask is denied, with the reason returned to the model as a tool error. Five denials in a row, with no allowed call between them, stop the run (exit code `5`, subtype `error_denied_streak`): the model cannot make progress that way, and the loop detector would miss it because the model tends to vary the command instead of repeating it.
-- **Sandbox:** bash runs under `bwrap --unshare-all`, writes only in the working directory and `/tmp`, protected paths read-only, network off unless `network_allow` lists HTTPS hosts for the egress proxy, or `sandbox_network = true` gives the host network. If bwrap is unusable, torno does not start and says how to install it or how to set `sandbox = "off"` explicitly. macOS Seatbelt is planned (D-018).
+- **Sandbox:** bash runs under `bwrap --unshare-all`, writes only in the working directory and `/tmp`, protected paths read-only, network off unless `network_allow` lists HTTPS hosts for the egress proxy, or `sandbox_network = true` gives the host network. If bwrap is unusable, torno does not start and says how to install it or how to set `sandbox = "off"` explicitly. macOS Seatbelt is deferred (D-034).
 
 ## Headless & automation
 
@@ -149,7 +152,7 @@ Permission profiles (`plan`, `ask`, `edit`) over the OS sandbox (D-030). The pro
 - `torno-watch` — read-only viewer: lists the sessions of the last 24 h as an aligned table (active first, eval batches and task worktrees grouped, `--wide` and `--flat` to change it, `--json` for scripts) and shows one session, following it while it is active.
 - `torno -p "..." --output-format stream-json | torno-watch -` — renders a live run with a running status line and the run metrics.
 
-The final `result` object carries `type`, `subtype`, `is_error`, `result`, `error`, `num_turns`, `num_denials`, `num_compactions`, `duration_ms`, `total_cost_usd`, `usage`, `model`, `session_id` and `session_path`. Event types are `text_delta`, `tool_call_start`, `tool_result`, `usage_update`, `compacted`, `retry`, `model_fallback`, `permission_request` and `error`.
+The final `result` object carries `type`, `subtype`, `is_error`, `result`, `error`, `num_turns`, `num_denials`, `num_compactions`, `duration_ms`, `total_cost_usd`, `usage`, `model`, `session_id` and `session_path`, plus the run metrics `model_ms`, `tool_ms`, `num_tool_calls`, `num_tool_errors`, `tool_calls` (per tool), `num_retries`, `model_fallback` and `budget_note`. Event types are `system` (first line, `init`), `text_delta`, `reasoning_delta`, `tool_call_start`, `tool_result`, `usage_update`, `compacted`, `retry`, `model_fallback`, `permission_request`, `error` and `result` (last).
 
 | Exit code | Meaning |
 | --- | --- |
@@ -213,7 +216,7 @@ Total under $0.03, against the H5 target of under $0.50. Caveat recorded with th
 
 ## Configuration
 
-Layers, later wins: embedded defaults < `~/.config/torno/config.toml` < `.torno/config.toml` < flags. API keys never go in a file: name the environment variable. The project layer is untrusted and restricted (D-001/D-002): it may add `deny`/`ask` rules, set `mode` to `plan` or `ask`, set `default_model`, and add aliases on providers already defined — nothing else. The full annotated defaults are in [`internal/config/config.example.toml`](internal/config/config.example.toml).
+Layers, later wins: embedded defaults < `~/.config/torno/config.toml` < `.torno/config.toml` < flags. API keys never go in a file: name the environment variable. The project layer is untrusted and restricted (D-001/D-002): it may add `deny`/`ask` rules, set `mode` to `plan` or `ask`, set `default_model`, add aliases on providers already defined, lower `max_turns` and `max_cost`, and narrow `network_allow`; nothing else. The full annotated defaults are in [`internal/config/config.example.toml`](internal/config/config.example.toml).
 
 ```toml
 default_model = "glm-flash"
@@ -245,10 +248,10 @@ threshold = 0.80                   # fraction of the context window; -1 disables
 
 # sandbox         = "on"           # "off" runs bash unsandboxed: only on purpose
 # sandbox_network = false          # network inside the sandbox
-# network_allow = ["github.com"]   # HTTPS hosts the sandbox may reach through the proxy
+# network_allow = ["github.com"]   # HTTPS hosts the sandbox may reach through the egress proxy; a project file may only narrow it
 ```
 
-`reasoning_effort`, `allow_paid_fallback`, `sandbox`, `sandbox_network` and `compaction.threshold` are user-layer only, so a cloned repository cannot change cost, permissions or the sandbox. Instructions come from `~/.config/torno/AGENTS.md` plus every `AGENTS.md` from the repo root down to the working directory (32 KiB cap); the closest file takes precedence and the user's message overrides all of them.
+`reasoning_effort`, `allow_paid_fallback`, `sandbox`, `sandbox_network`, `network_allow` (the project layer may only narrow it) and `compaction.threshold` are user-layer only, so a cloned repository cannot change cost, permissions or the sandbox. Instructions come from `~/.config/torno/AGENTS.md` plus every `AGENTS.md` from the repo root down to the working directory (32 KiB cap); the closest file takes precedence and the user's message overrides all of them.
 
 ## Listing models
 
@@ -285,19 +288,18 @@ mimo-flash  default  -        xiaomi/mimo-v2.6-flash      -       -             
 
 ## Roadmap
 
-Milestones H1–H5b are done; their history is in `docs/design.md` §4 and `TASKS.md`. `outline` and `read` by symbol (H6) are done; whether they earn their place is measured in milestone P.
+Milestones H1–H5b, P (core polish, `v0.1.0`), F (friction, `v0.2.0`) and N (network egress proxy, `v0.3.0`) are done; history in `docs/design.md` §4, `TASKS.md` and `CHANGELOG.md`.
 
-**Current: P. Core polish** ([docs/plan-core-polish.md](docs/plan-core-polish.md)):
+**Current: M. Measurement** ([docs/plan-measurement.md](docs/plan-measurement.md)):
 
-- sandbox security fix
-- CLI contract v1
-- permission model v2 (profiles over the sandbox)
-- reading tools gated by eval
-- harder eval scenarios from real commits
-- split CI
-- the first release, `v0.1.0`
+- run metrics, the budget note and commit trailers (done)
+- harder eval scenarios and the four-model eval that fixed the task models (done)
+- `torno-watch` (done)
+- a study of LLM and agent evaluation practice
+- a size and dead-code audit of the repo
+- `v0.4.0`
 
-After P, each item only if it passes the pillar rule:
+After M, each item only if it passes the pillar rule:
 
 - `-p -` (prompt from stdin)
 - MCP client and hooks

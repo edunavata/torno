@@ -285,6 +285,22 @@ Tasks (one branch and one commit each):
 * [x] T180 permission and wiring: bash auto-allowed when the proxy is active, plan without network, docs. N2, Sonnet (after T178, T179).
 * [x] T181 visibility: slog records and the denial note in the tool result, no contract change. N1, torno (after T178).
 
+## M. Measurement (docs/plan-measurement.md)
+
+* [x] T194 agent: budget note: at 80% of max_turns or max_cost, one line appended to the next tool result telling the model what is left and to finish, leave a verifiable state and summarize; measured with an eval at a deliberately low turn limit, with and without the note (docs/decisions.md D-069). N1, torno.
+* [x] T195 eval: the three new scenarios (T186-T188) passed 12/12 on coder and glm-flash; make them harder or add harder ones so the eval separates models. N1, torno.
+* [x] T196 cli: run metrics in the result JSON (model_ms, tool_ms, tool calls and errors per tool, retries, fallback, budget note) (D-070). torno.
+* [x] T197 scripts: task metrics as git trailers on the task commit (D-070). torno.
+* [x] T199 docs: run metrics and budget note flow in docs/architecture.md. torno.
+* [x] T200 watch: torno-watch, read-only viewer for sessions and stream-json (covers T172, T173; D-071). torno.
+* [x] T201 scripts: close-task rebuilds torno-watch. torno.
+* [x] T202 watch: UX review of torno-watch: header and aligned columns, eval runs titled by the prompt's first line or scenario instead of /tmp/torno-eval-N, grouping by eval batch or task with totals, active sessions first and highlighted, a short reason for error endings, flags accepted after the ID. First torno uses it on real sessions and proposes, then Edu picks, then torno implements. torno.
+* [x] T203 release: CHANGELOG [Unreleased] for T194-T201 (budget note, result metrics, commit trailers, torno-watch, harder scenarios), then Edu tags v0.4.0. Next session, first. torno.
+* [x] T204 eval: larger run on the hard scenarios with more models (coder, glm-flash, qwen, gemini) to fix the cheapest model per verified task; recheck the budget note (D-072). About $2-3, needs Edu's OK. After T203.
+* [x] T205 netproxy: flaky TestReceiveInFlightCap waits for the last callback. torno.
+* T207 study: a fresh Opus session researches the state of the art in LLM and agent evaluation (SWE-bench Verified method, pass@k and run variance, confidence intervals for small A/B samples, contamination, trajectory analysis, online evals from real use) and reviews ours (eval harness, logstats, cost-per-task, session format, commit trailers, D-069 to D-073); output docs/ideas/eval-strategy.md with prioritized recommendations, value and cost each. Research only. Opus tokens: Edu launches it.
+* T209 audit: size and dead code across the repo (pillar 4); report in docs/ideas/, no code changes. torno.
+
 ## Backlog (no milestone)
 
 * [x] T172 UX: live viewer for humans (spinner, thinking, main thread, cost) and readable Markdown, as an external script over stream-json, outside the core; concept in docs/ideas/ux-render.md. Needs Edu's call on scope.
@@ -297,19 +313,7 @@ Tasks (one branch and one commit each):
 * [x] T190 CHANGELOG: unreleased entries since 0.2.0. torno.
 * [x] T192 shell: egress proxy refusals logged at INFO, off stderr (D-068). torno.
 * [x] T193 scripts: task specs kept in docs/specs/ (D-067). torno.
-* [x] T194 agent: budget note: at 80% of max_turns or max_cost, one line appended to the next tool result telling the model what is left and to finish, leave a verifiable state and summarize; measured with an eval at a deliberately low turn limit, with and without the note (docs/decisions.md D-069). N1, torno.
-* [x] T195 eval: the three new scenarios (T186-T188) passed 12/12 on coder and glm-flash; make them harder or add harder ones so the eval separates models. N1, torno.
-* [x] T196 cli: run metrics in the result JSON (model_ms, tool_ms, tool calls and errors per tool, retries, fallback, budget note) (D-070). torno.
-* [x] T197 scripts: task metrics as git trailers on the task commit (D-070). torno.
-* [x] T199 docs: run metrics and budget note flow in docs/architecture.md. torno.
-* [x] T200 watch: torno-watch, read-only viewer for sessions and stream-json (covers T172, T173; D-071). torno.
-* [x] T201 scripts: close-task rebuilds torno-watch. torno.
-* [x] T202 watch: UX review of torno-watch: header and aligned columns, eval runs titled by the prompt's first line or scenario instead of /tmp/torno-eval-N, grouping by eval batch or task with totals, active sessions first and highlighted, a short reason for error endings, flags accepted after the ID. First torno uses it on real sessions and proposes, then Edu picks, then torno implements. torno.
-* [x] T203 release: CHANGELOG [Unreleased] for T194-T201 (budget note, result metrics, commit trailers, torno-watch, harder scenarios), then Edu tags v0.4.0. Next session, first. torno.
-* [x] T204 eval: larger run on the hard scenarios with more models (coder, glm-flash, qwen, gemini) to fix the cheapest model per verified task; recheck the budget note (D-072). About $2-3, needs Edu's OK. After T203.
-* [x] T205 netproxy: flaky TestReceiveInFlightCap waits for the last callback. torno.
 * T206 watch: the TITLE of run-task sessions shows the run-task prompt preamble; use the spec's first heading line instead (the first line starting with 'T<digits>' or '#' after the preamble). torno.
-* T207 study: a fresh Opus session researches the state of the art in LLM and agent evaluation (SWE-bench Verified method, pass@k and run variance, confidence intervals for small A/B samples, contamination, trajectory analysis, online evals from real use) and reviews ours (eval harness, logstats, cost-per-task, session format, commit trailers, D-069 to D-073); output docs/ideas/eval-strategy.md with prioritized recommendations, value and cost each. Research only. Opus tokens: Edu launches it.
 * T198 tool: `torno-stats`, outside the core: aggregate commit trailers, eval JSONL and sessions into the scoreboard (first try, after fix, escalated) and cost per verified task per model. After a few weeks of trailers. torno.
 * [x] T173 UX: list active evals and run-task sessions and follow one live (tail its session JSONL), same external-script shape as T172; note in docs/ideas/ux-render.md. Needs Edu's call on scope.
 * [x] T65 choose a mid-tier model: resolved by eval 2026-12-06, no mid tier; coder default, sonnet escalation.
