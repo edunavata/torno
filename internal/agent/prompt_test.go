@@ -33,77 +33,157 @@ func TestSystemPrompt(t *testing.T) {
 	if strings.Contains(got, "Permission profile") {
 		t.Errorf("system prompt names the permission profile:\n%s", got)
 	}
-	if note, want := WorkspaceNote("/work/dir", "ask", false, false), "Working directory: /work/dir\n"+askLine; note != want {
+	if note, want := WorkspaceNote("/work/dir", "ask", false, false, nil), "Working directory: /work/dir\n"+askLine; note != want {
 		t.Errorf("WorkspaceNote(/work/dir, ask) = %q, want %q", note, want)
 	}
-	if note := WorkspaceNote("", "ask", false, false); note != "" {
+	if note := WorkspaceNote("", "ask", false, false, nil); note != "" {
 		t.Errorf("WorkspaceNote(\"\") = %q, want no note", note)
 	}
 }
 
-// The permission lines of the note, as the code fixes them: the table below
-// pins the wording the model is sent. Profile edit has two: the second is the
-// one the model gets when the run does not auto-allow bash in its sandbox.
+// The lines of the note, as the code fixes them: the table below pins the
+// wording the model is sent. Profile edit has two permission lines: the second
+// is the one the model gets when the run does not auto-allow bash in its
+// sandbox. The scratch line is per profile and sandbox, because only some of
+// them let a write to /tmp really happen (scratchLine).
 const (
 	planLine = "Permission profile: plan (read-only). Do not write or edit files or run commands that change state; give the result in your reply."
-	askLine  = "Permission profile: ask. Read-only calls inside the working directory run; edits, writes and other bash commands " +
+	askLine  = "Permission profile: ask. In -p only read-only calls run: the read, glob and grep tools and read-only commands " +
+		"(ls, cat, grep, git log/status/diff and similar). Edits, writes, builds and tests (go test, go vet, make) and network " +
 		"need your user's approval, which a -p run cannot give, so they are denied: put the intended change in your reply instead."
 	editLine = "Permission profile: edit. File edits in the working directory are allowed (protected paths such as .git/ ask); " +
 		"bash runs in the sandbox without asking and may write inside the working directory and /tmp."
 	editAskLine = "Permission profile: edit. File edits in the working directory are allowed (protected paths such as .git/ ask); " +
 		"bash commands other than read-only ones need approval, which a -p run cannot give, so they are denied."
 
+	scratchShared = "/tmp is a private scratch directory for this session, shared by the file tools and bash, deleted when the session ends."
+	scratchAsk    = "/tmp is a private scratch directory for the file tools (write needs approval in ask); bash cannot write there."
+	scratchPlan   = "/tmp is a private scratch directory for this session; in plan bash may write there, the file tools may not, and nothing else is writable."
+	scratchEdit   = "/tmp is a private scratch directory for the file tools; bash cannot write there."
+
+	networkHead  = "\nNetwork: limited to allowlisted HTTPS hosts through a proxy (HTTPS_PROXY is set); other destinations are refused with 403. Allowed: "
 	readDirsLine = "Read-only directories (read, glob, grep and read-only bash only; no edits): "
 )
 
 // TestWorkspaceNote pins the note per permission profile, with and without the
-// scratch directory, the read-only --add-dir directories, and the sandbox that
-// auto-allows bash. The profile line sits right after the working directory
-// one, and every line keeps its place.
+// scratch directory, the read-only --add-dir directories, the sandbox that
+// auto-allows bash and the egress proxy. The profile line sits right after the
+// working directory one, and every line keeps its place.
 func TestWorkspaceNote(t *testing.T) {
+	allow := []string{"github.com", "proxy.golang.org"}
 	tests := []struct {
 		name     string
 		cwd      string
 		profile  string
 		scratch  bool
 		autoBash bool
+		network  []string
 		dirs     []string
 		want     string
 	}{
-		{"plan", "/work/dir", "plan", false, false, nil, "Working directory: /work/dir\n" + planLine},
-		{"ask", "/work/dir", "ask", false, false, nil, "Working directory: /work/dir\n" + askLine},
-		{"edit", "/work/dir", "edit", false, true, nil, "Working directory: /work/dir\n" + editLine},
-		{"edit without auto-allowed bash", "/work/dir", "edit", false, false, nil,
+		{"plan", "/work/dir", "plan", false, false, nil, nil, "Working directory: /work/dir\n" + planLine},
+		{"ask", "/work/dir", "ask", false, false, nil, nil, "Working directory: /work/dir\n" + askLine},
+		{"edit", "/work/dir", "edit", false, true, nil, nil, "Working directory: /work/dir\n" + editLine},
+		{"edit without auto-allowed bash", "/work/dir", "edit", false, false, nil, nil,
 			"Working directory: /work/dir\n" + editAskLine},
-		{"plan with dirs", "/work/dir", "plan", false, false, []string{"/refs/a", "/refs/b"},
+		{"plan with dirs", "/work/dir", "plan", false, false, nil, []string{"/refs/a", "/refs/b"},
 			"Working directory: /work/dir\n" + planLine + "\n" + readDirsLine + "/refs/a, /refs/b"},
-		{"ask with dirs", "/work/dir", "ask", false, false, []string{"/refs/a", "/refs/b"},
+		{"ask with dirs", "/work/dir", "ask", false, false, nil, []string{"/refs/a", "/refs/b"},
 			"Working directory: /work/dir\n" + askLine + "\n" + readDirsLine + "/refs/a, /refs/b"},
-		{"edit with dirs", "/work/dir", "edit", false, true, []string{"/refs/a", "/refs/b"},
+		{"edit with dirs", "/work/dir", "edit", false, true, nil, []string{"/refs/a", "/refs/b"},
 			"Working directory: /work/dir\n" + editLine + "\n" + readDirsLine + "/refs/a, /refs/b"},
-		{"edit with dirs without auto-allowed bash", "/work/dir", "edit", false, false, []string{"/refs/a", "/refs/b"},
+		{"edit with dirs without auto-allowed bash", "/work/dir", "edit", false, false, nil, []string{"/refs/a", "/refs/b"},
 			"Working directory: /work/dir\n" + editAskLine + "\n" + readDirsLine + "/refs/a, /refs/b"},
-		{"plan with scratch", "/work/dir", "plan", true, false, nil,
-			"Working directory: /work/dir\n" + planLine + "\n" + scratchNote},
-		{"ask with scratch", "/work/dir", "ask", true, false, nil,
-			"Working directory: /work/dir\n" + askLine + "\n" + scratchNote},
-		{"edit with scratch", "/work/dir", "edit", true, true, nil,
-			"Working directory: /work/dir\n" + editLine + "\n" + scratchNote},
-		{"edit with scratch without auto-allowed bash", "/work/dir", "edit", true, false, nil,
-			"Working directory: /work/dir\n" + editAskLine + "\n" + scratchNote},
-		{"ask with scratch and dirs", "/work/dir", "ask", true, false, []string{"/refs/a"},
-			"Working directory: /work/dir\n" + askLine + "\n" + scratchNote + "\n" + readDirsLine + "/refs/a"},
-		{"no profile", "/work/dir", "", false, false, nil, "Working directory: /work/dir"},
-		{"unknown profile", "/work/dir", "acceptEdits", false, true, nil, "Working directory: /work/dir"},
-		{"empty cwd", "", "plan", false, false, []string{"/refs/a"}, ""},
-		{"empty cwd with scratch", "", "ask", true, false, nil, ""},
+		{"plan with scratch", "/work/dir", "plan", true, false, nil, nil,
+			"Working directory: /work/dir\n" + planLine + "\n" + scratchPlan},
+		{"ask with scratch", "/work/dir", "ask", true, false, nil, nil,
+			"Working directory: /work/dir\n" + askLine + "\n" + scratchAsk},
+		{"edit with scratch", "/work/dir", "edit", true, true, nil, nil,
+			"Working directory: /work/dir\n" + editLine + "\n" + scratchShared},
+		{"edit with scratch without auto-allowed bash", "/work/dir", "edit", true, false, nil, nil,
+			"Working directory: /work/dir\n" + editAskLine + "\n" + scratchEdit},
+		{"ask with scratch and dirs", "/work/dir", "ask", true, false, nil, []string{"/refs/a"},
+			"Working directory: /work/dir\n" + askLine + "\n" + scratchAsk + "\n" + readDirsLine + "/refs/a"},
+		{"edit with scratch, proxy and dirs", "/work/dir", "edit", true, true, allow, []string{"/refs/a"},
+			"Working directory: /work/dir\n" + editLine + "\n" + scratchShared + networkHead + "github.com, proxy.golang.org" +
+				"\n" + readDirsLine + "/refs/a"},
+		{"edit with proxy but no auto-allowed bash", "/work/dir", "edit", false, false, allow, nil,
+			"Working directory: /work/dir\n" + editAskLine},
+		{"no profile", "/work/dir", "", false, false, nil, nil, "Working directory: /work/dir"},
+		{"unknown profile", "/work/dir", "acceptEdits", false, true, nil, nil, "Working directory: /work/dir"},
+		{"empty cwd", "", "plan", false, false, nil, []string{"/refs/a"}, ""},
+		{"empty cwd with scratch", "", "ask", true, false, nil, nil, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := WorkspaceNote(tt.cwd, tt.profile, tt.scratch, tt.autoBash, tt.dirs...); got != tt.want {
+			if got := WorkspaceNote(tt.cwd, tt.profile, tt.scratch, tt.autoBash, tt.network, tt.dirs...); got != tt.want {
 				t.Errorf("WorkspaceNote(%q, %q, %v, %v) = %q, want %q", tt.cwd, tt.profile, tt.scratch, tt.autoBash, got, tt.want)
 			}
 		})
+	}
+}
+
+// TestWorkspaceNotePerProfileAndProxy crosses the four profile cases the note
+// tells apart with the egress proxy on and off, and checks every line the note
+// can carry: the profile line of that profile alone, the scratch line that is
+// true for it, and the allowlist only for profile edit with the sandbox that
+// auto-allows bash and the proxy active (nowhere else can bash reach it).
+func TestWorkspaceNotePerProfileAndProxy(t *testing.T) {
+	entries := []string{"github.com", "proxy.golang.org"}
+	cases := []struct {
+		name        string
+		profile     string
+		autoBash    bool
+		profileLine string
+		scratchLine string
+	}{
+		{"plan", "plan", false, planLine, scratchPlan},
+		{"ask", "ask", false, askLine, scratchAsk},
+		{"edit with auto-allowed bash", "edit", true, editLine, scratchShared},
+		{"edit without auto-allowed bash", "edit", false, editAskLine, scratchEdit},
+	}
+	profileLines := []string{planLine, askLine, editLine, editAskLine}
+	scratchLines := []string{scratchShared, scratchAsk, scratchPlan, scratchEdit}
+
+	for _, c := range cases {
+		for _, proxy := range []bool{false, true} {
+			name := c.name
+			if proxy {
+				name += " with proxy"
+			} else {
+				name += " without proxy"
+			}
+			t.Run(name, func(t *testing.T) {
+				var network []string
+				if proxy {
+					network = entries
+				}
+				// Without the scratch directory only the profile and network
+				// lines are there; with it the scratch line as well.
+				plain := WorkspaceNote("/work/dir", c.profile, false, c.autoBash, network)
+				note := WorkspaceNote("/work/dir", c.profile, true, c.autoBash, network)
+
+				for _, l := range profileLines {
+					if want, got := l == c.profileLine, strings.Contains(plain, l); got != want {
+						t.Errorf("profile line %q present = %v, want %v", l, got, want)
+					}
+				}
+				for _, l := range scratchLines {
+					if want, got := l == c.scratchLine, strings.Contains(note, l); got != want {
+						t.Errorf("scratch line %q present = %v, want %v", l, got, want)
+					}
+				}
+				wantNet := proxy && c.profile == "edit" && c.autoBash
+				if got := strings.Contains(note, networkHead); got != wantNet {
+					t.Errorf("network line present = %v, want %v", got, wantNet)
+				}
+				for _, e := range entries {
+					if got := strings.Contains(note, e); got != wantNet {
+						t.Errorf("allowlist entry %q present = %v, want %v", e, got, wantNet)
+					}
+				}
+			})
+		}
 	}
 }
 
@@ -124,7 +204,7 @@ func TestPromptPrefixStableAcrossTurnsAndSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 	system := SystemPrompt(reg, "RULE-A")
-	note := WorkspaceNote(dir, "plan", false, true)
+	note := WorkspaceNote(dir, "plan", false, true, nil)
 
 	// Session A: a tool call, then the answer. One Run, two model calls.
 	a := &fakeProvider{scripts: [][]step{
@@ -182,7 +262,7 @@ func TestPromptPrefixStableAcrossTurnsAndSessions(t *testing.T) {
 // turn does not send it again.
 func TestWorkspaceNoteInFirstUserMessage(t *testing.T) {
 	dir := t.TempDir()
-	note := WorkspaceNote(dir, "plan", false, true)
+	note := WorkspaceNote(dir, "plan", false, true, nil)
 	echo := okTool("echo")
 
 	reg := tool.NewRegistry()
@@ -319,7 +399,7 @@ func toolsJSON(t *testing.T, r llm.Request) string {
 }
 
 func TestNetworkNote(t *testing.T) {
-	const head = "\nNetwork: limited to allowlisted HTTPS hosts through a proxy (HTTPS_PROXY is set); other destinations are refused with 403. Allowed: "
+	head := networkHead
 	many := []string{"a.com", "b.com", "c.com", "d.com", "e.com", "f.com", "g.com", "h.com", "i.com", "j.com", "k.com", "l.com"}
 	tests := []struct {
 		name    string
@@ -332,8 +412,8 @@ func TestNetworkNote(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := NetworkNote(tt.entries); got != tt.want {
-				t.Errorf("NetworkNote = %q, want %q", got, tt.want)
+			if got := networkNote(tt.entries); got != tt.want {
+				t.Errorf("networkNote = %q, want %q", got, tt.want)
 			}
 		})
 	}

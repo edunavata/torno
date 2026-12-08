@@ -556,13 +556,17 @@ func build(ctx context.Context, o buildOpts) (*agent.Agent, string, func(), erro
 	if err != nil {
 		return nil, "", nil, err
 	}
-	// The note states the profile; for edit it also needs the sandbox flag the
-	// permission wiring already resolved (sandboxed), which is what
-	// internal/permission auto-allows a sandboxed bash call with.
-	note := agent.WorkspaceNote(cwd, string(mode), scr != nil, sandboxed, o.addDirs...)
+	// The note states the profile, the scratch directory and the writable set
+	// the run really has; for edit it also needs the sandbox flag the permission
+	// wiring already resolved (sandboxed), which is what internal/permission
+	// auto-allows a sandboxed bash call with. The network_allow entries are
+	// handed over only when the egress proxy is active: only then can bash reach
+	// those hosts, and WorkspaceNote names them for no other profile.
+	var allow []string
 	if proxied {
-		note += agent.NetworkNote(cfg.NetworkAllow)
+		allow = cfg.NetworkAllow
 	}
+	note := agent.WorkspaceNote(cwd, string(mode), scr != nil, sandboxed, allow, o.addDirs...)
 	a, err := agent.New(tuning(cfg, alias, agent.Config{
 		Before:   permission.Before(checker),
 		Provider: client, Tools: reg, Model: chain[0], Fallbacks: chain[1:], SessionID: sessionID,
