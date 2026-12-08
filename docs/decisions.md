@@ -688,3 +688,21 @@ One entry per decision, in this format:
 - Correction to D-072: the budget note stays because it is cheap and harmless, not because the A/B proved it; it will be re-run by the protocol.
 - Alternatives: keep deciding on small samples (decisions by noise); an LLM judge for pass/fail (not reliable).
 - Reversible: yes.
+
+## D-075 2026-12-08 design: pillar 4 becomes "small and understandable" (Edu)
+- Context: about 16k lines of production Go and 22k of tests; "readable in an afternoon" no longer holds and chasing it would cut tests or features that earned their place.
+- Decision: pillar 4 is "small and understandable": one job per package, documented boundaries, few dependencies, dead code removed (T209 audits it).
+- Alternatives: keep the old wording (a goal nobody checks); cut tests to shrink the count (worse).
+- Reversible: yes.
+
+## D-076 2026-12-08 agent: `finish` tool for a structured result, deferred (proposal)
+- Proposal: a `finish` tool (status done, partial, blocked or needs_input; summary; question; commit) feeding an `outcome` field in the result JSON and a new exit code; `unknown` when it is not called.
+- Status: deferred. Reopen when the pool has 15 discriminating scenarios including 3 or 4 deliberately ambiguous ones, and measure it with the D-074 protocol: success on clear tasks must not drop, turns saved on ambiguous ones.
+- Not a contradiction of D-057: that rejected a tool to save turns after green; this one is the contract with the harness and a way to stop and ask. Main risk: giving up early with `blocked`. It adds no permission. Compatibility with the v1 contract (D-035) to review when reopened. Structured outputs are supported by the task models, so a tool is chosen for consistency with the design, not capability.
+- Reversible: yes.
+
+## D-077 2026-12-08 scope: MCP client, hooks and skills out (Edu)
+- Context: they were listed as candidates after milestone P.
+- Decision: MCP client out (an MCP server runs on the host, outside bwrap, and would break the sandbox boundary); project hooks out (code from an untrusted repo, D-001; before and after a run is the harness's job); subagents stay out (the harness's job); skills only much later, as text in `.torno/skills` that runs nothing, and only if a task needs it.
+- Alternatives: an MCP client inside the sandbox (servers need the host); user-only hooks (still the harness's job).
+- Reversible: yes.

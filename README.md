@@ -100,7 +100,6 @@ From a clone, `make check` runs exactly what CI runs (shellcheck, gofmt, vet, bu
 | Network egress through a proxy with a domain allowlist (`network_allow`) | done | `internal/netproxy`, `internal/shell`, `internal/config` |
 | Run metrics in the result JSON and budget note near the turn or cost limit | done | `internal/agent`, `internal/ui/headless` |
 | `torno-watch`: read-only viewer for sessions and live `stream-json` runs | done | `internal/watch`, `cmd/torno-watch` |
-| MCP client, hooks, skills | planned | `docs/design.md` §4 |
 | TUI (Bubble Tea v2) | moved to the separate multi-agent harness | `docs/design.md` §0 |
 
 ## Architecture
@@ -302,7 +301,6 @@ Milestones H1–H5b, P (core polish, `v0.1.0`), F (friction, `v0.2.0`) and N (ne
 After M, each item only if it passes the pillar rule:
 
 - `-p -` (prompt from stdin)
-- MCP client and hooks
 
 Out of scope: the TUI, subagents, routing and escalation. These belong to the separate harness, which drives torno through the CLI contract.
 

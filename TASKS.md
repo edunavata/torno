@@ -300,6 +300,20 @@ Tasks (one branch and one commit each):
 * [x] T205 netproxy: flaky TestReceiveInFlightCap waits for the last callback. torno.
 * [x] T207 study: a fresh Opus session researches the state of the art in LLM and agent evaluation (SWE-bench Verified method, pass@k and run variance, confidence intervals for small A/B samples, contamination, trajectory analysis, online evals from real use) and reviews ours (eval harness, logstats, cost-per-task, session format, commit trailers, D-069 to D-073); output docs/ideas/eval-strategy.md with prioritized recommendations, value and cost each. Research only. Opus tokens: Edu launches it.
 * T209 audit: size and dead code across the repo (pillar 4); report in docs/ideas/, no code changes. torno.
+* [x] T210 eval: labelled rows and `--reps` (R1-R2). torno.
+* [x] T211-T214, T217-T220 eval: discriminating scenarios (R4). torno.
+* [x] T215 eval: compare with paired bootstrap CI (R3). torno.
+* [x] T216 docs: outside review fixes (D-074). torno.
+* [ ] T221 eval: smoke tier and inconclusive verdicts (R5). torno.
+* [ ] T222-T225 eval: four more discriminating scenarios. torno.
+* [x] T226 docs: Edu's direction for milestone M (D-075 to D-077). Documentation only. torno.
+* [ ] T227 study: audit of all model-facing text (system prompt, workspace note, tool descriptions, errors and denial notes, budget note, compaction prompt, run-task preamble, AGENTS.md) against the code and the decisions; findings classed FALSE, CONTRADICTION or IMPROVEMENT; output docs/ideas/prompt-audit.md. Sonnet.
+* [ ] T228 fix: one commit correcting every FALSE and CONTRADICTION from T227 (after T227). Sonnet.
+* [ ] T229 study: scenario sources table docs/ideas/scenario-sources.md, replay of task history against deterministic mutations. torno.
+* [ ] T230 eval: scenario generator from the chosen source (after T229). torno.
+* [ ] T231 eval: 3 or 4 deliberately ambiguous scenarios (prerequisite of D-076). torno.
+* [ ] T232 scripts: cheat detection in run-task.sh, diff of test files and of files outside the spec's paths, a pass with a cheat does not count (R11). torno.
+* [ ] T233 eval: calibration pilot, about 180 runs, about $4, Edu's explicit OK first. torno.
 
 ## Backlog (no milestone)
 
@@ -314,6 +328,7 @@ Tasks (one branch and one commit each):
 * [x] T192 shell: egress proxy refusals logged at INFO, off stderr (D-068). torno.
 * [x] T193 scripts: task specs kept in docs/specs/ (D-067). torno.
 * T206 watch: the TITLE of run-task sessions shows the run-task prompt preamble; use the spec's first heading line instead (the first line starting with 'T<digits>' or '#' after the preamble). torno.
+* T234 cli: `-p -` (prompt from stdin), not part of milestone M. torno.
 * T198 tool: `torno-stats`, outside the core: aggregate commit trailers, eval JSONL and sessions into the scoreboard (first try, after fix, escalated) and cost per verified task per model. After a few weeks of trailers. torno.
 * [x] T173 UX: list active evals and run-task sessions and follow one live (tail its session JSONL), same external-script shape as T172; note in docs/ideas/ux-render.md. Needs Edu's call on scope.
 * [x] T65 choose a mid-tier model: resolved by eval 2026-12-06, no mid tier; coder default, sonnet escalation.

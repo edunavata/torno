@@ -23,6 +23,21 @@ Status: done or pending. Executor: torno unless noted.
 | T205 | done | netproxy: flaky `TestReceiveInFlightCap` waits for the last callback |
 | T207 | done | study: state of the art in LLM and agent evaluation, reviewed against ours (Opus, launched by Edu); output docs/ideas/eval-strategy.md |
 | T209 | pending | audit: size and dead code across the repo (pillar 4); report in docs/ideas/, no code changes |
+| T210 | done | eval: labelled rows and `--reps` (R1-R2) |
+| T211-T214, T217-T220 | done | eval: discriminating scenarios (R4) |
+| T215 | done | eval: compare with paired bootstrap CI (R3) |
+| T216 | done | docs: outside review fixes (D-074) |
+| T221 | pending | eval: smoke tier and inconclusive verdicts (R5) |
+| T222-T225 | pending | eval: four more discriminating scenarios |
+| T227 | pending | study: audit of all model-facing text (system prompt, workspace note, tool descriptions, errors and denial notes, budget note, compaction prompt, run-task preamble, AGENTS.md) against the code and the decisions; findings classed FALSE, CONTRADICTION or IMPROVEMENT; output docs/ideas/prompt-audit.md (Sonnet) |
+| T228 | pending | fix: one commit correcting every FALSE and CONTRADICTION from T227 (after T227) |
+| T229 | pending | study: scenario sources table docs/ideas/scenario-sources.md, replay of task history against deterministic mutations (torno) |
+| T230 | pending | eval: scenario generator from the chosen source (after T229) |
+| T231 | pending | eval: 3 or 4 deliberately ambiguous scenarios (prerequisite of D-076) |
+| T232 | pending | scripts: cheat detection in run-task.sh, diff of test files and of files outside the spec's paths, a pass with a cheat does not count (R11) |
+| T233 | pending | eval: calibration pilot, about 180 runs, about $4, Edu's explicit OK first |
+
+Not in M: T234 (`-p -`, prompt from stdin) is in the backlog.
 
 T207 is done (docs/ideas/eval-strategy.md): it was research only, its recommendations are prioritized with value and cost each, and Edu picks which ones ship, each as its own task. T209 does not change code either.
 
@@ -35,7 +50,8 @@ T207 is done (docs/ideas/eval-strategy.md): it was research only, its recommenda
 
 ## 3. Exit criteria
 
-- Cost per verified task measured on the hard scenarios and the task models fixed (done: D-073).
-- The T207 study done and the recommendations Edu chooses shipped.
-- The T209 size and dead-code audit (pillar 4) done.
+- Pool of at least 15 discriminating scenarios calibrated by the D-074 protocol.
+- Model-facing text without FALSE or CONTRADICTION findings (T227-T228).
+- Cheat detection active in run-task (T232).
+- T209 done and pillar 4 redefined (D-075).
 - Then Edu tags `v0.4.0` (D-041).

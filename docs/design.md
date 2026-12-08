@@ -13,7 +13,7 @@ torno is an agent for unattended work: cheap, safe, and measurable. You hand it 
 1. **Safe without supervision by default.** An OS sandbox, strict permissions, and protected paths that no allow rule can bypass.
 2. **Honest, minimal cost per verified task: not the cheapest model, but the lowest total cost to get a task done and verified.** Every token and every cent counted, a per-run budget, free models first with fallback, and careful prompt caching.
 3. **Measurable.** The evaluation harness is built in; the model choice is tested on real tasks, not assumed.
-4. **Small and auditable.** Readable in an afternoon; trust comes from being reviewable, not from being large.
+4. **Small and understandable.** Every package has one job and a documented boundary; trust comes from being reviewable, not from being large. Readable in an afternoon is no longer the goal (D-075).
 5. **Stable contract for scripts.** `-p`, JSON output, and documented exit codes: a composable Unix piece, not an app.
 
 Rule: a feature that does not strengthen one of these pillars does not go in. Go helps — a static binary and cheap concurrency for parallel runs — but it is not itself the differentiator. Non-goal: competing with Claude Code, Codex, or OpenCode on features.
@@ -464,6 +464,8 @@ Your initial list is confirmed in full, with four additions that reference agent
 | Parallel read-only tools | `ReadOnly()` is already on the interface | Sequential is easier to debug; small gain |
 | Native Windows | `Shell` interface and `filepath` paths | Costs a whole milestone; WSL2 covers the case |
 
+> Changed: MCP client and hooks are out of scope (D-077).
+
 ### Later
 
 | Piece | Why wait |
@@ -505,9 +507,7 @@ Each milestone has a verifiable "done" criterion. The first three form the headl
 8. **P. Core polish (current).** Security fix of the sandbox, CLI contract v1, permission model v2, reading tools gated by eval, harder eval scenarios, CI and the first release. Tasks, waves and cost: docs/plan-core-polish.md.
    - Done when: every task of TASKS.md §P is closed, `v0.1.0` is tagged, and a full re-eval on the tree's binary is recorded (T142).
 
-After P, in whatever order is most useful, and each only if it passes the pillar rule of section 0: `-p -` (prompt from stdin), sandbox networking with a domain allowlist, MCP client, hooks. Subagents are out: orchestrating several agents is the harness's job, not the executor's.
-
-> Changed: sandbox networking with a domain allowlist is done (`network_allow`, D-060 to D-065); the rest of the list is still open.
+After P, in whatever order is most useful, and each only if it passes the pillar rule of section 0: `-p -` (prompt from stdin) and sandbox networking with a domain allowlist (done, D-060 to D-065). MCP client and hooks are out (D-077). Subagents are out: orchestrating several agents is the harness's job, not the executor's.
 
 ## 5. Instructions for coding agents
 
