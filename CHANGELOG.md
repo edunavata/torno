@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-08
+
 ### Added
 
 - A budget note when a run reaches 80% of `max_turns` or `max_cost`: one line appended to the next tool result says what is left and asks to finish, leave a verifiable state and summarize (T194, D-069, D-072).
@@ -98,7 +100,8 @@ First release. Linux only: the OS sandbox is bubblewrap on Linux.
 - Socket environment variables are stripped from the shell (`DBUS_SESSION_BUS_ADDRESS`, `SSH_AUTH_SOCK`, `GPG_AGENT_INFO`, `XDG_RUNTIME_DIR`, `DISPLAY`, `WAYLAND_DISPLAY`), together with secrets: `PGPASSWORD`, `MYSQL_PWD`, `CDPATH`, any `*_KEY`, `*_TOKEN`, `*_SECRET`, `*_PASSWORD`, `*_PASS`, `*_APIKEY`, `*_CREDENTIALS`, and `*_URL` values carrying credentials.
 - Permission rules are checked on resolved paths, so a symlink out of the working directory still asks or denies, and shell words, redirects, wrapper commands and file operations (`rm`, `mv`, `cp`, `mkdir`, `touch`) are decided before bash runs.
 
-[Unreleased]: https://github.com/edunavata/torno/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/edunavata/torno/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/edunavata/torno/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/edunavata/torno/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/edunavata/torno/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/edunavata/torno/releases/tag/v0.1.0
