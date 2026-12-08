@@ -305,6 +305,8 @@ Tasks (one branch and one commit each):
 * [x] T200 watch: torno-watch, read-only viewer for sessions and stream-json (covers T172, T173; D-071). torno.
 * [x] T201 scripts: close-task rebuilds torno-watch. torno.
 * T202 watch: UX review of torno-watch: header and aligned columns, eval runs titled by the prompt's first line or scenario instead of /tmp/torno-eval-N, grouping by eval batch or task with totals, active sessions first and highlighted, a short reason for error endings, flags accepted after the ID. First torno uses it on real sessions and proposes, then Edu picks, then torno implements. torno.
+* T203 release: CHANGELOG [Unreleased] for T194-T201 (budget note, result metrics, commit trailers, torno-watch, harder scenarios), then Edu tags v0.4.0. Next session, first. torno.
+* T204 eval: larger run on the hard scenarios with more models (coder, glm-flash, qwen, gemini) to fix the cheapest model per verified task; recheck the budget note (D-072). About $2-3, needs Edu's OK. After T203.
 * T198 tool: `torno-stats`, outside the core: aggregate commit trailers, eval JSONL and sessions into the scoreboard (first try, after fix, escalated) and cost per verified task per model. After a few weeks of trailers. torno.
 * [x] T173 UX: list active evals and run-task sessions and follow one live (tail its session JSONL), same external-script shape as T172; note in docs/ideas/ux-render.md. Needs Edu's call on scope.
 * [x] T65 choose a mid-tier model: resolved by eval 2026-12-06, no mid tier; coder default, sonnet escalation.
