@@ -328,6 +328,12 @@ func TestReceiveInFlightCap(t *testing.T) {
 	if _, err := last.Read(make([]byte, 1)); err != io.EOF {
 		t.Fatalf("excess connection: read %v, want EOF", err)
 	}
+	// The excess is closed as soon as the slots are taken, but the goroutine of
+	// the connection that took the last slot may not have incremented started yet.
+	deadline := time.Now().Add(5 * time.Second)
+	for started.Load() < maxInFlight && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
 	if n := started.Load(); n != maxInFlight {
 		t.Errorf("%d callbacks started, want %d", n, maxInFlight)
 	}

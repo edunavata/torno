@@ -1,0 +1,4 @@
+paths: internal/netproxy/transport_linux_test.go
+T205 fix flaky TestReceiveInFlightCap (internal/netproxy/transport_linux_test.go). CI on main failed once with "127 callbacks started, want 128": the excess connection is closed as soon as maxInFlight slots are taken, but the last callback goroutine may not have run `started.Add(1)` yet. Change only the test: after the EOF on the excess connection, wait (poll every 5 ms, up to 5 s) until started reaches maxInFlight, then assert it is exactly maxInFlight (and never more). Do not change production code.
+Done when: `go test -race -count=50 -run TestReceiveInFlightCap ./internal/netproxy` passes and `make check` passes.
+Follow AGENTS.md. Do not edit TASKS.md or docs/decisions.md. When `make check` passes, write the summary and stop. Finish with one `test(netproxy): ... (T205)` line.
