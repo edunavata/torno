@@ -254,42 +254,72 @@ func TestPickShell(t *testing.T) {
 
 // TestWireSandbox checks the profile-to-shell wiring of a run: plan mounts a
 // bubblewrap root read-only, only a bubblewrap shell counts as sandboxed and
-// gets a SandboxInfo, and sandbox_network turns sandboxing off.
+// gets a SandboxInfo, and sandbox_network turns sandboxing off. The writable set
+// it names is the one a command really has: the root except in plan, /tmp in
+// every profile, and the module cache of proxy mode (D-066).
 func TestWireSandbox(t *testing.T) {
 	const root = "/w"
 	bwrap := shell.Bwrap{Root: root}
+	allow, err := netproxy.ParseAllow([]string{"example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	tests := []struct {
 		name          string
 		sh            shell.Shell
 		mode          permission.Mode
 		network       bool
+		proxy         bool
 		wantReadOnly  bool
 		wantSandboxed bool
-		wantInfo      *builtin.SandboxInfo
+		wantWritable  []string
+		wantLocal     bool
 	}{
-		{"plan with bwrap", bwrap, permission.ModePlan, false, true, true,
-			&builtin.SandboxInfo{Profile: "plan"}},
-		{"ask with bwrap", bwrap, permission.ModeAsk, false, false, true,
-			&builtin.SandboxInfo{Profile: "ask", Writable: []string{root}}},
-		{"edit with bwrap", bwrap, permission.ModeEdit, false, false, true,
-			&builtin.SandboxInfo{Profile: "edit", Writable: []string{root}}},
-		{"plan with network", bwrap, permission.ModePlan, true, true, false,
-			&builtin.SandboxInfo{Profile: "plan", Network: true}},
-		{"edit with network", bwrap, permission.ModeEdit, true, false, false,
-			&builtin.SandboxInfo{Profile: "edit", Writable: []string{root}, Network: true}},
-		{"local shell", shell.Local{}, permission.ModeEdit, false, false, false, nil},
+		{"plan with bwrap", bwrap, permission.ModePlan, false, false, true, true,
+			[]string{sandboxTmp}, false},
+		{"ask with bwrap", bwrap, permission.ModeAsk, false, false, false, true,
+			[]string{root, sandboxTmp}, false},
+		{"edit with bwrap", bwrap, permission.ModeEdit, false, false, false, true,
+			[]string{root, sandboxTmp}, false},
+		{"edit with proxy", bwrap, permission.ModeEdit, false, true, false, true,
+			[]string{root, sandboxTmp}, false},
+		{"plan with network", bwrap, permission.ModePlan, true, false, true, false,
+			[]string{sandboxTmp}, false},
+		{"edit with network", bwrap, permission.ModeEdit, true, false, false, false,
+			[]string{root, sandboxTmp}, false},
+		{"local shell", shell.Local{}, permission.ModeEdit, false, false, false, false, nil, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			sh, sandboxed, info := wireSandbox(tt.sh, tt.mode, root, tt.network, nil)
+			var egress *netproxy.Allow
+			if tt.proxy {
+				egress = &allow
+			}
+			sh, sandboxed, info := wireSandbox(tt.sh, tt.mode, root, tt.network, egress)
 			if got, _ := sh.(shell.Bwrap); got.ReadOnlyRoot != tt.wantReadOnly {
 				t.Errorf("ReadOnlyRoot = %v, want %v", got.ReadOnlyRoot, tt.wantReadOnly)
 			}
 			if sandboxed != tt.wantSandboxed {
 				t.Errorf("sandboxed = %v, want %v", sandboxed, tt.wantSandboxed)
 			}
-			if !reflect.DeepEqual(info, tt.wantInfo) {
-				t.Errorf("info = %+v, want %+v", info, tt.wantInfo)
+			if tt.wantLocal {
+				if info != nil {
+					t.Errorf("info = %+v, want nil for a shell without sandbox", info)
+				}
+				return
+			}
+			want := &builtin.SandboxInfo{
+				Profile: string(tt.mode), Network: tt.network, Proxy: tt.proxy,
+				Writable: append([]string{}, tt.wantWritable...),
+			}
+			if tt.proxy {
+				// The module cache is only named when the host has a user cache directory.
+				if cache := sandboxModCache(); cache != "" {
+					want.Writable = append(want.Writable, cache)
+				}
+			}
+			if !reflect.DeepEqual(info, want) {
+				t.Errorf("info = %+v, want %+v", info, want)
 			}
 		})
 	}

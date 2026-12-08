@@ -91,3 +91,35 @@ func TestLoadCanceled(t *testing.T) {
 		t.Fatal("want error")
 	}
 }
+
+// TestLoadHeadersAreStable checks the header of every loaded file: the global
+// file is "(user)" and the others carry their path relative to the working
+// directory, never an absolute one, so the same tree yields the same text in a
+// worktree, a clone or another user's home (C8).
+func TestLoadHeadersAreStable(t *testing.T) {
+	root := t.TempDir()
+	write(t, filepath.Join(root, ".git"), "gitdir: x")
+	write(t, filepath.Join(root, "AGENTS.md"), "ROOT")
+	write(t, filepath.Join(root, "a", "b", "AGENTS.md"), "DEEP")
+	write(t, filepath.Join(root, "home", ".config", "AGENTS.md"), "GLOBAL")
+	cwd := filepath.Join(root, "a", "b")
+	global := filepath.Join(root, "home", ".config", "AGENTS.md")
+	got, err := Load(context.Background(), cwd, global)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"# AGENTS.md (user)\n\nGLOBAL",
+		"# AGENTS.md (../../AGENTS.md)\n\nROOT",
+		"# AGENTS.md (AGENTS.md)\n\nDEEP",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in:\n%s", want, got)
+		}
+	}
+	for _, leaked := range []string{root, cwd, global} {
+		if strings.Contains(got, leaked) {
+			t.Errorf("headers carry the absolute path %q:\n%s", leaked, got)
+		}
+	}
+}

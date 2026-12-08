@@ -70,7 +70,7 @@ func TestEditUnreadErrorShowsContentAndMarksRead(t *testing.T) {
 	if !strings.Contains(res.Content, "has not been read in this session") {
 		t.Errorf("missing reason: %q", res.Content)
 	}
-	if !strings.Contains(res.Content, "Current content (now marked as read; retry the change without reading it again):\n     1\tone two") {
+	if !strings.Contains(res.Content, "Its current content follows and is now marked as read: retry the change without calling read.\n     1\tone two") {
 		t.Errorf("missing content: %q", res.Content)
 	}
 	if got, _ := os.ReadFile(p); string(got) != "one two\n" {
@@ -81,5 +81,45 @@ func TestEditUnreadErrorShowsContentAndMarksRead(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(p); string(got) != "one three\n" {
 		t.Errorf("content = %q", got)
+	}
+}
+
+// TestUnreadErrorNeverAsksForARead checks that the error of a change to a file
+// the session has not read does not tell the model to read the file first: the
+// file is recorded as read by the error itself, so asking for a read and saying
+// the change can be retried without one contradict each other (C2). The two
+// states (never read, changed on disk) share the one sentence.
+func TestUnreadErrorNeverAsksForARead(t *testing.T) {
+	const now = "Its current content follows and is now marked as read: retry the change without calling read."
+	tests := []struct {
+		name   string
+		change func(t *testing.T, root string, st *FileState) string
+		want   string
+	}{
+		{"never read", func(t *testing.T, root string, st *FileState) string {
+			return run(t, NewEdit(root, st), `{"path":"f.txt","old_string":"old","new_string":"new"}`).Content
+		}, "has not been read in this session. " + now},
+		{"changed on disk", func(t *testing.T, root string, st *FileState) string {
+			run(t, NewRead(root, st), `{"path":"f.txt"}`)
+			if err := os.WriteFile(filepath.Join(root, "f.txt"), []byte("other\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			return run(t, NewEdit(root, st), `{"path":"f.txt","old_string":"other","new_string":"new"}`).Content
+		}, "changed on disk since it was read. " + now},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			if err := os.WriteFile(filepath.Join(root, "f.txt"), []byte("old\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			got := tt.change(t, root, NewFileState())
+			if !strings.Contains(got, tt.want) {
+				t.Errorf("content = %q, want it to carry %q", got, tt.want)
+			}
+			if strings.Contains(got, "read it again") || strings.Contains(got, "read it before changing it") {
+				t.Errorf("content = %q, want no second read", got)
+			}
+		})
 	}
 }

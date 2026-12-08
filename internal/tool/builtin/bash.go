@@ -24,7 +24,7 @@ const bashSchema = `{"type":"object","properties":{"command":{"type":"string","d
 // to explain a non-zero exit that the sandbox caused; a nil value never adds a note.
 type SandboxInfo struct {
 	Profile  string
-	Writable []string // absolute paths the sandbox allows writing to
+	Writable []string // absolute paths the sandbox allows writing to, as the sandbox sees them (/tmp is the session scratch directory)
 	Network  bool
 	// Proxy is the egress proxy mode (D-061): no direct network, only the
 	// destinations of network_allow through the proxy.

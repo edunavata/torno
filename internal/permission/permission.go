@@ -616,8 +616,10 @@ const reasonSandbox = "bash runs in the sandbox"
 // reasonNoEdits is the mode default of a write (the edit and write tools, or
 // the target of a bash write redirect): the mode forbids the edit, so the same
 // write retried through bash fails the same way and only the user can lift it
-// (a rule, or another mode).
-const reasonNoEdits = "edits are not allowed in this permission mode; do not retry through bash, ask the user"
+// (a rule, or another mode). It names the model's part alone: in a -p run there
+// is no user to ask, and the hint of internal/ui/headless says who cannot
+// approve.
+const reasonNoEdits = "edits are not allowed in this permission mode; do not retry through bash"
 
 // reasonLink is why a file operation, or the path arguments of a read-only
 // command, ask after an earlier subcommand that can leave a link behind (ln,

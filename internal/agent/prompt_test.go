@@ -49,7 +49,7 @@ const (
 	askLine  = "Permission profile: ask. Read-only calls inside the working directory run; edits, writes and other bash commands " +
 		"need your user's approval, which a -p run cannot give, so they are denied: put the intended change in your reply instead."
 	editLine = "Permission profile: edit. File edits in the working directory are allowed (protected paths such as .git/ ask); " +
-		"bash runs in the sandbox without asking."
+		"bash runs in the sandbox without asking and may write inside the working directory and /tmp."
 	editAskLine = "Permission profile: edit. File edits in the working directory are allowed (protected paths such as .git/ ask); " +
 		"bash commands other than read-only ones need approval, which a -p run cannot give, so they are denied."
 
@@ -232,21 +232,59 @@ func TestWorkspaceNoteInFirstUserMessage(t *testing.T) {
 }
 
 // TestSystemPromptSaysEditTools checks that the fixed system prompt tells the
-// model to change files with the edit and write tools only, so a cheap model
-// does not lose turns on `python3`, `sed -i` or a `cat >` redirect.
+// model to change files with the edit and write tools, not with bash, and that
+// the wording holds in every profile: it advises even where bash may write
+// (profile edit with the sandbox on) and warns against retrying a denied call
+// (plan, ask, sandbox off), so it never claims bash cannot write.
 func TestSystemPromptSaysEditTools(t *testing.T) {
 	reg := tool.NewRegistry()
 	if err := reg.Register(okTool("read")); err != nil {
 		t.Fatal(err)
 	}
 	got := SystemPrompt(reg, "")
-	want := "- Change files only with the edit and write tools; bash cannot write files (no redirects, sed -i, python, cat > f)."
+	want := "- Change files with the edit and write tools, not with bash redirects, sed -i or scripts, even where bash is allowed to write. If a bash call is denied or hits the sandbox, do not retry the same change through another command."
 	if !strings.Contains(got, want) {
 		t.Errorf("system prompt lacks %q:\n%s", want, got)
+	}
+	if strings.Contains(got, "bash cannot write files") {
+		t.Errorf("system prompt still claims bash cannot write files:\n%s", got)
 	}
 	// The instruction is fixed text: a project instruction does not change it.
 	if withInstr := SystemPrompt(reg, "RULE-X"); !strings.Contains(withInstr, want) {
 		t.Errorf("system prompt with instructions lacks %q:\n%s", want, withInstr)
+	}
+}
+
+// TestSystemPromptDeniedToolRule checks the rule that follows a failure: the
+// model must not retry a denied or sandbox-limited call through another
+// command, which is how it used to route around a block (C3).
+func TestSystemPromptDeniedToolRule(t *testing.T) {
+	reg := tool.NewRegistry()
+	if err := reg.Register(okTool("read")); err != nil {
+		t.Fatal(err)
+	}
+	got := SystemPrompt(reg, "")
+	want := "- If a tool fails, read the error and try a different approach. If the call was denied or hit the sandbox, do not retry the same intent through another command: adapt the plan or say in your answer what you could not do."
+	if !strings.Contains(got, want) {
+		t.Errorf("system prompt lacks %q:\n%s", want, got)
+	}
+}
+
+// TestSystemPromptOutlineThreshold checks the one threshold for calling outline
+// first: the run-task preamble tells the model the same number (C1).
+func TestSystemPromptOutlineThreshold(t *testing.T) {
+	reg := tool.NewRegistry()
+	if err := reg.Register(okTool("read")); err != nil {
+		t.Fatal(err)
+	}
+	got := SystemPrompt(reg, "")
+	for _, want := range []string{"For files over 200 lines", "call outline first"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("system prompt lacks %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "150 lines") {
+		t.Errorf("system prompt still carries the old threshold:\n%s", got)
 	}
 }
 

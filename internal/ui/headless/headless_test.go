@@ -618,6 +618,9 @@ func TestRunDenialForwardsReason(t *testing.T) {
 	}
 }
 
+// TestRunDenialHintNamesTheAlternative checks the hint appended to a denial
+// names a way forward that the -p run can really take: the read-only tools and
+// the final answer, never a tool that needs approval.
 func TestRunDenialHintNamesTheAlternative(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -639,8 +642,8 @@ func TestRunDenialHintNamesTheAlternative(t *testing.T) {
 			if !d.Deny {
 				t.Fatalf("reply = %+v, want a denial", d)
 			}
-			if !strings.Contains(d.Reason, "read, glob and grep") || !strings.Contains(d.Reason, "edit and write") {
-				t.Errorf("reason = %q, want the alternative tools", d.Reason)
+			if !strings.Contains(d.Reason, "read, glob and grep") || !strings.Contains(d.Reason, "final answer") {
+				t.Errorf("reason = %q, want the alternative tools and the final answer", d.Reason)
 			}
 			if n := strings.Count(d.Reason, "do not retry"); n != 1 {
 				t.Errorf("reason = %q, hint appears %d times, want 1", d.Reason, n)
@@ -668,11 +671,14 @@ func denialReason(t *testing.T, init Init) string {
 }
 
 // TestDenialHintPerProfile checks the hint names only the tools the profile can
-// use: plan is read-only, so it must not offer the tools that change files.
+// use: plan is read-only and ask denies edits and writes, so neither hint may
+// offer the tools that change files. A protected path takes no tool hint at all,
+// whatever the profile (C4).
 func TestDenialHintPerProfile(t *testing.T) {
 	tests := []struct {
 		name        string
 		profile     string
+		reason      string
 		wantTools   []string
 		wantNoTools []string
 	}{
@@ -681,14 +687,39 @@ func TestDenialHintPerProfile(t *testing.T) {
 			wantTools:   []string{"read", "glob", "grep", "bash", "read-only"},
 			wantNoTools: []string{"edit", "write"},
 		},
-		{name: "ask names the write tools", profile: "ask", wantTools: []string{"edit and write"}},
+		{
+			name: "ask names the read-only tools and the answer", profile: "ask",
+			wantTools:   []string{"read", "glob", "grep", "final answer"},
+			wantNoTools: []string{"edit", "write"},
+		},
 		{name: "edit names the write tools", profile: "edit", wantTools: []string{"edit and write"}},
-		{name: "empty profile is ask", profile: "", wantTools: []string{"edit and write"}},
-		{name: "unknown profile is ask", profile: "nonsense", wantTools: []string{"edit and write"}},
+		{name: "empty profile is ask", profile: "", wantTools: []string{"final answer"}, wantNoTools: []string{"edit", "write"}},
+		{name: "unknown profile is ask", profile: "nonsense", wantTools: []string{"final answer"}, wantNoTools: []string{"edit", "write"}},
+		{
+			name: "protected path takes no tool hint", profile: "edit",
+			reason:      "protected path (/w/.git/config): only a human can change it; allow rules do not apply",
+			wantTools:   []string{"read, glob and grep", "cannot be changed in this run"},
+			wantNoTools: []string{"edit and write"},
+		},
+		{
+			name: "protected path in ask too", profile: "ask",
+			reason:      "protected path under --add-dir (/refs/AGENTS.md)",
+			wantTools:   []string{"cannot be changed in this run"},
+			wantNoTools: []string{"edit and write"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			reason := denialReason(t, Init{Model: "m", PermissionMode: tt.profile})
+			reply := make(chan agent.Decision, 1)
+			run := events(agent.PermissionRequest{Call: llm.ToolCall{Name: "write"}, Reason: tt.reason, Reply: reply},
+				agent.TurnEnd{Reason: "stop"})
+			var out bytes.Buffer
+			if code := Run(context.Background(), &out, nil, FormatText, nil, run, "p",
+				Init{Model: "m", PermissionMode: tt.profile}); code != ExitOK {
+				t.Fatalf("exit = %d", code)
+			}
+			d := <-reply
+			reason := d.Reason
 			if !strings.Contains(reason, "do not retry") {
 				t.Errorf("reason = %q, want the first sentence in every profile", reason)
 			}

@@ -22,6 +22,11 @@ const name = "AGENTS.md"
 // repository root down to cwd, so the closest file comes last and wins.
 // The root is the first directory holding .git (file or dir); without one, only cwd is read.
 // Missing files are skipped. Output beyond MaxBytes is cut with a warning.
+//
+// Each file opens with a header naming it: the global file is "(user)" and every
+// other one by its path relative to cwd. No absolute path reaches the text, so
+// the same tree yields the same bytes in a worktree, a clone or another user's
+// home (C8): the system prompt the provider caches stays byte-stable.
 func Load(ctx context.Context, cwd, global string) (string, error) {
 	paths := []string{}
 	if global != "" {
@@ -41,7 +46,7 @@ func Load(ctx context.Context, cwd, global string) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("read instructions %s: %w", p, err)
 		}
-		fmt.Fprintf(&b, "# %s (%s)\n\n%s\n\n", name, p, strings.TrimSpace(string(data)))
+		fmt.Fprintf(&b, "# %s (%s)\n\n%s\n\n", name, label(cwd, global, p), strings.TrimSpace(string(data)))
 	}
 	out := strings.TrimSpace(b.String())
 	if len(out) > MaxBytes {
@@ -53,6 +58,20 @@ func Load(ctx context.Context, cwd, global string) (string, error) {
 		out = out[:cut]
 	}
 	return out, nil
+}
+
+// label is how the header names the file at p: "user" for the global file, else
+// the path relative to cwd. A path that cannot be made relative (another
+// volume on Windows) falls back to its base name.
+func label(cwd, global, p string) string {
+	if global != "" && p == global {
+		return "user"
+	}
+	rel, err := filepath.Rel(cwd, p)
+	if err != nil || filepath.IsAbs(rel) {
+		return filepath.Base(p)
+	}
+	return rel
 }
 
 // chain lists cwd/AGENTS.md and its ancestors' up to the repo root, root first.

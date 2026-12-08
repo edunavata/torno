@@ -127,8 +127,11 @@ func TestDenialReasonNamesSubcommand(t *testing.T) {
 func TestWriteModeAskReason(t *testing.T) {
 	cwd := t.TempDir()
 	const want = reasonNoEdits
-	if want != "edits are not allowed in this permission mode; do not retry through bash, ask the user" {
+	if want != "edits are not allowed in this permission mode; do not retry through bash" {
 		t.Fatalf("reasonNoEdits = %q, want the wording the model is told", want)
+	}
+	if strings.Contains(want, "ask the user") {
+		t.Fatalf("reasonNoEdits = %q, want no advice to ask a user: a -p run has none", want)
 	}
 	for _, name := range []string{"edit", "write"} {
 		t.Run(name, func(t *testing.T) {

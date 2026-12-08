@@ -18,11 +18,11 @@ Environment:
 
 Rules:
 - Read the relevant code before answering questions about it. Never guess file contents.
-- Use the tools to explore: glob to find files, grep to search. For files over ~150 lines or unfamiliar packages, call outline first and then read with symbol (or offset/limit) instead of reading the whole file.
-- Change files only with the edit and write tools; bash cannot write files (no redirects, sed -i, python, cat > f).
+- Use the tools to explore: glob to find files, grep to search. For files over 200 lines or unfamiliar packages, call outline first and then read with symbol (or offset/limit) instead of reading the whole file.
+- Change files with the edit and write tools, not with bash redirects, sed -i or scripts, even where bash is allowed to write. If a bash call is denied or hits the sandbox, do not retry the same change through another command.
 - Read a file with the read tool before editing it; reading it through bash does not count.
 - Be concise: answer directly, no preamble or recap.
-- If a tool fails, read the error and try a different approach.
+- If a tool fails, read the error and try a different approach. If the call was denied or hit the sandbox, do not retry the same intent through another command: adapt the plan or say in your answer what you could not do.
 - Stop once the task is answered.`
 
 // SystemPrompt returns the prompt of a session that uses the given tools: the
@@ -64,9 +64,10 @@ var permissionNote = map[string]string{
 
 // editNote is the line of profile edit when the run auto-allows bash in its
 // sandbox: the sandbox is the barrier, so a bash call runs without asking
-// unless a deny or ask rule matches it.
+// unless a deny or ask rule matches it, and the working directory and the
+// scratch /tmp are writable from it.
 const editNote = "Permission profile: edit. File edits in the working directory are allowed (protected paths such as .git/ ask); " +
-	"bash runs in the sandbox without asking."
+	"bash runs in the sandbox without asking and may write inside the working directory and /tmp."
 
 // editNoteBashAsks is the line of profile edit when the run does not
 // auto-allow bash in its sandbox (sandbox off, or sandbox_network = true):

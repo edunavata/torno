@@ -27,7 +27,7 @@ func TestWriteUnreadErrorShowsContentAndMarksRead(t *testing.T) {
 	if !strings.Contains(res.Content, "has not been read in this session") {
 		t.Errorf("missing reason: %q", res.Content)
 	}
-	if !strings.Contains(res.Content, "Current content (now marked as read; retry the change without reading it again):\n     1\told") {
+	if !strings.Contains(res.Content, "Its current content follows and is now marked as read: retry the change without calling read.\n     1\told") {
 		t.Errorf("missing content: %q", res.Content)
 	}
 	if got, _ := os.ReadFile(p); string(got) != "old\n" {
@@ -102,7 +102,7 @@ func TestWriteUnreadErrorThenChangeFailsAgain(t *testing.T) {
 	if !strings.Contains(res.Content, "changed on disk") {
 		t.Errorf("missing changed-on-disk reason: %q", res.Content)
 	}
-	if !strings.Contains(res.Content, "Current content (now marked as read; retry the change without reading it again):\n     1\tv2") {
+	if !strings.Contains(res.Content, "Its current content follows and is now marked as read: retry the change without calling read.\n     1\tv2") {
 		t.Errorf("missing fresh content: %q", res.Content)
 	}
 }

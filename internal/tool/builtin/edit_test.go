@@ -322,13 +322,13 @@ func TestWrite(t *testing.T) {
 	})
 }
 
-// TestUnreadErrorShowsHeaderAndContent checks the error a model gets when it
-// changes a file the session never read with the read tool: it must say so, then
-// show the current content under a header that tells the model the file is now
-// marked as read and the change can be retried without another read call. The
-// content is last, so a model that only skims the tail still sees the file.
-func TestUnreadErrorShowsHeaderAndContent(t *testing.T) {
-	const want = "Current content (now marked as read; retry the change without reading it again):\n     1\told"
+// TestUnreadErrorShowsContentAndState checks the error a model gets when it
+// changes a file the session never read with the read tool: one sentence says
+// the file was not read and that its content follows and is now marked as read,
+// so the change can be retried without another read call. The content is last,
+// so a model that only skims the tail still sees the file.
+func TestUnreadErrorShowsContentAndState(t *testing.T) {
+	const want = "Its current content follows and is now marked as read: retry the change without calling read.\n     1\told"
 	tests := []struct {
 		name string
 		tool func(root string) tool.Tool

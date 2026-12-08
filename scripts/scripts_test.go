@@ -1125,7 +1125,7 @@ func TestRunTaskQuiet(t *testing.T) {
 }
 
 // preamble is the text every prompt starts with.
-const preamble = "This is a real task in a real repository, not a benchmark: there is no hidden solution, commit or grader to find. `paths:` lists the only files you may change. `tests:` lists tests you must write and make pass. You cannot use git that writes, the network or files outside this directory; do not try. `go run`, `go generate` and `go tool` are not allowed: verify with `go test`. Change files only with the edit and write tools: bash cannot write files (no cat >, printf >, sed -i, python3, cp), so those calls are denied. Do not create scratch tests or probe files, and do not use cd: every bash call starts in this directory. Read files with the read tool and use offset and limit on files longer than 200 lines; never read a whole large file. When done, make sure `make check` passes and summarize in short dry bullets: what changed, what was verified, what is left. When `make check` passes and the spec items are covered, write the summary and stop: do not re-read files or re-run checks that already passed. No first person, no markdown emphasis. End the summary with one line `commit: <conventional commit message> (TN)`, replacing TN with the task id."
+const preamble = "This is a real task in a real repository, not a benchmark: there is no hidden solution, commit or grader to find. `paths:` lists the only files you may change. `tests:` lists tests you must write and make pass. You cannot use git that writes or files outside this directory, and the network only reaches the hosts the user config allows; do not try. Verify with `go test` and `make check`. Change files with the edit and write tools, not with bash (no cat >, printf >, sed -i, python3, cp). A bash call that is denied will not run however you rewrite it. Do not create scratch tests or probe files, and do not use cd: every bash call starts in this directory. Read files with the read tool and use offset and limit on files longer than 200 lines; never read a whole large file. When done, make sure `make check` passes and summarize in short dry bullets: what changed, what was verified, what is left. When `make check` passes and the spec items are covered, write the summary and stop: do not re-read files or re-run checks that already passed. No first person, no markdown emphasis. End the summary with one line `commit: <conventional commit message> (TN)`, replacing TN with the task id. If the task is ambiguous or you cannot complete it, end with one line `blocked: <what is missing>` instead of the commit line."
 
 // stopAfterCheck is the sentence that keeps the model from burning its turns
 // re-verifying work that is already done (D-046).
@@ -1511,6 +1511,61 @@ func TestRunTaskCommitSubject(t *testing.T) {
 			t.Errorf("commit subject = %q, want %q", got, want)
 		}
 	})
+}
+
+// TestRunTaskBlockedSummary checks the closing protocol of a run that could not
+// finish: the model ends with one `blocked:` line instead of the commit line, so
+// the script prints it as "run-task: blocked: <text>", never asks to close and
+// leaves the worktree without committing.
+func TestRunTaskBlockedSummary(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	writeFile(t, f.spec, "paths: *\n\n# T92 ask for the missing decision\n\nDo the task.\n", 0o644)
+	_, stderr, code := f.runTask(t, runRequest{task: 92, slug: "blocked"}, "",
+		"FAKE_TORNO_TOUCH=notes.txt",
+		resultEnv("cannot continue: the spec names no file", "blocked: paths: does not name the file to change"))
+	if code != 1 {
+		t.Fatalf("exit = %d, want 1; stderr:\n%s", code, stderr)
+	}
+	const want = "run-task: blocked: paths: does not name the file to change"
+	if !strings.Contains(stderr, want) {
+		t.Errorf("stderr does not carry %q:\n%s", want, stderr)
+	}
+	if !strings.Contains(stderr, "left ") {
+		t.Errorf("the blocked run did not leave the worktree:\n%s", stderr)
+	}
+	if strings.Contains(stderr, "commit message:") {
+		t.Errorf("a blocked run proposed a commit message:\n%s", stderr)
+	}
+	wt := filepath.Join(f.base, "torno-t92")
+	if got, want := f.git(t, wt, "rev-parse", "HEAD"), f.git(t, f.root, "rev-parse", "origin/main"); got != want {
+		t.Errorf("a blocked run committed: HEAD = %s, want %s", got, want)
+	}
+	if got := f.git(t, f.root, "log", "--format=%s", "-1"); got != "init" {
+		t.Errorf("main moved: last subject = %q, want %q", got, "init")
+	}
+}
+
+// TestRunTaskBlockedSummaryLastLine checks the blocked detection reads the last
+// `blocked:` line, like the `commit:` one: a summary that only mentions the word
+// in prose does not stop the run.
+func TestRunTaskBlockedSummaryLastLine(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	writeFile(t, f.spec, "paths: *\n\n# T92 keep working\n\nDo the task.\n", 0o644)
+	_, stderr, code := f.runTask(t, runRequest{task: 92, slug: "blocked"}, "y\n\n",
+		"FAKE_TORNO_TOUCH=notes.txt",
+		resultEnv("I was blocked at first", "commit: fix(scripts): carry on (T92)"))
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
+	}
+	if strings.Contains(stderr, "run-task: blocked:") {
+		t.Errorf("a summary without a blocked line stopped the run:\n%s", stderr)
+	}
+	wt := filepath.Join(f.base, "torno-t92")
+	if got, want := f.git(t, wt, "log", "-1", "--format=%s"), "fix(scripts): carry on (T92)"; got != want {
+		t.Errorf("commit subject = %q, want %q", got, want)
+	}
 }
 
 func TestRunTaskExhaustedBySubtype(t *testing.T) {

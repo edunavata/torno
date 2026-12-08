@@ -13,6 +13,11 @@
 # ~/... or absolute and must be an existing directory, and a bad word exits 1
 # before the worktree is created. Every run then gets one --add-dir per word and
 # a prompt naming the directories as read-only.
+#
+# The model closes a finished run with one `commit:` line; a run it cannot
+# finish ends with one `blocked:` line instead. The script prints the blocked
+# text as "run-task: blocked: <text>" and leaves the worktree without committing,
+# so a blocked run is never closed as if it were done.
 set -euo pipefail
 
 # Never let a git child wait for credentials on the terminal.
@@ -368,8 +373,10 @@ run_line() {
 
 # preamble leads every prompt: a cheap model otherwise reads the paths:/tests:
 # header as a benchmark and spends its turns hunting for a hidden solution.
+# Its last sentences fix the closing protocol: the model ends with one `commit:`
+# line, or with one `blocked:` line instead when it could not finish the task.
 # shellcheck disable=SC2016 # the backticks in the prompt are literal
-preamble='This is a real task in a real repository, not a benchmark: there is no hidden solution, commit or grader to find. `paths:` lists the only files you may change. `tests:` lists tests you must write and make pass. You cannot use git that writes, the network or files outside this directory; do not try. `go run`, `go generate` and `go tool` are not allowed: verify with `go test`. Change files only with the edit and write tools: bash cannot write files (no cat >, printf >, sed -i, python3, cp), so those calls are denied. Do not create scratch tests or probe files, and do not use cd: every bash call starts in this directory. Read files with the read tool and use offset and limit on files longer than 200 lines; never read a whole large file. When done, make sure `make check` passes and summarize in short dry bullets: what changed, what was verified, what is left. When `make check` passes and the spec items are covered, write the summary and stop: do not re-read files or re-run checks that already passed. No first person, no markdown emphasis. End the summary with one line `commit: <conventional commit message> (TN)`, replacing TN with the task id.'
+preamble='This is a real task in a real repository, not a benchmark: there is no hidden solution, commit or grader to find. `paths:` lists the only files you may change. `tests:` lists tests you must write and make pass. You cannot use git that writes or files outside this directory, and the network only reaches the hosts the user config allows; do not try. Verify with `go test` and `make check`. Change files with the edit and write tools, not with bash (no cat >, printf >, sed -i, python3, cp). A bash call that is denied will not run however you rewrite it. Do not create scratch tests or probe files, and do not use cd: every bash call starts in this directory. Read files with the read tool and use offset and limit on files longer than 200 lines; never read a whole large file. When done, make sure `make check` passes and summarize in short dry bullets: what changed, what was verified, what is left. When `make check` passes and the spec items are covered, write the summary and stop: do not re-read files or re-run checks that already passed. No first person, no markdown emphasis. End the summary with one line `commit: <conventional commit message> (TN)`, replacing TN with the task id. If the task is ambiguous or you cannot complete it, end with one line `blocked: <what is missing>` instead of the commit line.'
 
 # run_torno <prompt> <json out> <label> <model> [note] runs one session in the
 # worktree with stdin closed, streams the verbose log, tracks the session log
@@ -509,6 +516,21 @@ set_commit_subject() {
 	fi
 	title=$(spec_title)
 	subject="chore: ${title:-T$n} (T$n)"
+}
+
+# blocked_text <summary> prints the text of the summary's last "blocked:" line,
+# stripped, or nothing when it has none. The preamble tells the model to end with
+# one such line instead of the commit line when the task is ambiguous or it could
+# not finish it, so the run is not done and has no commit of its own.
+blocked_text() {
+	local found
+	found=$(printf '%s\n' "$1" |
+		grep -E '^[[:space:]]*blocked:' |
+		tail -n 1 || true)
+	[ -n "$found" ] || return 0
+	found=${found#*blocked:}
+	found=${found#"${found%%[![:space:]]*}"}
+	printf '%s\n' "$found"
 }
 
 # cap_lines <file> <max> keeps at most max lines of file; the rest becomes one
@@ -961,6 +983,18 @@ if [ "$exhausted" -eq 1 ] && [ -n "$escalate" ]; then
 	steps "$escalate"
 elif [ "$exhausted" -eq 1 ]; then
 	phase "both sessions hit max turns; --escalate-model M retries with another model"
+fi
+
+# A run that ended blocked did not finish the task: the model wrote one
+# "blocked: <what is missing>" line in place of the commit line, so the summary
+# holds no commit message to close with. The line goes out as it is, and the
+# script stops before the closing question, leaving the worktree for the human to
+# finish or re-run. Exit 1 marks the run as not done.
+blocked=$(blocked_text "$summary")
+if [ -n "$blocked" ]; then
+	echo "run-task: blocked: $blocked" >&2
+	phase "left $wt on $branch"
+	exit 1
 fi
 
 # The task's own commit carries the spec that produced it: copy the spec into

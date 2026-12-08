@@ -38,9 +38,9 @@ func (s *FileState) recordData(path string, data []byte) {
 }
 
 // verify checks that data, the current content of path, is what the session last
-// saw. On failure the error names the reason and then ends with data under a
-// header saying the file is now marked as read, so the model can retry the change
-// without another read call; the file is recorded with the hash of data.
+// saw. On failure the error names the reason in one sentence that also says the
+// file is now marked as read, so the model can retry the change without another
+// read call, and then ends with data; the file is recorded with the hash of data.
 func (s *FileState) verify(path string, data []byte) error {
 	var want [sha256.Size]byte
 	ok := false
@@ -53,11 +53,11 @@ func (s *FileState) verify(path string, data []byte) error {
 		}
 	}
 	s.recordData(path, data)
-	const header = "Current content (now marked as read; retry the change without reading it again):"
+	const now = "Its current content follows and is now marked as read: retry the change without calling read."
 	if ok {
-		return fmt.Errorf("%s changed on disk since it was read; read it again before changing it\n%s\n%s", path, header, readContent(data))
+		return fmt.Errorf("%s changed on disk since it was read. %s\n%s", path, now, readContent(data))
 	}
-	return fmt.Errorf("%s has not been read in this session; read it before changing it\n%s\n%s", path, header, readContent(data))
+	return fmt.Errorf("%s has not been read in this session. %s\n%s", path, now, readContent(data))
 }
 
 // realFile follows symlinks so state and writes use the file that really exists.

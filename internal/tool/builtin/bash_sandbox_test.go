@@ -82,7 +82,7 @@ func TestBashSandboxNoteAtMostOnce(t *testing.T) {
 		Output:   "Read-only file system\nbash: /etc/x: Permission denied\nNetwork is unreachable",
 		ExitCode: 1,
 	}})
-	b.Sandbox = &SandboxInfo{Profile: "plan", Writable: nil, Network: false}
+	b.Sandbox = &SandboxInfo{Profile: "plan", Writable: []string{"/tmp"}, Network: false}
 	res, err := b.Run(context.Background(), json.RawMessage(`{"command":"x"}`))
 	if err != nil {
 		t.Fatal(err)
@@ -90,7 +90,45 @@ func TestBashSandboxNoteAtMostOnce(t *testing.T) {
 	if n := strings.Count(res.Content, "sandbox: "); n != 1 {
 		t.Fatalf("got %d notes in %q, want 1", n, res.Content)
 	}
-	if !strings.Contains(res.Content, "hit the plan sandbox limit (writable: ; network: off)") {
+	// plan has no writable root, but its /tmp (the session scratch directory) is
+	// writable: the note must not imply the sandbox lets it write nothing (F5).
+	if !strings.Contains(res.Content, "hit the plan sandbox limit (writable: /tmp; network: off)") {
 		t.Fatalf("content %q", res.Content)
+	}
+}
+
+// TestBashSandboxNoteListsEveryWritablePath checks the note names the whole set
+// the sandbox allows writing to: the working directory, /tmp and, in proxy mode,
+// the torno Go module cache (F5).
+func TestBashSandboxNoteListsEveryWritablePath(t *testing.T) {
+	tests := []struct {
+		name string
+		sb   *SandboxInfo
+		want string
+	}{
+		{
+			name: "edit with the scratch directory",
+			sb:   &SandboxInfo{Profile: "edit", Writable: []string{"/repo", "/tmp"}},
+			want: "hit the edit sandbox limit (writable: /repo, /tmp; network: off)",
+		},
+		{
+			name: "proxy mode adds the module cache",
+			sb: &SandboxInfo{Profile: "edit", Proxy: true,
+				Writable: []string{"/repo", "/tmp", "/home/u/.cache/torno/gomod"}},
+			want: "hit the edit sandbox limit (writable: /repo, /tmp, /home/u/.cache/torno/gomod; network: through the allowlist proxy)",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			b := NewBash(t.TempDir(), sandboxShell{res: shell.Result{Output: "Read-only file system", ExitCode: 1}})
+			b.Sandbox = tt.sb
+			res, err := b.Run(context.Background(), json.RawMessage(`{"command":"x"}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(res.Content, tt.want) {
+				t.Fatalf("content %q, want %q", res.Content, tt.want)
+			}
+		})
 	}
 }

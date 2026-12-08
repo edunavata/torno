@@ -677,7 +677,9 @@ func withScratch(sh shell.Shell, cwd string, addDirs []string) (shell.Shell, *sc
 // with no direct network: its own network namespace, with no way out or only
 // the egress proxy (D-060, D-061), which egress turns on. plan never gets it
 // (no network, D-030). The returned info is nil for a Local shell, which has no
-// sandbox to explain. The `torno sandbox` subcommand keeps a writable root and
+// sandbox to explain; for a bubblewrap one it names the paths a command can
+// really write to, so the sandbox note never tells the model its writable set is
+// smaller than it is. The `torno sandbox` subcommand keeps a writable root and
 // does not use this.
 func wireSandbox(sh shell.Shell, mode permission.Mode, root string, sandboxNetwork bool, egress *netproxy.Allow) (shell.Shell, bool, *builtin.SandboxInfo) {
 	b, ok := sh.(shell.Bwrap)
@@ -690,10 +692,37 @@ func wireSandbox(sh shell.Shell, mode permission.Mode, root string, sandboxNetwo
 		b.Egress = egress
 	}
 	info := &builtin.SandboxInfo{Profile: string(mode), Network: sandboxNetwork, Proxy: b.Egress != nil}
+	// The writable set the note names: the working directory except in plan,
+	// where the root is mounted read-only, and /tmp in every profile. /tmp is
+	// writable because withScratch binds the session scratch directory there and,
+	// without one, the sandbox mounts a private tmpfs. Proxy mode adds the
+	// module cache it binds writable (D-066).
 	if mode != permission.ModePlan {
-		info.Writable = []string{root}
+		info.Writable = append(info.Writable, root)
+	}
+	info.Writable = append(info.Writable, sandboxTmp)
+	if b.Egress != nil {
+		if cache := sandboxModCache(); cache != "" {
+			info.Writable = append(info.Writable, cache)
+		}
 	}
 	return b, !sandboxNetwork, info
+}
+
+// sandboxTmp is /tmp as the sandbox sees it: the session scratch directory when
+// the run has one, else a private tmpfs. Both are writable.
+const sandboxTmp = "/tmp"
+
+// sandboxModCache is the host path of the torno Go module cache that the egress
+// proxy mode binds writable at its own path (D-066), or "" when the user cache
+// directory is unknown. internal/shell owns that path and creates it; this is
+// only the copy the sandbox note names, so keep the two in step.
+func sandboxModCache() string {
+	base, err := os.UserCacheDir()
+	if err != nil || !filepath.IsAbs(base) {
+		return ""
+	}
+	return filepath.Join(base, "torno", "gomod")
 }
 
 // goRootSettable is implemented by the Linux bash sandbox: it takes the
