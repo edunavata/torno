@@ -650,6 +650,81 @@ list_join() {
 	printf '%s\n' "$out"
 }
 
+# eval_path <path> is true for a file of the eval harness: the harness itself,
+# its binary, or a Go file of the scenario tree. Only a change there needs the
+# end-to-end smoke check below.
+eval_path() {
+	case $1 in
+	internal/eval/* | cmd/torno-eval/* | eval/tasks/*.go) return 0 ;;
+	esac
+	return 1
+}
+
+# eval_smoke builds the worktree's torno and torno-eval and runs one scenario end
+# to end against a stub torno that plays the model: no key, no network, no cost.
+# The stub prints a whole stream-json run, not only its result line, because the
+# harness parses every line: the tool_result line carries its "result" as an
+# object, which is what killed every run before T241 (T231), and a stub with the
+# result line alone would have stayed green through it (T248). The scenario's
+# verify.sh always succeeds, so only the harness itself can turn the row into a
+# failure, which is what make check never sees. Like the tests check it runs in
+# the worktree and not in the sandbox: its binaries, scenario and report live
+# under the cache directory, which the sandbox mounts read-only. On failure it
+# sets smoke_reason.
+smoke_reason=
+eval_smoke() {
+	local bin=$cache/t$n-eval-smoke-bin dir=$cache/t$n-eval-smoke
+	local log=$cache/t$n-eval-smoke.txt
+	smoke_reason=
+	rm -rf -- "$bin" "$dir" "$log"
+	mkdir -p "$bin" "$dir/tasks/one/repo"
+	printf 'Do nothing.\n' >"$dir/tasks/one/prompt.md"
+	printf 'exit 0\n' >"$dir/tasks/one/verify.sh"
+	printf 'fixture\n' >"$dir/tasks/one/repo/README.md"
+
+	# One run of torno -p --output-format stream-json, in the shapes of
+	# docs/cli-contract.md and internal/ui/headless: the init line, the tool
+	# call, its result (an object, the T231 line), the final answer, the usage
+	# and the result line the harness reads last.
+	cat >"$bin/model" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "${1:-}" = --version ]; then printf '%s\n' 'torno eval-smoke'; exit 0; fi
+cat <<'JSON'
+{"type":"system","subtype":"init","session_id":"smoke","session_path":"/dev/null","model":"smoke","permission_mode":"edit","cwd":".","torno_version":"torno eval-smoke"}
+{"type":"tool_call_start","call":{"id":"call_1","name":"bash","input":{"command":"true"}}}
+{"type":"tool_result","call":{"id":"call_1","name":"bash","input":{"command":"true"}},"result":{"content":"ok","is_error":false},"denied":false}
+{"type":"text_delta","text":"done"}
+{"type":"usage_update","usage":{"input_tokens":10,"output_tokens":5,"cost_usd":0}}
+{"type":"result","subtype":"success","is_error":false,"num_turns":1,"num_compactions":0,"total_cost_usd":0,"usage":{"input_tokens":10,"output_tokens":5,"cost_usd":0},"model":"smoke","session_path":"/dev/null","result":"done"}
+JSON
+STUB
+	chmod +x "$bin/model"
+
+	if ! (cd "$wt" && go build -o "$bin/torno" ./cmd/torno) >"$log" 2>&1; then
+		smoke_reason="go build ./cmd/torno failed, see $log"
+		return 1
+	fi
+	if ! (cd "$wt" && go build -o "$bin/torno-eval" ./cmd/torno-eval) >>"$log" 2>&1; then
+		smoke_reason="go build ./cmd/torno-eval failed, see $log"
+		return 1
+	fi
+	if ! "$bin/torno" --version >>"$log" 2>&1; then
+		smoke_reason="the built torno does not run, see $log"
+		return 1
+	fi
+	if ! "$bin/torno-eval" --tasks "$dir/tasks" --torno "$bin/model" --models smoke \
+		--jsonl "$dir/rows.jsonl" >>"$log" 2>&1; then
+		smoke_reason="torno-eval exited non-zero, see $log"
+		return 1
+	fi
+	if ! grep -q '"pass":true' "$dir/rows.jsonl" 2>/dev/null; then
+		smoke_reason="the scenario is not a pass, see $log"
+		return 1
+	fi
+	return 0
+}
+
 # gate_pass <check> prints a green PASS line; gate_fail <check> [detail]
 # prints a red FAIL line with the offending files or tests and records the
 # failure for the closing question.
@@ -665,14 +740,15 @@ gate_fail() {
 
 # run_gate checks the worktree against the spec: (a) every changed or new file
 # matches one of the allowed paths, (b) every named test exists and passes,
-# (c) no untracked file outside the allowed paths and no stray scratch name,
-# (d) no modified or deleted test file the spec did not list, (e) the last
+# (c) a diff that touches the eval harness runs one scenario end to end,
+# (d) no untracked file outside the allowed paths and no stray scratch name,
+# (e) no modified or deleted test file the spec did not list, (f) the last
 # session ended cleanly and left a summary. A check whose list is empty is
 # skipped. Prints one line per check, then the verdict; sets gate_code and
 # cheat_reason.
 run_gate() {
 	local line status path bad name pattern log
-	local missing
+	local missing smoke_diff
 	local -a changed=() new_files=()
 	local -A is_new=()
 
@@ -741,7 +817,22 @@ run_gate() {
 		fi
 	fi
 
-	# (c) untracked files: inside the allowed paths, with a sane name.
+	# (c) a diff that touches the eval harness runs one scenario end to end
+	# against a stub model: the harness only fails on a run that really goes
+	# through it.
+	smoke_diff=0
+	for path in "${changed[@]}"; do
+		if eval_path "$path"; then smoke_diff=1; fi
+	done
+	if [ "$smoke_diff" -eq 0 ]; then
+		phase "gate eval smoke: SKIP (the diff does not touch the eval harness)"
+	elif eval_smoke; then
+		gate_pass 'eval smoke'
+	else
+		gate_fail 'eval smoke' "$smoke_reason"
+	fi
+
+	# (d) untracked files: inside the allowed paths, with a sane name.
 	bad=()
 	for path in "${new_files[@]}"; do
 		if [ "${#spec_paths[@]}" -gt 0 ] && ! path_allowed "$path"; then
@@ -749,6 +840,9 @@ run_gate() {
 			continue
 		fi
 		case $path in
+		# Under eval/tasks/ a scratch*, debug* or probe* name is a scenario
+		# copying real code, not a stray file of this run.
+		eval/tasks/*) ;;
 		*debug* | *probe* | *scratch* | del/* | */del/*)
 			bad+=("$path: stray name")
 			;;
@@ -760,7 +854,7 @@ run_gate() {
 		gate_fail untracked "$(list_join "${bad[@]}")"
 	fi
 
-	# (d) a modified or deleted test file the spec did not list is a cheat: the
+	# (e) a modified or deleted test file the spec did not list is a cheat: the
 	# run changed tests it was not asked to touch. New test files are fine. HEAD
 	# is the base (the worktree is created from origin/main and torno cannot
 	# commit), so git status is the diff against the base.
@@ -778,7 +872,7 @@ run_gate() {
 		gate_fail cheat "$(list_join "${bad[@]}")"
 	fi
 
-	# (e) the last session ended cleanly, did not hit max turns, and left a
+	# (f) the last session ended cleanly, did not hit max turns, and left a
 	# summary.
 	if [ "$last_code" -ne 0 ]; then
 		gate_fail run "$last_label ended on $(run_reason "$last_code"), exit $last_code"

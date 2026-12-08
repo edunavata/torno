@@ -11,6 +11,8 @@ package scripts_test
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -25,6 +27,8 @@ import (
 	"testing"
 	"time"
 	"unsafe"
+
+	"github.com/edunavata/torno/internal/eval"
 )
 
 // fakeTorno is the TORNO_BIN the script runs: it counts its invocations, logs
@@ -123,6 +127,101 @@ case "${1:-} ${2:-}" in
 *) exit 1 ;;
 esac
 `
+
+// fakeSmokeGo is the go on PATH of the eval smoke tests: "build -o PATH PKG"
+// writes a stub for that package instead of compiling it, and anything else
+// fails. The stub of ./cmd/torno answers --version; the one of ./cmd/torno-eval
+// writes FAKE_GO_ROW, a passing row by default, to the file its --jsonl names,
+// so the smoke check sees the row a test asked for. FAKE_GO_STDERR makes it
+// print that line, and FAKE_GO_EXIT makes it exit with that code and write no
+// row at all, which is what a harness that cannot parse the stream does (T231).
+// FAKE_GO_LOG records its arguments.
+const fakeSmokeGo = `#!/usr/bin/env bash
+set -euo pipefail
+
+if [ -n "${FAKE_GO_LOG:-}" ]; then
+	printf '%s\n' "$*" >>"$FAKE_GO_LOG"
+fi
+if [ "${1:-}" != build ]; then
+	echo "fake go: only build is faked: $*" >&2
+	exit 1
+fi
+
+shift
+out=
+pkg=
+while [ "$#" -gt 0 ]; do
+	case $1 in
+	-o)
+		out=${2:-}
+		shift 2
+		;;
+	*)
+		pkg=$1
+		shift
+		;;
+	esac
+done
+if [ -z "$out" ] || [ -z "$pkg" ]; then
+	echo "fake go: build needs -o PATH PKG" >&2
+	exit 1
+fi
+mkdir -p "$(dirname "$out")"
+case $pkg in
+./cmd/torno)
+	cat >"$out" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' 'torno eval-smoke'
+STUB
+	;;
+./cmd/torno-eval)
+	cat >"$out" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+jsonl=
+while [ "$#" -gt 0 ]; do
+	case $1 in
+	--jsonl)
+		jsonl=${2:-}
+		shift 2
+		;;
+	*)
+		shift
+		;;
+	esac
+done
+if [ -z "$jsonl" ]; then
+	echo "fake torno-eval: no --jsonl" >&2
+	exit 1
+fi
+if [ -n "${FAKE_GO_STDERR:-}" ]; then
+	printf '%s\n' "$FAKE_GO_STDERR" >&2
+fi
+if [ -n "${FAKE_GO_EXIT:-}" ]; then
+	exit "$FAKE_GO_EXIT"
+fi
+mkdir -p "$(dirname "$jsonl")"
+if [ -n "${FAKE_GO_ROW:-}" ]; then
+	printf '%s\n' "$FAKE_GO_ROW"
+else
+	printf '%s\n' '{"scenario":"one","model":"smoke","pass":true}'
+fi >"$jsonl"
+STUB
+	;;
+*)
+	echo "fake go: unexpected package: $pkg" >&2
+	exit 1
+	;;
+esac
+chmod +x "$out"
+`
+
+// writeFakeSmokeGo puts the fake go first in the PATH of the fixture, next to
+// the fake torno and gh.
+func writeFakeSmokeGo(t *testing.T, f *fixture) {
+	t.Helper()
+	writeFile(t, filepath.Join(filepath.Dir(f.bin), "go"), fakeSmokeGo, 0o755)
+}
 
 // fixture is the temp world the scripts run in.
 type fixture struct {
@@ -678,25 +777,253 @@ func TestRunTaskUntracked(t *testing.T) {
 		t.Errorf("report does not list the new file under changes: \n%s", report)
 	}
 
+	// A path under eval/tasks/ is a scenario copying real code, so scratch*,
+	// debug* and probe* are legitimate names there, unlike everywhere else
+	// (T248). git status prints a path without its leading "./", so the run that
+	// wrote "./scratch.go" reaches the check as "scratch.go" and stays stray.
 	for _, tt := range []struct {
-		file  string
+		name  string
+		touch string
 		stray bool
 	}{
-		{"tmpl.go", false},
-		{"debug.go", true},
-		{"scratch.txt", true},
+		{"a plain file is no stray name", "tmpl.go", false},
+		{"a debug file is a stray name", "debug.go", true},
+		{"a bare scratch name is a stray name", "./scratch.go", true},
+		{"a scratch name under eval/tasks is a scenario copy",
+			"eval/tasks/dev/x/repo/internal/scratch/scratch.go", false},
 	} {
-		t.Run(tt.file, func(t *testing.T) {
+		t.Run(tt.name, func(t *testing.T) {
 			f := newFixture(t)
-			_, stderr, code := f.runTask(t, runRequest{task: 94, slug: "stray"}, "", "FAKE_TORNO_TOUCH="+tt.file)
+			// The eval/tasks path also triggers the eval smoke check.
+			writeFakeSmokeGo(t, f)
+			_, stderr, code := f.runTask(t, runRequest{task: 94, slug: "stray"}, "",
+				"FAKE_TORNO_TOUCH="+tt.touch)
+			shown := strings.TrimPrefix(tt.touch, "./")
 			if code != 0 && !tt.stray {
 				t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
 			}
-			isStray := strings.Contains(stderr, "gate untracked: FAIL ("+tt.file+": stray name)")
+			isStray := strings.Contains(stderr, "gate untracked: FAIL ("+shown+": stray name)")
 			if isStray != tt.stray {
-				t.Errorf("stray name = %v, want %v for %s:\n%s", isStray, tt.stray, tt.file, stderr)
+				t.Errorf("stray name = %v, want %v for %s:\n%s", isStray, tt.stray, tt.touch, stderr)
+			}
+			if strings.HasPrefix(tt.touch, "eval/tasks/") {
+				// The same path triggered the eval smoke check, which the fake
+				// go answers with a pass: the skipped stray rule is not a
+				// failed gate of another check.
+				if want := "run-task: gate eval smoke: PASS"; !strings.Contains(stderr, want) {
+					t.Errorf("stderr does not contain %q:\n%s", want, stderr)
+				}
 			}
 		})
+	}
+}
+
+// TestRunTaskEvalSmoke checks the eval smoke check of the gate (T248): a diff
+// that touches the eval harness builds the worktree's torno and torno-eval and
+// runs one scenario end to end against a stub torno that plays the model, while
+// a diff elsewhere builds nothing, and a harness that fails — a row that is not
+// a pass, or one that exits non-zero because it cannot parse the stream — fails
+// the gate with the eval smoke reason.
+func TestRunTaskEvalSmoke(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a diff touching internal/eval runs the smoke check", func(t *testing.T) {
+		f := newFixture(t)
+		writeFakeSmokeGo(t, f)
+		log := filepath.Join(f.base, "go-args.txt")
+		_, stderr, code := f.runTask(t, runRequest{task: 79, slug: "eval-smoke"}, "",
+			"FAKE_TORNO_TOUCH=internal/eval/eval.go", "FAKE_GO_LOG="+log)
+		if code != 0 {
+			t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
+		}
+		for _, want := range []string{
+			"run-task: gate eval smoke: PASS",
+			"run-task: gate: PASS",
+		} {
+			if !strings.Contains(stderr, want) {
+				t.Errorf("stderr does not contain %q:\n%s", want, stderr)
+			}
+		}
+		got := readLines(t, log)
+		if len(got) != 2 {
+			t.Fatalf("go ran %d times, want 2 (torno and torno-eval):\n%v", len(got), got)
+		}
+		for i, pkg := range []string{"./cmd/torno", "./cmd/torno-eval"} {
+			if !strings.HasSuffix(got[i], pkg) {
+				t.Errorf("go build %d = %q, want it to build %s", i+1, got[i], pkg)
+			}
+		}
+	})
+
+	t.Run("a diff elsewhere skips the smoke check", func(t *testing.T) {
+		f := newFixture(t)
+		writeFakeSmokeGo(t, f)
+		log := filepath.Join(f.base, "go-args.txt")
+		_, stderr, code := f.runTask(t, runRequest{task: 80, slug: "no-eval-smoke"}, "",
+			"FAKE_TORNO_TOUCH=internal/agent/agent.go", "FAKE_GO_LOG="+log)
+		if code != 0 {
+			t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
+		}
+		want := "run-task: gate eval smoke: SKIP (the diff does not touch the eval harness)"
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr does not contain %q:\n%s", want, stderr)
+		}
+		if lines := readLines(t, log); len(lines) != 0 {
+			t.Errorf("a diff that does not touch the eval harness still built %v", lines)
+		}
+	})
+
+	t.Run("a scenario that is not a pass fails the gate", func(t *testing.T) {
+		f := newFixture(t)
+		writeFakeSmokeGo(t, f)
+		log := filepath.Join(f.base, "go-args.txt")
+		_, stderr, code := f.runTask(t, runRequest{task: 81, slug: "eval-smoke-fail"}, "",
+			"FAKE_TORNO_TOUCH=cmd/torno-eval/main.go", "FAKE_GO_LOG="+log,
+			`FAKE_GO_ROW={"scenario":"one","model":"smoke","pass":false,`+
+				`"fail_reason":"torno_error","error":"parse stream line 3"}`)
+		if code != 0 {
+			t.Fatalf("exit = %d, want 0 (the default answer leaves the worktree); stderr:\n%s", code, stderr)
+		}
+		for _, want := range []string{
+			"run-task: gate eval smoke: FAIL (the scenario is not a pass",
+			"gate FAIL: eval smoke (the scenario is not a pass",
+			"gate FAILED: eval smoke",
+		} {
+			if !strings.Contains(stderr, want) {
+				t.Errorf("stderr does not contain %q:\n%s", want, stderr)
+			}
+		}
+	})
+
+	// T231: torno-eval could not read the stream and every run died on "parse
+	// stream line N". The harness writes no row then, so the smoke step must
+	// fail on its exit code and not only on a row that is not a pass.
+	t.Run("a torno-eval that cannot parse the stream fails the gate", func(t *testing.T) {
+		f := newFixture(t)
+		writeFakeSmokeGo(t, f)
+		_, stderr, code := f.runTask(t, runRequest{task: 82, slug: "eval-smoke-parse"}, "",
+			"FAKE_TORNO_TOUCH=internal/eval/eval.go", "FAKE_GO_EXIT=1",
+			`FAKE_GO_STDERR=torno-eval: /cache/torno-eval: parse stream line 3: invalid character`)
+		if code != 0 {
+			t.Fatalf("exit = %d, want 0 (the default answer leaves the worktree); stderr:\n%s", code, stderr)
+		}
+		for _, want := range []string{
+			"run-task: gate eval smoke: FAIL (torno-eval exited non-zero",
+			"gate FAIL: eval smoke (torno-eval exited non-zero",
+			"gate FAILED: eval smoke",
+		} {
+			if !strings.Contains(stderr, want) {
+				t.Errorf("stderr does not contain %q:\n%s", want, stderr)
+			}
+		}
+	})
+}
+
+// smokeModelStub returns the fake torno the eval smoke check of run-task.sh
+// writes for task n under the cache directory: the stub that plays the model.
+func smokeModelStub(f *fixture, n int) string {
+	return filepath.Join(f.cache, "run-task", fmt.Sprintf("t%d-eval-smoke-bin", n), "model")
+}
+
+// modelStream runs the fake model and returns the stream-json lines it prints.
+func modelStream(t *testing.T, stub string) []string {
+	t.Helper()
+	out, err := exec.Command(bashPath(t), stub, "-p", "smoke", "--output-format", "stream-json").Output()
+	if err != nil {
+		t.Fatalf("running the fake model: %v", err)
+	}
+	var lines []string
+	for _, line := range strings.Split(string(out), "\n") {
+		if s := strings.TrimSpace(line); s != "" {
+			lines = append(lines, s)
+		}
+	}
+	return lines
+}
+
+// brokenModelStub copies the fake model with the closing brace of its
+// tool_result line cut off: a stream line the harness cannot parse, which is
+// what T231 saw.
+func brokenModelStub(t *testing.T, stub string) string {
+	t.Helper()
+	data, err := os.ReadFile(stub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b strings.Builder
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.Contains(line, `"type":"tool_result"`) {
+			line = strings.TrimSuffix(line, "}")
+		}
+		b.WriteString(line + "\n")
+	}
+	path := filepath.Join(t.TempDir(), "model")
+	writeFile(t, path, b.String(), 0o755)
+	return path
+}
+
+// smokeScenario writes a scenario the real harness can run: a repo, a prompt
+// and a verify.sh that always succeeds.
+func smokeScenario(t *testing.T, root string) eval.Scenario {
+	t.Helper()
+	dir := filepath.Join(root, "one")
+	writeFile(t, filepath.Join(dir, "repo", "README.md"), "fixture\n", 0o644)
+	writeFile(t, filepath.Join(dir, "prompt.md"), "Do nothing.\n", 0o644)
+	writeFile(t, filepath.Join(dir, "verify.sh"), "#!/usr/bin/env bash\nset -euo pipefail\nexit 0\n", 0o644)
+	sc, err := eval.Load(root, "one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sc
+}
+
+// TestEvalSmokeStream checks the stream the fake model of the eval smoke check
+// prints (T248): the harness is what reads it, so the test runs the real one.
+// The fake's tool_result line carries its "result" as a JSON object — the line
+// that failed every run before T241 (T231) — and the run passes; the same
+// stream with a line the harness cannot parse fails with "parse stream line",
+// which is the failure the smoke step turns into a gate FAIL.
+func TestEvalSmokeStream(t *testing.T) {
+	t.Parallel()
+	requireTools(t)
+
+	f := newFixture(t)
+	writeFakeSmokeGo(t, f)
+	_, stderr, code := f.runTask(t, runRequest{task: 83, slug: "eval-smoke-stream"}, "",
+		"FAKE_TORNO_TOUCH=internal/eval/eval.go")
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
+	}
+	stub := smokeModelStub(f, 83)
+
+	var results []string
+	for _, line := range modelStream(t, stub) {
+		var ev struct {
+			Type   string          `json:"type"`
+			Result json.RawMessage `json:"result"`
+		}
+		if err := json.Unmarshal([]byte(line), &ev); err != nil {
+			t.Fatalf("the fake model printed a line that is not JSON: %v\n%s", err, line)
+		}
+		if ev.Type == "tool_result" {
+			results = append(results, string(ev.Result))
+		}
+	}
+	if len(results) != 1 || !strings.HasPrefix(results[0], "{") {
+		t.Errorf("the tool_result results = %q, want one JSON object (T231)", results)
+	}
+
+	sc := smokeScenario(t, t.TempDir())
+	if rs := eval.Run(context.Background(), sc, eval.Options{Torno: stub, Models: []string{"smoke"}}); len(rs) != 1 || !rs[0].Pass {
+		t.Fatalf("the real harness on the fake stream = %+v, want one pass", rs)
+	}
+
+	rs := eval.Run(context.Background(), sc, eval.Options{Torno: brokenModelStub(t, stub), Models: []string{"smoke"}})
+	if len(rs) != 1 || rs[0].Pass {
+		t.Fatalf("the real harness on a stream with a broken line = %+v, want a failure", rs)
+	}
+	if want := "parse stream line"; !strings.Contains(rs[0].Error, want) {
+		t.Errorf("Error = %q, want it to mention %q", rs[0].Error, want)
 	}
 }
 

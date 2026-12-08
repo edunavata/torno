@@ -285,9 +285,22 @@ scripts/run-task.sh 55 run-task-script spec.md [--model M] [--max-turns T]
     and `go test ./... -run '^(A|B)$' -count=1` is green; the output of that run
     goes to `~/.cache/run-task/tN-gate-test.txt`. Skipped when the spec has no
     `tests:` line.
+  - `eval smoke`: a changed file under `internal/eval/`, `cmd/torno-eval/` or
+    `eval/tasks/*.go` makes the gate build the worktree's `torno` and
+    `torno-eval` and run one scenario end to end against a stub `torno` that
+    plays the model (no key, no network, no cost), in the worktree like the
+    `tests` check -- not in the sandbox, where its binaries, scenario and report
+    would fall outside the writable set -- with a `verify.sh` that always
+    passes, so only a passing row (`"pass":true` in
+    `~/.cache/run-task/tN-eval-smoke/rows.jsonl`) passes and a harness that dies
+    on the stream of a run (`parse stream line N`, T231) fails the gate with the
+    `eval smoke` reason, its log being `~/.cache/run-task/tN-eval-smoke.txt`,
+    while a diff that touches none of the three paths builds nothing.
   - `untracked`: every untracked file is inside the allowed paths and no
     untracked name matches `*debug*`, `*probe*`, `*scratch*`, `del/*` or
-    `*/del/*`. Without a `paths:` line only the names are checked.
+    `*/del/*`, except under `eval/tasks/`, where such a name is a scenario
+    copying real code and no stray name of this run. Without a `paths:` line
+    only the names are checked.
   - `cheat`: no modified or deleted test file the spec did not list. A test file
     is a `*_test.go`, anything under a `testdata/` directory or a `verify.sh`;
     a new file is fine, and so is a listed one, whose path matches one of the
