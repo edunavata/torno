@@ -130,6 +130,9 @@ func (v *Verbose) event(ev agent.Event) {
 	case agent.Compacted:
 		v.flush()
 		v.line(colorMagenta, "compacted %d -> %d tokens", e.Before, e.After)
+	case agent.Truncated:
+		v.flush()
+		v.line(colorYellow, "truncated, retrying: %d incomplete tool calls dropped", e.Dropped)
 	case agent.TurnEnd:
 		v.flush()
 		color := colorRed

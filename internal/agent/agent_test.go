@@ -186,7 +186,7 @@ func TestLoopBasics(t *testing.T) {
 		wantRan    int
 	}{
 		{"text only", [][]step{{text("hi"), fin("stop")}}, 0, "stop", 2, 0},
-		{"length passes through", [][]step{{text("hi"), fin("length")}}, 0, "length", 2, 0},
+		{"length is retried", [][]step{{text("hi"), fin("length")}, {text("done"), fin("stop")}}, 0, "stop", 4, 0},
 		{"tool then answer", [][]step{
 			{call("c1", "echo", `{}`), fin("tool_calls")},
 			{text("done"), fin("stop")},

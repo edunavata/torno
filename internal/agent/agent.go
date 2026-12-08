@@ -26,6 +26,18 @@ const cancelGrace = 500 * time.Millisecond
 // maxMalformed consecutive malformed tool calls abort the Run.
 const maxMalformed = 3
 
+// maxTruncatedTurns is how many consecutive turns cut off at the output token
+// limit the loop retries before ending the Run as truncated: the first one is
+// recoverable, a model that always overflows must not burn the budget. A turn
+// that is not truncated resets the count.
+const maxTruncatedTurns = 2
+
+// truncatedNote is the message the model gets after a turn hit the output token
+// limit. The cut turn was not executed, so the model must send the work again in
+// smaller pieces instead of repeating the same oversized response.
+const truncatedNote = "Your last response was cut off at the output token limit, so it was not executed. " +
+	"Write large files in smaller pieces: write the first part, then add the rest with edit; keep each response short."
+
 // MaxLoopStreak is how many identical consecutive tool failures end the Run:
 // the same tool, with the same arguments, returning the same error.
 const MaxLoopStreak = 3
@@ -367,6 +379,7 @@ func (a *Agent) loop(ctx context.Context, input string, emit func(Event)) {
 	}
 	emit(TurnStart{})
 	malformed := 0
+	truncations := 0
 	var loop loopTracker
 	var denied deniedTracker
 	var note budgetNote
@@ -421,13 +434,26 @@ func (a *Agent) loop(ctx context.Context, input string, emit func(Event)) {
 		// that one attempt, not the sum of the retries the call may have paid for.
 		a.tracker.Observe(resp.last, a.history)
 		emit(UsageUpdate{resp.usage})
+		// A turn cut off at the output token limit is recoverable: the partial
+		// text stays in the history, a call whose arguments did not finish is
+		// dropped before the message is persisted (never run, no result owed),
+		// and the model is asked to send the work again in smaller pieces.
+		truncated := resp.finish == llm.FinishLength
+		dropped := 0
+		if truncated {
+			before := len(resp.msg.ToolCalls)
+			resp.msg.ToolCalls = completeCalls(resp.msg.ToolCalls)
+			dropped = before - len(resp.msg.ToolCalls)
+		} else {
+			truncations = 0
+		}
 		if _, err := a.add(resp.msg); err != nil {
 			emit(Error{err})
 			a.fill(resp.msg.ToolCalls, "not run: session write failed", nil)
 			end(ReasonError)
 			return
 		}
-		if len(resp.msg.ToolCalls) == 0 {
+		if !truncated && len(resp.msg.ToolCalls) == 0 {
 			if resp.finish == "" {
 				resp.finish = llm.FinishStop
 			}
@@ -443,6 +469,22 @@ func (a *Agent) loop(ctx context.Context, input string, emit func(Event)) {
 		if reason := a.runTools(ctx, resp.msg.ToolCalls, &malformed, &loop, &denied, &note, &counts, emit); reason != "" {
 			end(reason)
 			return
+		}
+		if truncated {
+			// Complete calls of the turn ran; the rest of the work is the model's
+			// to send again. The second consecutive truncation is fatal: the Run
+			// ends as it did before this recovery existed.
+			truncations++
+			if truncations >= maxTruncatedTurns {
+				end(llm.FinishLength)
+				return
+			}
+			emit(Truncated{Dropped: dropped})
+			if _, err := a.add(llm.Message{Role: llm.RoleUser, Content: truncatedNote}); err != nil {
+				emit(Error{err})
+				end(ReasonError)
+				return
+			}
 		}
 	}
 	end(ReasonMaxTurns)
@@ -612,6 +654,19 @@ func (a *Agent) runTools(ctx context.Context, calls []llm.ToolCall, malformed *i
 		return ReasonCancelled
 	}
 	return ""
+}
+
+// completeCalls returns the calls whose arguments are valid JSON. A turn cut off
+// at the output token limit can carry a call the model never finished writing:
+// its arguments are not JSON, so it must never run and no result is owed for it.
+func completeCalls(calls []llm.ToolCall) []llm.ToolCall {
+	var out []llm.ToolCall
+	for _, c := range calls {
+		if !c.Malformed {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 // fill gives every call an error result. Persistence errors are ignored: the

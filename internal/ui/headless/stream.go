@@ -42,6 +42,8 @@ func writeEvent(w io.Writer, ev agent.Event) error {
 		m = map[string]any{"type": "usage_update", "usage": e.Usage}
 	case agent.Compacted:
 		m = map[string]any{"type": "compacted", "before": e.Before, "after": e.After}
+	case agent.Truncated:
+		m = map[string]any{"type": "truncated", "dropped": e.Dropped}
 	case agent.Retry:
 		m = map[string]any{
 			"type": "retry", "attempt": e.Attempt, "wait_ms": e.Wait.Milliseconds(),

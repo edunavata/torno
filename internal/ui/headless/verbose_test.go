@@ -57,6 +57,26 @@ func TestVerboseWritesStderrOnly(t *testing.T) {
 	}
 }
 
+// TestVerboseTruncated checks the line a truncation prints: the loop retried the
+// turn instead of ending the run.
+func TestVerboseTruncated(t *testing.T) {
+	var stderr bytes.Buffer
+	run := events(
+		agent.Truncated{Dropped: 2},
+		agent.TurnEnd{Reason: "stop"},
+	)
+	if code := Run(context.Background(), &bytes.Buffer{}, nil, FormatText,
+		NewVerbose(&stderr, false), run, "p", testInit); code != ExitOK {
+		t.Fatalf("exit = %d, want %d", code, ExitOK)
+	}
+	got := stderr.String()
+	for _, want := range []string{"truncated, retrying", "2 incomplete tool calls dropped"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("stderr = %q, want %q", got, want)
+		}
+	}
+}
+
 // TestVerboseNoColorWhenNotTTY checks that the escape sequences appear only
 // when the writer was declared a terminal.
 func TestVerboseNoColorWhenNotTTY(t *testing.T) {

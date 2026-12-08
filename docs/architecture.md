@@ -101,6 +101,7 @@ sequenceDiagram
   - 3 consecutive malformed calls: error.
   - 3 identical failures: `loop_detected`.
   - 5 consecutive denials: `denied_streak`.
+  - A turn cut off at the output token limit (`length`) is retried: the partial text stays, a tool call whose arguments did not finish is dropped and never run, the model gets a note to write large files in smaller pieces, and the loop continues. After 2 consecutive truncated turns the run ends with reason `length`; any turn that is not truncated resets the count.
   - The cost budget is checked before each model call.
   - The compaction summary call is not a turn.
 - **Prompt caching:** system prompt and tool specs are byte-stable (no date, cwd or id). The working directory opens the first user message (`agent.WorkspaceNote`). Usage carries cached tokens. The session id is sent for provider-side caching.

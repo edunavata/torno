@@ -242,6 +242,7 @@ Each event is one line `{"type":"<snake_case>", …}`. Types are *stable*; extra
 | `tool_result` | `call`, `result{content,is_error}`, `denied` |
 | `usage_update` | `usage` (as in the result) |
 | `compacted` | `before`, `after` (estimated tokens) |
+| `truncated` | `dropped` (tool calls dropped because their arguments did not finish) |
 | `retry` | `attempt`, `wait_ms`, `discarded`, `error` |
 | `model_fallback` | `from`, `to`, `from_price`, `to_price` (USD per 1M output), `discarded`, `error` |
 | `permission_request` | `call`, `reason` |
@@ -249,6 +250,8 @@ Each event is one line `{"type":"<snake_case>", …}`. Types are *stable*; extra
 | `result` | the result object; always last |
 
 If `discarded` is true, the consumer drops the deltas received since the last `tool_result`, `retry` or `model_fallback`.
+
+`truncated` means a turn hit the output token limit and the loop continues instead of ending: the partial text stays, every tool call whose arguments did not finish is dropped (never run), and the model is asked to send the work again in smaller pieces. After 2 consecutive truncated turns the run ends as before, with reason `length` (exit 1), and no `truncated` event is written for that last turn.
 
 ## Session files (unstable format, stable location)
 

@@ -80,6 +80,13 @@ type (
 		Before int
 		After  int
 	}
+	// Truncated means the turn hit the output token limit. Dropped counts the
+	// tool calls whose arguments did not finish, which were never run; the
+	// partial assistant text stays in the history and the loop asks the model to
+	// send the work again in smaller pieces. It is emitted only when the loop
+	// continues: the truncation that reaches the cap ends the Run with
+	// TurnEnd{Reason: llm.FinishLength} instead.
+	Truncated struct{ Dropped int }
 	// TurnEnd closes a Run; it is always the last event. Usage is the sum over the
 	// Run. Metrics is what the Run counted about itself; the zero value is a Run
 	// that waited, called and retried nothing.
@@ -102,5 +109,6 @@ func (Retry) isEvent()             {}
 func (ModelFallback) isEvent()     {}
 func (UsageUpdate) isEvent()       {}
 func (Compacted) isEvent()         {}
+func (Truncated) isEvent()         {}
 func (TurnEnd) isEvent()           {}
 func (Error) isEvent()             {}

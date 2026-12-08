@@ -961,6 +961,10 @@ func TestStreamJSONEventFields(t *testing.T) {
 			ev:   agent.PermissionRequest{Call: call, Reason: "needs approval", Reply: reply},
 			typ:  "permission_request", want: map[string]any{"reason": "needs approval"},
 		},
+		{
+			name: "truncated carries the dropped calls", ev: agent.Truncated{Dropped: 2},
+			typ: "truncated", want: map[string]any{"dropped": float64(2)},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
