@@ -114,7 +114,7 @@ const subCompare = "compare"
 // compareOptions is the parsed command line of the compare subcommand.
 type compareOptions struct {
 	A, B string              // the two result files
-	Opt  eval.CompareOptions // metric, bootstrap resamples and seed
+	Opt  eval.CompareOptions // metric, subset, bootstrap resamples and seed
 	JSON bool                // --json: one object instead of the table
 }
 
@@ -155,6 +155,7 @@ func parseCompare(args []string, errw io.Writer) (compareOptions, error) {
 	fs.Usage = func() {}
 	var (
 		metric = fs.String("metric", eval.MetricPass, "")
+		subset = fs.String("subset", "", "")
 		boot   = fs.Int("boot", eval.DefaultCompareBoot, "")
 		seed   = fs.Int64("seed", eval.DefaultCompareSeed, "")
 		asJSON = fs.Bool("json", false, "")
@@ -181,10 +182,14 @@ func parseCompare(args []string, errw io.Writer) (compareOptions, error) {
 		return compareOptions{}, badUsage(errw,
 			fmt.Errorf("compare needs two result files, got %d", len(files)))
 	}
+	scenarios, knownSubset := tasks.Subsets[*subset]
 	switch {
 	case *metric != eval.MetricPass && *metric != eval.MetricCost:
 		return compareOptions{}, badUsage(errw,
 			fmt.Errorf("invalid --metric %q: must be %s or %s", *metric, eval.MetricPass, eval.MetricCost))
+	case *subset != "" && !knownSubset:
+		return compareOptions{}, badUsage(errw,
+			fmt.Errorf("invalid --subset %q: must be %s", *subset, strings.Join(subsetNames(), ", ")))
 	case *boot < 1:
 		return compareOptions{}, badUsage(errw, fmt.Errorf("invalid --boot %d: must be >= 1", *boot))
 	case *seed < 0:
@@ -192,9 +197,22 @@ func parseCompare(args []string, errw io.Writer) (compareOptions, error) {
 	}
 	return compareOptions{
 		A: files[0], B: files[1],
-		Opt:  eval.CompareOptions{Metric: *metric, Boot: *boot, Seed: *seed},
+		Opt: eval.CompareOptions{
+			Metric: *metric, Boot: *boot, Seed: *seed,
+			Subset: *subset, Scenarios: scenarios,
+		},
 		JSON: *asJSON,
 	}, nil
+}
+
+// subsetNames lists the --subset values, in name order, for the usage error.
+func subsetNames() []string {
+	names := make([]string, 0, len(tasks.Subsets))
+	for name := range tasks.Subsets {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names
 }
 
 // job is one scenario against one model: the unit of work of a harness run.
@@ -733,9 +751,16 @@ B - A, with a 95%% interval from a clustered bootstrap — the scenarios are
 resampled with replacement and then the repetitions within each chosen
 scenario — seeded so that the same seed prints the same interval.
 
+A comparison can be restricted to a target subset of eval/tasks with --subset
+NAME (the measured-improvement subsets: edges or turns, T250): only the
+scenarios of that subset are compared, and the report opens with a line naming
+it.
+
 Flags:
   --metric M           metric of the paired effect and the verdict: %s (pass
                        rate) or %s (cost per passed run) (default: %s)
+  --subset NAME        compare only the scenarios of the named target subset
+                       of eval/tasks: edges or turns (T250)
   --boot N             bootstrap resamples (default: %d)
   --seed N             seed of the bootstrap, printed (default: %d)
   --json               print one JSON object with every number instead of the

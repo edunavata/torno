@@ -108,6 +108,13 @@ type CompareOptions struct {
 	// Seed seeds the bootstrap. 0 is a valid seed; the command line defaults
 	// to DefaultCompareSeed.
 	Seed int64
+	// Subset names the scenario subset the comparison is restricted to, as
+	// its report says; empty means the comparison is over every scenario of
+	// the two files.
+	Subset string
+	// Scenarios restricts the comparison to these scenario names: a row of
+	// any other scenario takes no part in it. Empty means every scenario.
+	Scenarios []string
 }
 
 // ArmStats summarises one arm. A value the data does not define is NaN: the
@@ -171,6 +178,9 @@ type Compare struct {
 	Metric string
 	Boot   int
 	Seed   int64
+	// Subset names the scenario subset the comparison is restricted to, empty
+	// when it is over every scenario of the two files.
+	Subset string
 	A, B   ArmStats
 	// OnlyA and OnlyB are the scenarios present in one file only, in name
 	// order. They are listed in the output and left out of the paired
@@ -232,10 +242,17 @@ func CompareArms(a, b Arm, opt CompareOptions) (Compare, error) {
 	if b.Label == "" {
 		b.Label = "B"
 	}
+	// A subset restricts the comparison: the rows of every other scenario are
+	// left out of both arms, so they are neither paired nor listed as only in
+	// one file (T250).
+	if len(opt.Scenarios) > 0 {
+		a.Rows = filterRows(a.Rows, opt.Scenarios)
+		b.Rows = filterRows(b.Rows, opt.Scenarios)
+	}
 
 	aBy, bBy := groupRows(a.Rows), groupRows(b.Rows)
 	c := Compare{
-		Metric: metric, Boot: boot, Seed: opt.Seed,
+		Metric: metric, Boot: boot, Seed: opt.Seed, Subset: opt.Subset,
 		A: armStats(a.Label, a.File, aBy),
 		B: armStats(b.Label, b.File, bBy),
 	}
@@ -280,6 +297,21 @@ type scenarioRows struct {
 	rows   []Result
 	passes int
 	cost   float64
+}
+
+// filterRows keeps the rows whose scenario is one of names, in their order.
+func filterRows(rows []Result, names []string) []Result {
+	keep := make(map[string]bool, len(names))
+	for _, name := range names {
+		keep[name] = true
+	}
+	out := make([]Result, 0, len(rows))
+	for _, r := range rows {
+		if keep[r.Scenario] {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // groupRows groups the rows of one arm by scenario, in name order when iterated
@@ -623,9 +655,13 @@ func binomialCoefficient(n, k int) float64 {
 // WriteCompare writes the human report of a comparison: one row per paired
 // scenario, the per-arm summary, the scenarios only one file holds, the paired
 // effect and the cost ratio with their intervals, the sign test, the number of
-// flaky scenarios and the verdict.
+// flaky scenarios and the verdict. A comparison restricted to a subset opens
+// with the line that names it.
 func WriteCompare(w io.Writer, c Compare) error {
 	var buf bytes.Buffer
+	if c.Subset != "" {
+		fmt.Fprintf(&buf, "torno-eval compare: subset %s\n", c.Subset)
+	}
 	fmt.Fprintf(&buf, "torno-eval compare: metric %s, bootstrap %d, seed %d\n", c.Metric, c.Boot, c.Seed)
 	fmt.Fprintf(&buf, "A: %s\nB: %s\n\n", c.A.File, c.B.File)
 

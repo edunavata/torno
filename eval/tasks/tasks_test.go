@@ -85,6 +85,26 @@ func TestSmokeNamesExist(t *testing.T) {
 	}
 }
 
+// TestSubsetsNamesExist checks that every name of every target subset is a
+// scenario of Names, so a subset can never list a scenario that does not exist
+// (T250).
+func TestSubsetsNamesExist(t *testing.T) {
+	known := make(map[string]bool, len(Names))
+	for _, name := range Names {
+		known[name] = true
+	}
+	for subset, names := range Subsets {
+		if len(names) == 0 {
+			t.Errorf("Subsets[%q] is empty", subset)
+		}
+		for _, name := range names {
+			if !known[name] {
+				t.Errorf("Subsets[%q] holds %q, which is not in Names", subset, name)
+			}
+		}
+	}
+}
+
 // checkDir fails when p is missing or holds no files.
 func checkDir(t *testing.T, p string) {
 	t.Helper()

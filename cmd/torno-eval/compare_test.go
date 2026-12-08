@@ -8,10 +8,12 @@ import (
 	"io"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/edunavata/torno/eval/tasks"
 	"github.com/edunavata/torno/internal/eval"
 )
 
@@ -89,6 +91,17 @@ func TestCompareParseFlags(t *testing.T) {
 				Opt: eval.CompareOptions{Metric: eval.MetricPass, Boot: eval.DefaultCompareBoot, Seed: 0},
 			},
 		},
+		{
+			"subset",
+			[]string{"a.jsonl", "b.jsonl", "--subset", "turns"},
+			compareOptions{
+				A: "a.jsonl", B: "b.jsonl",
+				Opt: eval.CompareOptions{
+					Metric: eval.MetricPass, Boot: eval.DefaultCompareBoot, Seed: eval.DefaultCompareSeed,
+					Subset: "turns", Scenarios: tasks.Subsets["turns"],
+				},
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -116,6 +129,7 @@ func TestCompareUsageErrors(t *testing.T) {
 		{"one file", []string{"a.jsonl"}, "torno-eval: compare needs two result files, got 1\n"},
 		{"three files", []string{"a.jsonl", "b.jsonl", "c.jsonl"}, "torno-eval: compare needs two result files, got 3\n"},
 		{"bad metric", []string{"a", "b", "--metric", "speed"}, `torno-eval: invalid --metric "speed": must be pass or cost` + "\n"},
+		{"unknown subset", []string{"a", "b", "--subset", "nope"}, `torno-eval: invalid --subset "nope": must be edges, turns` + "\n"},
 		{"zero boot", []string{"a", "b", "--boot", "0"}, "torno-eval: invalid --boot 0: must be >= 1\n"},
 		{"negative seed", []string{"a", "b", "--seed", "-1"}, "torno-eval: invalid --seed -1: must be >= 0\n"},
 		{"unknown flag", []string{"a", "b", "--nope"}, "torno-eval: unknown flag: --nope\n"},
@@ -157,7 +171,7 @@ func TestCompareHelp(t *testing.T) {
 	}
 	for _, want := range []string{
 		"torno-eval compare", "usage:", "torno-eval compare A.jsonl B.jsonl",
-		"--metric M", "--boot N", "--seed N", "--json", "-h, --help",
+		"--metric M", "--subset NAME", "--boot N", "--seed N", "--json", "-h, --help",
 		"(default: pass)", "(default: 2000)", "(default: 1)", "Exit codes:",
 		"64   usage error", eval.VerdictDifference, eval.VerdictNone,
 		eval.VerdictNoPaired, eval.VerdictUndefinedCI,
@@ -235,6 +249,92 @@ func TestCompareReadError(t *testing.T) {
 	if !strings.HasPrefix(stderr.String(), "torno-eval: open "+missing) {
 		t.Errorf("stderr = %q, want it to name the file", stderr.String())
 	}
+}
+
+// TestCompareSubset checks the --subset flag end to end: the comparison keeps
+// only the scenarios of the named subset and names it in the report, in the
+// table and in the JSON object alike (T250).
+func TestCompareSubset(t *testing.T) {
+	turns := tasks.Subsets["turns"]
+	if len(turns) == 0 {
+		t.Fatal("the turns subset is empty")
+	}
+	inside := turns[0]
+	outside := outsideSubset(t, turns)
+	dir := t.TempDir()
+	rows := func(pass bool, scenario string) []eval.Result {
+		return []eval.Result{{Scenario: scenario, Pass: pass, Turns: 2}}
+	}
+	aPath := compareFile(t, dir, "a.jsonl",
+		append(rows(false, inside), rows(false, outside)...)...)
+	bPath := compareFile(t, dir, "b.jsonl",
+		append(rows(true, inside), rows(true, outside)...)...)
+
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"compare", aPath, bPath, "--subset", "turns"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("run(compare --subset) = %d, want 0 (stderr %q)", code, stderr.String())
+	}
+	out := stdout.String()
+	if !strings.Contains(out, "torno-eval compare: subset turns\n") {
+		t.Errorf("report does not name the subset:\n%s", out)
+	}
+	if !strings.Contains(out, "paired: 1 scenario") {
+		t.Errorf("report does not pair exactly the subset:\n%s", out)
+	}
+	if !strings.Contains(out, inside) {
+		t.Errorf("report lacks the scenario of the subset %q:\n%s", inside, out)
+	}
+	if strings.Contains(out, outside) {
+		t.Errorf("report holds the scenario outside the subset %q:\n%s", outside, out)
+	}
+	if stderr.Len() != 0 {
+		t.Errorf("stderr = %q, want it empty", stderr.String())
+	}
+
+	stdout.Reset()
+	if code := run([]string{"compare", aPath, bPath, "--subset", "turns", "--json"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("run(compare --json --subset) = %d, want 0 (stderr %q)", code, stderr.String())
+	}
+	var obj struct {
+		Paired    int `json:"paired"`
+		Scenarios []struct {
+			Scenario string `json:"scenario"`
+		} `json:"scenarios"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &obj); err != nil {
+		t.Fatalf("--json did not print one object: %v (%q)", err, stdout.String())
+	}
+	if obj.Paired != 1 || len(obj.Scenarios) != 1 || obj.Scenarios[0].Scenario != inside {
+		t.Errorf("JSON = %+v, want only %q paired", obj, inside)
+	}
+
+	// Without the flag the same files are what they were: both scenarios.
+	stdout.Reset()
+	if code := run([]string{"compare", aPath, bPath}, &stdout, &stderr); code != 0 {
+		t.Fatalf("run(compare) = %d, want 0 (stderr %q)", code, stderr.String())
+	}
+	out = stdout.String()
+	if strings.Contains(out, "compare: subset") {
+		t.Errorf("report names a subset it was not given:\n%s", out)
+	}
+	for _, name := range []string{inside, outside} {
+		if !strings.Contains(out, name) {
+			t.Errorf("report lacks %q without --subset:\n%s", name, out)
+		}
+	}
+}
+
+// outsideSubset returns a scenario of tasks.Names that is not in the subset,
+// so a test can check that the comparison leaves it out.
+func outsideSubset(t *testing.T, subset []string) string {
+	t.Helper()
+	for _, name := range tasks.Names {
+		if !slices.Contains(subset, name) {
+			return name
+		}
+	}
+	t.Fatal("every scenario is in the subset")
+	return ""
 }
 
 // TestCompareParseHelp checks that -h is reported as flag.ErrHelp, not as a

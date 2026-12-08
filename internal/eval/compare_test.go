@@ -792,3 +792,61 @@ func TestCompareCostEffectFreeArm(t *testing.T) {
 		t.Errorf("effect = %v, CI [%v, %v], want 0.05 and [0.05, 0.05]", c.Effect, c.EffectLo, c.EffectHi)
 	}
 }
+
+// TestCompareSubsetRestricts checks that the Scenarios option keeps only those
+// scenarios: a scenario outside the subset takes no part in the arm summary,
+// the pairing or the only-in-one-file lists, and the report names the subset
+// (T250).
+func TestCompareSubsetRestricts(t *testing.T) {
+	opt := CompareOptions{Subset: "turns", Scenarios: []string{"s1"}, Boot: 10}
+	aSpec := map[string][]repRun{"s1": fail(2), "s2": fail(2)}
+	bSpec := map[string][]repRun{"s1": pass(2), "s2": pass(2), "s3": pass(2)}
+	c := compare(t, aSpec, bSpec, opt)
+
+	if c.Subset != "turns" {
+		t.Errorf("subset = %q, want turns", c.Subset)
+	}
+	if len(c.Paired) != 1 || c.Paired[0].Scenario != "s1" {
+		t.Errorf("paired = %v, want only s1", c.Paired)
+	}
+	if len(c.OnlyA) != 0 || len(c.OnlyB) != 0 {
+		t.Errorf("only in A = %v, only in B = %v, want none: s2 and s3 are outside the subset", c.OnlyA, c.OnlyB)
+	}
+	if c.A.Scenarios != 1 || c.A.Runs != 2 || c.B.Runs != 2 {
+		t.Errorf("arm A = %d scenarios, %d runs; arm B = %d runs, want 1, 2 and 2",
+			c.A.Scenarios, c.A.Runs, c.B.Runs)
+	}
+
+	var buf bytes.Buffer
+	if err := WriteCompare(&buf, c); err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+	if !strings.Contains(out, "torno-eval compare: subset turns\n") {
+		t.Errorf("report does not name the subset:\n%s", out)
+	}
+	if strings.Contains(out, "s2") || strings.Contains(out, "s3") {
+		t.Errorf("report holds a scenario outside the subset:\n%s", out)
+	}
+}
+
+// TestCompareNoSubsetKeepsEveryScenario checks that a comparison without a
+// subset is what it was: every scenario of the two files takes part.
+func TestCompareNoSubsetKeepsEveryScenario(t *testing.T) {
+	aSpec := map[string][]repRun{"s1": fail(2), "s2": fail(2)}
+	bSpec := map[string][]repRun{"s1": pass(2), "s2": pass(2)}
+	c := compare(t, aSpec, bSpec, CompareOptions{Boot: 10})
+	if c.Subset != "" {
+		t.Errorf("subset = %q, want it empty", c.Subset)
+	}
+	if len(c.Paired) != 2 {
+		t.Errorf("paired = %d scenarios, want 2", len(c.Paired))
+	}
+	var buf bytes.Buffer
+	if err := WriteCompare(&buf, c); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(buf.String(), "subset") {
+		t.Errorf("report names a subset it was not given:\n%s", buf.String())
+	}
+}

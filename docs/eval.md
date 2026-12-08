@@ -239,6 +239,12 @@ See the Evaluation section of the [README](../README.md) for the flags and the
 result format. `go test ./eval/tasks/...` runs the layout and fail/pass checks
 from `make check`. While a run is going, `scripts/eval-status.sh -f LOG` summarises the log its stderr was redirected to every 10s: the runs finished and left, and per model the pass and fail counts and the cost.
 
+`torno-eval compare --subset NAME` restricts a comparison to one target subset
+of the scenarios: `turns` (the runs that ended out of turns with their own tests
+green, H2 and the finish tool) and `edges` (the runs that missed an edge case
+the prompt states, H1), both in `eval/tasks.Subsets` and taken from
+`docs/ideas/pilot-failures.md` (T250).
+
 ## Turns after the first green check (T150)
 
 `turns_after_green` is how many assistant messages a run spent after its work

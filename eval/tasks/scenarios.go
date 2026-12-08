@@ -65,6 +65,32 @@ var Names = []string{
 	"wrap-errors",
 }
 
+// Subsets names the target subsets of the measured-improvement hypotheses
+// (T250), from the pilot failure analysis in docs/ideas/pilot-failures.md:
+// "turns" holds the scenarios coder ran out of turns on with its own tests
+// green (H2 and the finish tool), and "edges" the scenarios glm-flash lost by
+// missing an edge case the prompt states (H1). `torno-eval compare --subset
+// NAME` restricts a comparison to one of them; a name here that is not in
+// Names is a bug.
+var Subsets = map[string][]string{
+	"turns": {
+		"toml-subset",
+		"unified-diff",
+		"cron-next",
+	},
+	"edges": {
+		"interval-set",
+		"json-merge-patch",
+		"lsm-merge-iter",
+		"path-router",
+		"rate-limiter",
+		"retry-backoff",
+		"semver-range",
+		"text-wrap",
+		"toml-subset",
+	},
+}
+
 // Smoke lists the scenarios of the smoke and regression tier (R5): the
 // Exercism exercises, public for years and likely seen in training, plus the
 // old easy scenarios and the scenarios the M calibration found not

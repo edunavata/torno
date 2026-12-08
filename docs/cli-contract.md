@@ -150,7 +150,7 @@ torno-eval --version | -V
 ### compare (unstable)
 
 ```
-torno-eval compare A.jsonl B.jsonl [--metric pass|cost] [--boot N] [--seed N] [--json]
+torno-eval compare A.jsonl B.jsonl [--metric pass|cost] [--subset NAME] [--boot N] [--seed N] [--json]
 ```
 
 `A.jsonl` and `B.jsonl` are the result files of two arms run on the same scenarios (two `torno-eval` batches, split by `--arm`). Their scenarios are compared pairwise; flags may follow the two files.
@@ -158,6 +158,7 @@ torno-eval compare A.jsonl B.jsonl [--metric pass|cost] [--boot N] [--seed N] [-
 | flag | value | default | meaning |
 | --- | --- | --- | --- |
 | `--metric` | `pass` \| `cost` | `pass` | metric of the paired effect and of the verdict |
+| `--subset` | `edges` \| `turns` | none | restrict the comparison to the scenarios of one target subset of `eval/tasks` (T250); the report names it in a header line |
 | `--boot` | int ≥ 1 | 2000 | bootstrap resamples |
 | `--seed` | int ≥ 0 | 1 | seed of the bootstrap, printed |
 | `--json` | | off | one JSON object instead of the table |
@@ -169,6 +170,7 @@ torno-eval compare A.jsonl B.jsonl [--metric pass|cost] [--boot N] [--seed N] [-
 - The sign test counts, over the paired scenarios, how many are better in B, better in A and tied (pass rates), with the exact two-sided binomial p over the non-ties (`1` when there is none).
 - The output is a plain table for humans and the summary lines. The last two lines are exactly `flaky scenarios: N` (paired scenarios whose repetitions disagree within an arm) and the verdict: `difference detected` when the effect interval excludes 0, `no difference detected (CI includes 0)` when it includes 0, `inconclusive: no paired scenarios` when the two files share no scenario and `inconclusive: CI undefined` when the paired scenarios define no effect interval.
 - `--json` prints one object instead (one line) with `metric`, `boot`, `seed`, `arms` (label, file, scenarios, reps, runs, passes, pass_rate, pass_k, cost_usd, cost_per_pass, median_turns), `only_a`, `only_b`, `paired`, `scenarios` (one entry per paired scenario, with reps, passes, pass rates, diff, costs and flaky), `effect` and `effect_ci`, `cost_ratio` and `cost_ratio_ci`, `sign` (b_better, a_better, tie, p), `flaky_scenarios` and `verdict`. A number the data does not define is `null`.
+- `--subset` restricts the comparison to the scenarios of one target subset of `eval/tasks` (the measured-improvement hypotheses, T250): `edges` or `turns`. The rows of any other scenario are left out of both arms — neither paired nor listed as only in one file — and the report opens with a line naming the subset. An unknown name is a usage error (64).
 - Exit codes: 0 the analysis ran, 1 a result file could not be read, 64 a usage error.
 
 ## Output streams (stable)
