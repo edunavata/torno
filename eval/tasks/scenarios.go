@@ -24,6 +24,7 @@ var Names = []string{
 	"flag-parser",
 	"heartbeat-race",
 	"implement-clamp",
+	"ini-config-merge",
 	"large-eval-shorten",
 	"large-models-search",
 	"large-verify-reason",
