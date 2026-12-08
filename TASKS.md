@@ -287,7 +287,7 @@ Tasks (one branch and one commit each):
 
 ## Backlog (no milestone)
 
-* T172 UX: live viewer for humans (spinner, thinking, main thread, cost) and readable Markdown, as an external script over stream-json, outside the core; concept in docs/ideas/ux-render.md. Needs Edu's call on scope.
+* [x] T172 UX: live viewer for humans (spinner, thinking, main thread, cost) and readable Markdown, as an external script over stream-json, outside the core; concept in docs/ideas/ux-render.md. Needs Edu's call on scope.
 * [x] T183 cli+config: startup errors that name XDG_STATE_HOME, say max_retries is required, and say an SSE stream was expected; --help lists XDG_CONFIG_HOME/XDG_STATE_HOME; align --add-dir (docs/ideas/agent-feedback.md). N1, torno.
 * [x] T182 netproxy: writable torno-owned module cache in proxy mode (D-066). N2, Sonnet.
 * [x] T186 eval: ini-config-merge scenario. torno.
@@ -301,8 +301,10 @@ Tasks (one branch and one commit each):
 * [x] T195 eval: the three new scenarios (T186-T188) passed 12/12 on coder and glm-flash; make them harder or add harder ones so the eval separates models. N1, torno.
 * [x] T196 cli: run metrics in the result JSON (model_ms, tool_ms, tool calls and errors per tool, retries, fallback, budget note) (D-070). torno.
 * [x] T197 scripts: task metrics as git trailers on the task commit (D-070). torno.
+* [x] T199 docs: run metrics and budget note flow in docs/architecture.md. torno.
+* [x] T200 watch: torno-watch, read-only viewer for sessions and stream-json (covers T172, T173; D-071). torno.
 * T198 tool: `torno-stats`, outside the core: aggregate commit trailers, eval JSONL and sessions into the scoreboard (first try, after fix, escalated) and cost per verified task per model. After a few weeks of trailers. torno.
-* T173 UX: list active evals and run-task sessions and follow one live (tail its session JSONL), same external-script shape as T172; note in docs/ideas/ux-render.md. Needs Edu's call on scope.
+* [x] T173 UX: list active evals and run-task sessions and follow one live (tail its session JSONL), same external-script shape as T172; note in docs/ideas/ux-render.md. Needs Edu's call on scope.
 * [x] T65 choose a mid-tier model: resolved by eval 2026-12-06, no mid tier; coder default, sonnet escalation.
 * T64 free tiers (Groq, OpenCode DeepSeek): moved to the harness backlog (D-042).
 * T170 superseded by milestone N (network egress proxy, D-060, D-061).

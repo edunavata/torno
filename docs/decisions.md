@@ -661,3 +661,16 @@ One entry per decision, in this format:
 - Alternatives: OpenTelemetry export (a dependency; JSON is enough for now); git notes (not pushed by default, easy to lose); a separate metrics database (state outside the repo).
 - Why: pillar 3; data not recorded today cannot be recovered later. Commits before T196 have no trailers.
 - Reversible: yes (fields and trailers are additive).
+
+## D-071 2026-12-08 tooling: torno-watch viewer in Go, outside the core (T200)
+- Context: Edu wanted to follow running evals, tasks and single runs live (T172, T173) without growing torno.
+- Decision: a separate binary `torno-watch` (like torno-eval), Go standard library with plain ANSI, logic in internal/watch that no core package imports; strictly read-only; inputs are the public formats only (session JSONL, stream-json); an active session is one whose flock is held. Only `--json` output is a stable contract.
+- Alternatives: a Python script (needs a Python runtime for a product tool, no types, not in make check); a TUI library such as bubbletea (a new dependency against pillar 4); a web viewer (too much for the need).
+- Why: one more binary in the same family, tested in CI, and a client of torno's own contract, which keeps that contract honest.
+- Reversible: yes.
+
+## D-072 2026-12-08 agent: keep the budget note (T194 eval)
+- Context: A/B at max_turns 12 on the three hard scenarios, 18 runs per arm (coder and glm-flash, three passes).
+- Result: with the note 10/18 passed, without 7/18; glm-flash 5/9 against 2/9, coder 5/9 both; cost per passed run lower with the note (coder $0.034 against $0.036, glm-flash $0.014 against $0.039).
+- Decision: keep it as shipped. The sample is small; recheck in the next larger eval.
+- Reversible: yes.
