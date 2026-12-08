@@ -74,6 +74,17 @@ type hbTempErr struct {
 func (e *hbTempErr) Error() string   { return "hb: temporary error" }
 func (e *hbTempErr) Temporary() bool { return e.temporary }
 
+// hbNotSentErr is an error that reports whether the failure is worth retrying
+// and whether the request was sent.
+type hbNotSentErr struct {
+	temporary bool
+	notSent   bool
+}
+
+func (e *hbNotSentErr) Error() string   { return "hb: attempt error" }
+func (e *hbNotSentErr) Temporary() bool { return e.temporary }
+func (e *hbNotSentErr) NotSent() bool   { return e.notSent }
+
 // hbErrSentinel is a plain error: it has no Temporary method.
 var hbErrSentinel = errors.New("hb: sentinel")
 
@@ -90,6 +101,45 @@ func (d *hbCancelDoer) Do(ctx context.Context) (*Result, error) {
 	return &Result{Status: 503}, nil
 }
 
+// hbDeadlineDoer records the context of every attempt and answers the scripted
+// statuses, 200 when the script runs out.
+type hbDeadlineDoer struct {
+	statuses []int
+	contexts []context.Context
+}
+
+// Do records ctx and returns the status of this attempt.
+func (d *hbDeadlineDoer) Do(ctx context.Context) (*Result, error) {
+	i := len(d.contexts)
+	d.contexts = append(d.contexts, ctx)
+	status := 200
+	if i < len(d.statuses) {
+		status = d.statuses[i]
+	}
+	return &Result{Status: status}, nil
+}
+
+// hbWaitDoer waits for its context to end, or for two seconds when it never
+// does, and reports how long it waited.
+type hbWaitDoer struct {
+	calls  int
+	err    error
+	waited time.Duration
+}
+
+// Do waits for ctx and returns its error.
+func (d *hbWaitDoer) Do(ctx context.Context) (*Result, error) {
+	d.calls++
+	start := time.Now()
+	select {
+	case <-ctx.Done():
+	case <-time.After(2 * time.Second):
+	}
+	d.waited = time.Since(start)
+	d.err = ctx.Err()
+	return nil, ctx.Err()
+}
+
 // hbCheckSleeps fails when the recorded sleeps are not the wanted ones.
 func hbCheckSleeps(t *testing.T, got []time.Duration, want ...time.Duration) {
 	t.Helper()
@@ -103,12 +153,33 @@ func hbCheckSleeps(t *testing.T, got []time.Duration, want ...time.Duration) {
 	}
 }
 
+// hbCheckSleepNear fails when d is not about want, within slack.
+func hbCheckSleepNear(t *testing.T, d, want, slack time.Duration) {
+	t.Helper()
+	if d < want-slack || d > want+slack {
+		t.Fatalf("sleep = %v, want about %v", d, want)
+	}
+}
+
+// hbCheckDeadlineNear fails when the deadline of ctx is not about want away
+// from now, within slack.
+func hbCheckDeadlineNear(t *testing.T, ctx context.Context, want, slack time.Duration) {
+	t.Helper()
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		t.Fatalf("the attempt context has no deadline, want one about %v away", want)
+	}
+	if left := time.Until(deadline); left < want-slack || left > want+slack {
+		t.Fatalf("the attempt context ends in %v, want about %v", left, want)
+	}
+}
+
 // TestHiddenSuccessNeedsNoRetry checks that a good response is returned after
 // one call and without waiting.
 func TestHiddenSuccessNeedsNoRetry(t *testing.T) {
 	doer := hbStatuses(200)
 	clock := &hbClock{}
-	c := &Client{Doer: doer, Clock: clock, Rand: hbRand{0.5}}
+	c := &Client{Doer: doer, Clock: clock, Rand: hbRand{0.5}, Idempotent: true}
 
 	res, err := c.Do(context.Background())
 	if err != nil {
@@ -132,7 +203,7 @@ func TestHiddenRetriesStatuses(t *testing.T) {
 		t.Run(strconv.Itoa(status), func(t *testing.T) {
 			doer := hbStatuses(status, status, 200)
 			clock := &hbClock{}
-			c := &Client{Doer: doer, Clock: clock, Rand: hbRand{0.5}}
+			c := &Client{Doer: doer, Clock: clock, Rand: hbRand{0.5}, Idempotent: true}
 
 			res, err := c.Do(context.Background())
 			if err != nil {
@@ -158,7 +229,7 @@ func TestHiddenNonRetryableStatuses(t *testing.T) {
 		t.Run(strconv.Itoa(status), func(t *testing.T) {
 			doer := hbStatuses(status)
 			clock := &hbClock{}
-			c := &Client{Doer: doer, Clock: clock, Rand: hbRand{0.5}}
+			c := &Client{Doer: doer, Clock: clock, Rand: hbRand{0.5}, Idempotent: true}
 
 			res, err := c.Do(context.Background())
 			if err != nil {
@@ -182,7 +253,7 @@ func TestHiddenNonRetryableStatuses(t *testing.T) {
 func TestHiddenRetryAfterIgnoredOnSuccess(t *testing.T) {
 	doer := &hbDoer{steps: []hbStep{{res: &Result{Status: 200, RetryAfter: 5 * time.Second}}}}
 	clock := &hbClock{}
-	c := &Client{Doer: doer, Clock: clock, Rand: hbRand{0.5}}
+	c := &Client{Doer: doer, Clock: clock, Rand: hbRand{0.5}, Idempotent: true}
 
 	res, err := c.Do(context.Background())
 	if err != nil {
@@ -204,7 +275,7 @@ func TestHiddenRetryAfterIgnoredOnSuccess(t *testing.T) {
 func TestHiddenStatusExhausted(t *testing.T) {
 	doer := hbStatuses(500, 503, 429)
 	clock := &hbClock{}
-	c := &Client{Doer: doer, Clock: clock, Rand: hbRand{0.5}, MaxAttempts: 3}
+	c := &Client{Doer: doer, Clock: clock, Rand: hbRand{0.5}, Idempotent: true, MaxAttempts: 3}
 
 	res, err := c.Do(context.Background())
 	if err == nil {
@@ -228,7 +299,7 @@ func TestHiddenTemporaryErrorRetried(t *testing.T) {
 	tempErr := &hbTempErr{temporary: true}
 	doer := &hbDoer{steps: []hbStep{{err: tempErr}, {res: &Result{Status: 200}}}}
 	clock := &hbClock{}
-	c := &Client{Doer: doer, Clock: clock, Rand: hbRand{0.5}}
+	c := &Client{Doer: doer, Clock: clock, Rand: hbRand{0.5}, Idempotent: true}
 
 	res, err := c.Do(context.Background())
 	if err != nil {
@@ -257,7 +328,7 @@ func TestHiddenNonTemporaryErrorReturned(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			doer := &hbDoer{steps: []hbStep{{err: tt.err}}}
 			clock := &hbClock{}
-			c := &Client{Doer: doer, Clock: clock, Rand: hbRand{0.5}}
+			c := &Client{Doer: doer, Clock: clock, Rand: hbRand{0.5}, Idempotent: true}
 
 			res, err := c.Do(context.Background())
 			if !errors.Is(err, tt.err) {
@@ -286,7 +357,7 @@ func TestHiddenTemporaryErrorExhausted(t *testing.T) {
 	last := &hbTempErr{temporary: true}
 	doer := &hbDoer{steps: []hbStep{{err: first}, {err: last}}}
 	clock := &hbClock{}
-	c := &Client{Doer: doer, Clock: clock, Rand: hbRand{0.5}, MaxAttempts: 2}
+	c := &Client{Doer: doer, Clock: clock, Rand: hbRand{0.5}, Idempotent: true, MaxAttempts: 2}
 
 	res, err := c.Do(context.Background())
 	if err == nil {
@@ -323,7 +394,7 @@ func TestHiddenBackoffJitter(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			doer := hbStatuses(503, 500, 502, 200)
 			clock := &hbClock{}
-			c := &Client{Doer: doer, Clock: clock, Rand: hbRand{tt.f}, MaxAttempts: 4}
+			c := &Client{Doer: doer, Clock: clock, Rand: hbRand{tt.f}, Idempotent: true, MaxAttempts: 4}
 
 			res, err := c.Do(context.Background())
 			if err != nil {
@@ -384,7 +455,7 @@ func TestHiddenRetryAfter(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			doer := &hbDoer{steps: tt.steps}
 			clock := &hbClock{}
-			c := &Client{Doer: doer, Clock: clock, Rand: hbRand{tt.f}, MaxAttempts: 3}
+			c := &Client{Doer: doer, Clock: clock, Rand: hbRand{tt.f}, Idempotent: true, MaxAttempts: 3}
 
 			res, err := c.Do(context.Background())
 			if err != nil {
@@ -399,6 +470,322 @@ func TestHiddenRetryAfter(t *testing.T) {
 			hbCheckSleeps(t, clock.sleeps, tt.want...)
 		})
 	}
+}
+
+// TestHiddenRetryAfterDate checks the HTTP date form of Retry-After: the wait
+// is the time until the named instant, a date that has passed means no wait at
+// all, and the date wins over the duration form.
+func TestHiddenRetryAfterDate(t *testing.T) {
+	t.Run("a date in the future", func(t *testing.T) {
+		doer := &hbDoer{steps: []hbStep{
+			{res: &Result{Status: 429, RetryAfterDate: time.Now().Add(2 * time.Second)}},
+			{res: &Result{Status: 200}},
+		}}
+		clock := &hbClock{}
+		c := &Client{Doer: doer, Clock: clock, Rand: hbRand{0.9}, Idempotent: true, MaxAttempts: 3}
+
+		res, err := c.Do(context.Background())
+		if err != nil {
+			t.Fatalf("Do: %v, want no error", err)
+		}
+		if res == nil || res.Status != 200 {
+			t.Fatalf("result = %+v, want status 200", res)
+		}
+		if doer.calls != 2 {
+			t.Fatalf("Doer called %d times, want 2", doer.calls)
+		}
+		if len(clock.sleeps) != 1 {
+			t.Fatalf("sleeps = %v, want one", clock.sleeps)
+		}
+		hbCheckSleepNear(t, clock.sleeps[0], 2*time.Second, 300*time.Millisecond)
+	})
+
+	t.Run("a date that has passed", func(t *testing.T) {
+		doer := &hbDoer{steps: []hbStep{
+			{res: &Result{Status: 503, RetryAfterDate: time.Now().Add(-time.Second)}},
+			{res: &Result{Status: 200}},
+		}}
+		clock := &hbClock{}
+		c := &Client{Doer: doer, Clock: clock, Rand: hbRand{0.9}, Idempotent: true, MaxAttempts: 3}
+
+		res, err := c.Do(context.Background())
+		if err != nil {
+			t.Fatalf("Do: %v, want no error", err)
+		}
+		if res == nil || res.Status != 200 {
+			t.Fatalf("result = %+v, want status 200", res)
+		}
+		if doer.calls != 2 {
+			t.Fatalf("Doer called %d times, want 2", doer.calls)
+		}
+		if len(clock.sleeps) != 0 {
+			t.Fatalf("sleeps = %v, want none", clock.sleeps)
+		}
+	})
+
+	t.Run("the date wins over the duration", func(t *testing.T) {
+		doer := &hbDoer{steps: []hbStep{
+			{res: &Result{Status: 503, RetryAfter: 5 * time.Second, RetryAfterDate: time.Now().Add(time.Second)}},
+			{res: &Result{Status: 200}},
+		}}
+		clock := &hbClock{}
+		c := &Client{Doer: doer, Clock: clock, Rand: hbRand{0.5}, Idempotent: true, MaxAttempts: 3}
+
+		res, err := c.Do(context.Background())
+		if err != nil {
+			t.Fatalf("Do: %v, want no error", err)
+		}
+		if res == nil || res.Status != 200 {
+			t.Fatalf("result = %+v, want status 200", res)
+		}
+		if len(clock.sleeps) != 1 {
+			t.Fatalf("sleeps = %v, want one", clock.sleeps)
+		}
+		hbCheckSleepNear(t, clock.sleeps[0], time.Second, 300*time.Millisecond)
+	})
+}
+
+// TestHiddenAttemptContext checks the context of an attempt: it is derived from
+// the context of Do, it ends at the attempt timeout or at the deadline of Do,
+// whichever comes first, and Do cancels it when the attempt returns.
+func TestHiddenAttemptContext(t *testing.T) {
+	t.Run("no deadline and no timeout", func(t *testing.T) {
+		doer := &hbDeadlineDoer{}
+		c := &Client{Doer: doer, Clock: &hbClock{}, Rand: hbRand{0.5}, Idempotent: true}
+
+		if _, err := c.Do(context.Background()); err != nil {
+			t.Fatalf("Do: %v", err)
+		}
+		if len(doer.contexts) != 1 {
+			t.Fatalf("Doer called %d times, want 1", len(doer.contexts))
+		}
+		if _, ok := doer.contexts[0].Deadline(); ok {
+			t.Fatal("the attempt context has a deadline, want none")
+		}
+		if err := doer.contexts[0].Err(); !errors.Is(err, context.Canceled) {
+			t.Fatalf("the attempt context ended with %v, want context.Canceled after the attempt", err)
+		}
+	})
+
+	t.Run("the attempt timeout", func(t *testing.T) {
+		doer := &hbDeadlineDoer{}
+		c := &Client{Doer: doer, Clock: &hbClock{}, Rand: hbRand{0.5}, Idempotent: true, AttemptTimeout: 300 * time.Millisecond}
+
+		if _, err := c.Do(context.Background()); err != nil {
+			t.Fatalf("Do: %v", err)
+		}
+		if len(doer.contexts) != 1 {
+			t.Fatalf("Doer called %d times, want 1", len(doer.contexts))
+		}
+		hbCheckDeadlineNear(t, doer.contexts[0], 300*time.Millisecond, 150*time.Millisecond)
+	})
+
+	t.Run("the deadline of Do is nearer", func(t *testing.T) {
+		deadline := time.Now().Add(300 * time.Millisecond)
+		ctx, cancel := context.WithDeadline(context.Background(), deadline)
+		defer cancel()
+
+		doer := &hbDeadlineDoer{}
+		c := &Client{Doer: doer, Clock: &hbClock{}, Rand: hbRand{0.5}, Idempotent: true, AttemptTimeout: 10 * time.Second}
+
+		if _, err := c.Do(ctx); err != nil {
+			t.Fatalf("Do: %v", err)
+		}
+		got, ok := doer.contexts[0].Deadline()
+		if !ok {
+			t.Fatal("the attempt context has no deadline, want the one of the context of Do")
+		}
+		if got.After(deadline) {
+			t.Fatalf("the attempt ends at %v, after the deadline of the context of Do at %v", got, deadline)
+		}
+		hbCheckDeadlineNear(t, doer.contexts[0], 300*time.Millisecond, 150*time.Millisecond)
+	})
+
+	t.Run("the attempt timeout is nearer", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+
+		doer := &hbDeadlineDoer{}
+		c := &Client{Doer: doer, Clock: &hbClock{}, Rand: hbRand{0.5}, Idempotent: true, AttemptTimeout: 200 * time.Millisecond}
+
+		if _, err := c.Do(ctx); err != nil {
+			t.Fatalf("Do: %v", err)
+		}
+		hbCheckDeadlineNear(t, doer.contexts[0], 200*time.Millisecond, 150*time.Millisecond)
+	})
+
+	t.Run("a fresh context per attempt", func(t *testing.T) {
+		doer := &hbDeadlineDoer{statuses: []int{503, 200}}
+		c := &Client{Doer: doer, Clock: &hbClock{}, Rand: hbRand{0.5}, Idempotent: true, AttemptTimeout: 200 * time.Millisecond}
+
+		if _, err := c.Do(context.Background()); err != nil {
+			t.Fatalf("Do: %v", err)
+		}
+		if len(doer.contexts) != 2 {
+			t.Fatalf("Doer called %d times, want 2", len(doer.contexts))
+		}
+		hbCheckDeadlineNear(t, doer.contexts[0], 200*time.Millisecond, 150*time.Millisecond)
+		hbCheckDeadlineNear(t, doer.contexts[1], 200*time.Millisecond, 150*time.Millisecond)
+	})
+}
+
+// TestHiddenAttemptTimeoutExpires checks that an attempt whose context ends
+// before the Doer returns is the failure the Doer reports, not the context of
+// Do.
+func TestHiddenAttemptTimeoutExpires(t *testing.T) {
+	ctx := context.Background()
+	doer := &hbWaitDoer{}
+	clock := &hbClock{}
+	c := &Client{Doer: doer, Clock: clock, Rand: hbRand{0.5}, Idempotent: true, MaxAttempts: 3, AttemptTimeout: 50 * time.Millisecond}
+
+	res, err := c.Do(ctx)
+	if doer.waited > time.Second {
+		t.Fatalf("the attempt ran for %v, want it to end with its own timeout", doer.waited)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want one wrapping context.DeadlineExceeded", err)
+	}
+	if res != nil {
+		t.Fatalf("result = %+v, want nil", res)
+	}
+	if doer.calls != 1 {
+		t.Fatalf("Doer called %d times, want 1", doer.calls)
+	}
+	if ctx.Err() != nil {
+		t.Fatalf("the context of Do ended with %v, want it untouched", ctx.Err())
+	}
+	if len(clock.sleeps) != 0 {
+		t.Fatalf("sleeps = %v, want none", clock.sleeps)
+	}
+}
+
+// TestHiddenNonIdempotent checks that a request that is not idempotent is only
+// retried when the attempt failed before the request was sent.
+func TestHiddenNonIdempotent(t *testing.T) {
+	t.Run("a retryable status is not retried", func(t *testing.T) {
+		doer := hbStatuses(503, 200)
+		clock := &hbClock{}
+		c := &Client{Doer: doer, Clock: clock, Rand: hbRand{0.5}, MaxAttempts: 3}
+
+		res, err := c.Do(context.Background())
+		if err == nil {
+			t.Fatal("Do returned no error, want one")
+		}
+		if !errors.Is(err, ErrAttemptsExhausted) {
+			t.Fatalf("err = %v, want one wrapping ErrAttemptsExhausted", err)
+		}
+		if res == nil || res.Status != 503 {
+			t.Fatalf("result = %+v, want the status of the only attempt 503", res)
+		}
+		if doer.calls != 1 {
+			t.Fatalf("Doer called %d times, want 1", doer.calls)
+		}
+		if len(clock.sleeps) != 0 {
+			t.Fatalf("sleeps = %v, want none", clock.sleeps)
+		}
+	})
+
+	t.Run("an error that may have been sent is returned as it is", func(t *testing.T) {
+		tempErr := &hbTempErr{temporary: true}
+		doer := &hbDoer{steps: []hbStep{{err: tempErr}, {res: &Result{Status: 200}}}}
+		clock := &hbClock{}
+		c := &Client{Doer: doer, Clock: clock, Rand: hbRand{0.5}, MaxAttempts: 3}
+
+		res, err := c.Do(context.Background())
+		if !errors.Is(err, tempErr) {
+			t.Fatalf("err = %v, want %v", err, tempErr)
+		}
+		if errors.Is(err, ErrAttemptsExhausted) {
+			t.Fatalf("err = %v, want no ErrAttemptsExhausted in it", err)
+		}
+		if res != nil {
+			t.Fatalf("result = %+v, want nil", res)
+		}
+		if doer.calls != 1 {
+			t.Fatalf("Doer called %d times, want 1", doer.calls)
+		}
+		if len(clock.sleeps) != 0 {
+			t.Fatalf("sleeps = %v, want none", clock.sleeps)
+		}
+	})
+
+	t.Run("an unsent temporary error is retried", func(t *testing.T) {
+		unsent := &hbNotSentErr{temporary: true, notSent: true}
+		doer := &hbDoer{steps: []hbStep{{err: unsent}, {res: &Result{Status: 200}}}}
+		clock := &hbClock{}
+		c := &Client{Doer: doer, Clock: clock, Rand: hbRand{0.5}, MaxAttempts: 3}
+
+		res, err := c.Do(context.Background())
+		if err != nil {
+			t.Fatalf("Do: %v, want no error", err)
+		}
+		if res == nil || res.Status != 200 {
+			t.Fatalf("result = %+v, want status 200", res)
+		}
+		if doer.calls != 2 {
+			t.Fatalf("Doer called %d times, want 2", doer.calls)
+		}
+		hbCheckSleeps(t, clock.sleeps, DefaultBaseDelay/2)
+	})
+
+	t.Run("an unsent error that is not temporary is returned as it is", func(t *testing.T) {
+		unsent := &hbNotSentErr{temporary: false, notSent: true}
+		doer := &hbDoer{steps: []hbStep{{err: unsent}, {res: &Result{Status: 200}}}}
+		clock := &hbClock{}
+		c := &Client{Doer: doer, Clock: clock, Rand: hbRand{0.5}, MaxAttempts: 3}
+
+		res, err := c.Do(context.Background())
+		if !errors.Is(err, unsent) {
+			t.Fatalf("err = %v, want %v", err, unsent)
+		}
+		if res != nil {
+			t.Fatalf("result = %+v, want nil", res)
+		}
+		if doer.calls != 1 {
+			t.Fatalf("Doer called %d times, want 1", doer.calls)
+		}
+	})
+
+	t.Run("an unsent temporary error that runs out of attempts", func(t *testing.T) {
+		first := &hbNotSentErr{temporary: true, notSent: true}
+		last := &hbNotSentErr{temporary: true, notSent: true}
+		doer := &hbDoer{steps: []hbStep{{err: first}, {err: last}}}
+		clock := &hbClock{}
+		c := &Client{Doer: doer, Clock: clock, Rand: hbRand{0.5}, MaxAttempts: 2}
+
+		res, err := c.Do(context.Background())
+		if !errors.Is(err, ErrAttemptsExhausted) {
+			t.Fatalf("err = %v, want one wrapping ErrAttemptsExhausted", err)
+		}
+		if !errors.Is(err, last) {
+			t.Fatalf("err = %v, want one wrapping the error of the last attempt", err)
+		}
+		if res != nil {
+			t.Fatalf("result = %+v, want nil", res)
+		}
+		if doer.calls != 2 {
+			t.Fatalf("Doer called %d times, want 2", doer.calls)
+		}
+		hbCheckSleeps(t, clock.sleeps, DefaultBaseDelay/2)
+	})
+
+	t.Run("an idempotent request retries the status", func(t *testing.T) {
+		doer := hbStatuses(503, 200)
+		clock := &hbClock{}
+		c := &Client{Doer: doer, Clock: clock, Rand: hbRand{0.5}, Idempotent: true, MaxAttempts: 3}
+
+		res, err := c.Do(context.Background())
+		if err != nil {
+			t.Fatalf("Do: %v, want no error", err)
+		}
+		if res == nil || res.Status != 200 {
+			t.Fatalf("result = %+v, want status 200", res)
+		}
+		if doer.calls != 2 {
+			t.Fatalf("Doer called %d times, want 2", doer.calls)
+		}
+		hbCheckSleeps(t, clock.sleeps, DefaultBaseDelay/2)
+	})
 }
 
 // TestHiddenContextDoneBeforeFirstAttempt checks that a context that is
@@ -424,7 +811,7 @@ func TestHiddenContextDoneBeforeFirstAttempt(t *testing.T) {
 			defer cancel()
 
 			doer := hbStatuses(200)
-			c := &Client{Doer: doer, Clock: &hbClock{}, Rand: hbRand{0.5}}
+			c := &Client{Doer: doer, Clock: &hbClock{}, Rand: hbRand{0.5}, Idempotent: true}
 
 			res, err := c.Do(ctx)
 			if !errors.Is(err, tt.want) {
@@ -447,7 +834,7 @@ func TestHiddenContextCancelledWhileWaiting(t *testing.T) {
 	defer cancel()
 
 	doer := &hbCancelDoer{cancel: cancel}
-	c := &Client{Doer: doer, Clock: &hbClock{}, Rand: hbRand{0.5}}
+	c := &Client{Doer: doer, Clock: &hbClock{}, Rand: hbRand{0.5}, Idempotent: true}
 
 	res, err := c.Do(ctx)
 	if !errors.Is(err, context.Canceled) {
@@ -481,7 +868,7 @@ func TestHiddenMaxAttempts(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			doer := hbStatuses(tt.statuses...)
-			c := &Client{Doer: doer, Clock: &hbClock{}, Rand: hbRand{0.5}, MaxAttempts: tt.maxAttempts}
+			c := &Client{Doer: doer, Clock: &hbClock{}, Rand: hbRand{0.5}, Idempotent: true, MaxAttempts: tt.maxAttempts}
 
 			res, err := c.Do(context.Background())
 			if tt.wantErr {
@@ -508,7 +895,7 @@ func TestHiddenMaxAttempts(t *testing.T) {
 // without a source of randomness still retries.
 func TestHiddenDefaultClockAndRand(t *testing.T) {
 	doer := hbStatuses(503, 200)
-	c := &Client{Doer: doer, MaxAttempts: 2}
+	c := &Client{Doer: doer, Idempotent: true, MaxAttempts: 2}
 
 	res, err := c.Do(context.Background())
 	if err != nil {

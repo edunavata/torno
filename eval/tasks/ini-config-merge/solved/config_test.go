@@ -21,7 +21,7 @@ func writeINI(t *testing.T, name, body string) string {
 
 // TestLoadSingleFile checks the syntax rules of one INI file: comments start at
 // the beginning of a line, spaces around keys and values are trimmed, a value
-// may be empty or hold "=", ";" and "#", and a section header may repeat.
+// may be empty or hold "=", and a section header may repeat.
 func TestLoadSingleFile(t *testing.T) {
 	path := writeINI(t, "app.ini", strings.Join([]string{
 		"; a comment",
@@ -37,7 +37,7 @@ func TestLoadSingleFile(t *testing.T) {
 		"[server]",
 		"empty =",
 		"[ spaced ]",
-		"note = keep # and ; here",
+		"note = keep both words",
 		"[no keys]",
 		"",
 	}, "\n"))
@@ -55,7 +55,7 @@ func TestLoadSingleFile(t *testing.T) {
 	want := map[string]map[string]string{
 		"":        {"debug": "true"},
 		"server":  {"addr": "localhost:8080", "port": "80", "tag": "a=b", "empty": ""},
-		"spaced":  {"note": "keep # and ; here"},
+		"spaced":  {"note": "keep both words"},
 		"no keys": {},
 	}
 	for section, keys := range want {

@@ -1,11 +1,13 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"strconv"
+	"strings"
 
 	"example.com/todo/internal/store"
 )
@@ -21,7 +23,7 @@ const usageText = `usage: todo <command> [flags]
 
 Commands:
   add   add a task (--title TITLE)
-  list  list the tasks
+  list  list the tasks (--json)
   done  mark a task done (ID)
 
 `
@@ -60,18 +62,66 @@ func newFlagSet(name string, stderr io.Writer) *flag.FlagSet {
 	return fs
 }
 
+// parseArgs parses the flags of fs wherever they appear in args and returns the
+// positional arguments. A "--" ends the flags: the arguments after it are
+// positional even when they start with "-".
+func parseArgs(fs *flag.FlagSet, args []string) ([]string, error) {
+	var flagArgs, positional []string
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--":
+			positional = append(positional, args[i+1:]...)
+			return positional, fs.Parse(flagArgs)
+		case len(arg) < 2 || arg[0] != '-':
+			positional = append(positional, arg)
+		default:
+			name, _, hasValue := strings.Cut(arg, "=")
+			f := fs.Lookup(strings.TrimLeft(name, "-"))
+			if f == nil {
+				return nil, fmt.Errorf("flag provided but not defined: %s", name)
+			}
+			flagArgs = append(flagArgs, arg)
+			if hasValue || isBoolFlag(f) {
+				continue
+			}
+			if i+1 >= len(args) {
+				return nil, fmt.Errorf("flag needs an argument: %s", name)
+			}
+			i++
+			flagArgs = append(flagArgs, args[i])
+		}
+	}
+	return positional, fs.Parse(flagArgs)
+}
+
+// isBoolFlag reports whether the flag f takes no value.
+func isBoolFlag(f *flag.Flag) bool {
+	type boolFlag interface{ IsBoolFlag() bool }
+	b, ok := f.Value.(boolFlag)
+	return ok && b.IsBoolFlag()
+}
+
+// usageError writes err and the usage message to stderr and returns the usage
+// exit code.
+func usageError(stderr io.Writer, err error) int {
+	fmt.Fprintf(stderr, "todo: %v\n", err)
+	fmt.Fprint(stderr, usageText)
+	return exitUsage
+}
+
 // runAdd runs the add subcommand: it appends a task with the given title.
 func runAdd(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("todo add", stderr)
 	file := fs.String("file", "todo.txt", "path of the todo file")
 	title := fs.String("title", "", "title of the task to add")
 
-	if err := fs.Parse(args); err != nil {
-		return exitUsage
+	positional, err := parseArgs(fs, args)
+	if err != nil {
+		return usageError(stderr, err)
 	}
-	if fs.NArg() > 0 {
-		fs.Usage()
-		return exitUsage
+	if len(positional) > 0 {
+		return usageError(stderr, errors.New("add takes no arguments"))
 	}
 	return addTask(store.Open(*file), *title, stdout, stderr)
 }
@@ -80,15 +130,16 @@ func runAdd(args []string, stdout, stderr io.Writer) int {
 func runList(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("todo list", stderr)
 	file := fs.String("file", "todo.txt", "path of the todo file")
+	asJSON := fs.Bool("json", false, "print the tasks as JSON")
 
-	if err := fs.Parse(args); err != nil {
-		return exitUsage
+	positional, err := parseArgs(fs, args)
+	if err != nil {
+		return usageError(stderr, err)
 	}
-	if fs.NArg() > 0 {
-		fs.Usage()
-		return exitUsage
+	if len(positional) > 0 {
+		return usageError(stderr, errors.New("list takes no arguments"))
 	}
-	return listTasks(store.Open(*file), stdout, stderr)
+	return listTasks(store.Open(*file), *asJSON, stdout, stderr)
 }
 
 // runDone runs the done subcommand: it marks the task with the given id done.
@@ -96,18 +147,16 @@ func runDone(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("todo done", stderr)
 	file := fs.String("file", "todo.txt", "path of the todo file")
 
-	if err := fs.Parse(args); err != nil {
-		return exitUsage
+	positional, err := parseArgs(fs, args)
+	if err != nil {
+		return usageError(stderr, err)
 	}
-	if fs.NArg() != 1 {
-		fs.Usage()
-		return exitUsage
+	if len(positional) != 1 {
+		return usageError(stderr, errors.New("done takes one task id"))
 	}
-	id, err := strconv.Atoi(fs.Arg(0))
+	id, err := strconv.Atoi(positional[0])
 	if err != nil || id < 1 {
-		fmt.Fprintf(stderr, "todo: invalid task id %q\n", fs.Arg(0))
-		fs.Usage()
-		return exitUsage
+		return usageError(stderr, fmt.Errorf("invalid task id %q", positional[0]))
 	}
 	return markDone(store.Open(*file), id, stdout, stderr)
 }
@@ -127,16 +176,43 @@ func addTask(s *store.Store, title string, stdout, stderr io.Writer) int {
 	return exitOK
 }
 
-// listTasks prints the tasks of the file, one line each, oldest first.
-func listTasks(s *store.Store, stdout, stderr io.Writer) int {
+// listTasks prints the tasks of the file, one line each, oldest first, or as
+// JSON when asJSON is set.
+func listTasks(s *store.Store, asJSON bool, stdout, stderr io.Writer) int {
 	tasks, err := s.Tasks()
 	if err != nil {
 		fmt.Fprintf(stderr, "todo: %v\n", err)
 		return exitError
 	}
+	if asJSON {
+		return writeJSON(tasks, stdout, stderr)
+	}
 	for _, task := range tasks {
 		fmt.Fprintln(stdout, formatTask(task))
 	}
+	return exitOK
+}
+
+// taskJSON is one task as list --json writes it.
+type taskJSON struct {
+	ID    int    `json:"id"`
+	Done  bool   `json:"done"`
+	Title string `json:"title"`
+}
+
+// writeJSON writes the tasks as one line of JSON, an empty array when there is
+// none.
+func writeJSON(tasks []store.Task, stdout, stderr io.Writer) int {
+	out := make([]taskJSON, 0, len(tasks))
+	for _, task := range tasks {
+		out = append(out, taskJSON{ID: task.ID, Done: task.Done, Title: task.Title})
+	}
+	data, err := json.Marshal(out)
+	if err != nil {
+		fmt.Fprintf(stderr, "todo: %v\n", err)
+		return exitError
+	}
+	fmt.Fprintf(stdout, "%s\n", data)
 	return exitOK
 }
 

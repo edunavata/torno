@@ -16,7 +16,7 @@ subcommands, each with its own flag set:
 
 ```
 todo add --file FILE --title TITLE
-todo list [--file FILE]
+todo list [--file FILE] [--json]
 todo done [--file FILE] ID
 ```
 
@@ -38,9 +38,35 @@ Marking a task that is already done succeeds again. The id is the only
 positional argument and follows the flags. When no task has that id, `done`
 writes `todo: no task <id>` on stderr, returns 1 and leaves the file unchanged.
 
-Exit codes:
+## Flags and arguments
 
-- 0 on success, including `list` of an empty file.
+- A flag may come before or after the positional arguments of its subcommand:
+  `todo done 3 --file f` and `todo done --file f 3` are the same call.
+- `--` ends the flag parsing of a subcommand: every argument after it is
+  positional, even when it starts with `-`. So `todo done 3 --file f --` is the
+  same call again, while `todo list --file f -- --json` passes `--json` as a
+  positional argument and is a usage error. At the top level the first argument
+  is always the subcommand, so `todo -- list` is an unknown subcommand.
+
+## list --json
+
+`--json` is a flag of `list` only; `add` and `done` reject it as an unknown
+flag. With it, `list` writes one line on stdout: the tasks as a JSON array of
+objects whose fields are, in this order, `id`, `done` and `title`, exactly as
+`encoding/json` writes a slice of structs, followed by a newline. An empty list
+is `[]`, never `null`. For example:
+
+```
+[{"id":1,"done":false,"title":"Buy milk"},{"id":2,"done":true,"title":"Pay rent"}]
+```
+
+## Exit codes
+
+- 0 on success, including `list` of an empty file and `list --json` of one.
+- 1 on a runtime error: a file that cannot be read, or whose lines are not
+  tasks. The message names the file, goes to stderr and nothing goes to stdout,
+  `list --json` included, which then writes no JSON at all. This applies to all
+  three subcommands.
 - 1 when `done` names a task that is not in the file.
 - 2 for every usage error, with nothing on stdout and an explanation on stderr:
   no subcommand at all, an unknown subcommand, `add` without `--title` or with

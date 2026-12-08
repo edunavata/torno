@@ -33,6 +33,10 @@ type Result struct {
 	// RetryAfter is the Retry-After header of the response as a duration,
 	// zero when the server sent none.
 	RetryAfter time.Duration
+
+	// RetryAfterDate is the Retry-After header of the response as an HTTP
+	// date, the zero time when the server sent none.
+	RetryAfterDate time.Time
 }
 
 // Temporary is an error that knows whether a retry may succeed.
@@ -41,6 +45,15 @@ type Temporary interface {
 
 	// Temporary reports whether the failure is worth retrying.
 	Temporary() bool
+}
+
+// NotSent is an error that knows that the request never reached the server,
+// so sending it again cannot repeat a side effect.
+type NotSent interface {
+	error
+
+	// NotSent reports whether the request was never sent.
+	NotSent() bool
 }
 
 // Clock is the source of time of a Client.
@@ -71,6 +84,16 @@ type Client struct {
 	// MaxAttempts is the number of calls to Doer, the first one included.
 	// Zero or negative means DefaultMaxAttempts.
 	MaxAttempts int
+
+	// AttemptTimeout is the longest one attempt may run. Zero means no
+	// timeout of its own. The attempt never outlives the deadline of the
+	// context of Do.
+	AttemptTimeout time.Duration
+
+	// Idempotent reports whether sending the request again cannot repeat a
+	// side effect. When it is false, Do does not retry an attempt that may
+	// have been sent.
+	Idempotent bool
 }
 
 // Do calls Doer.Do until it succeeds or the failure is not worth retrying.

@@ -94,6 +94,7 @@ func TestHiddenUsageErrors(t *testing.T) {
 		args []string // "{file}" is replaced by the path of a fresh file
 	}{
 		{"no arguments", nil},
+		{"-- before the subcommand", []string{"--", "list", "--file", "{file}"}},
 		{"unknown subcommand", []string{"nope"}},
 		{"unknown subcommand with a flag", []string{"nope", "--file", "{file}"}},
 		{"old flat flags at the top level", []string{"--title", "x"}},
@@ -224,6 +225,165 @@ func TestHiddenDoneUnknownTask(t *testing.T) {
 		t.Fatalf("done 5 = exit %d, want 1", code)
 	}
 	hiddenCheckOutput(t, "1 [ ] Buy milk\n", "list", "--file", file)
+}
+
+// TestHiddenFlagsAfterPositionals checks that the flags of a subcommand may
+// come after its positional arguments.
+func TestHiddenFlagsAfterPositionals(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "todo.txt")
+
+	// The id of done comes before its flags.
+	hiddenCheckOutput(t, "added 1: Buy milk\n", "add", "--file", file, "--title", "Buy milk")
+	hiddenCheckOutput(t, "done 1: Buy milk\n", "done", "1", "--file", file)
+	hiddenCheckOutput(t, "1 [x] Buy milk\n", "list", "--file", file)
+
+	// And before the second one, which proves the file was the one of --file.
+	hiddenCheckOutput(t, "added 2: Pay rent\n", "add", "--file", file, "--title", "Pay rent")
+	hiddenCheckOutput(t, "done 2: Pay rent\n", "done", "--file", file, "2")
+	hiddenCheckOutput(t, "1 [x] Buy milk\n2 [x] Pay rent\n", "list", "--file", file)
+
+	// The flags of add and list may come in any order too.
+	hiddenCheckOutput(t, "added 3: Call the plumber\n", "add", "--title", "Call the plumber", "--file", file)
+	hiddenCheckOutput(t, "added 4: Fix the sink\n", "add", "--file", file, "--title", "Fix the sink")
+	hiddenCheckOutput(t, "1 [x] Buy milk\n2 [x] Pay rent\n3 [ ] Call the plumber\n4 [ ] Fix the sink\n", "list", "--file", file)
+}
+
+// TestHiddenDoubleDash checks that -- ends the flag parsing of a subcommand:
+// every argument after it is positional, even a flag.
+func TestHiddenDoubleDash(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "todo.txt")
+	hiddenCheckOutput(t, "added 1: Buy milk\n", "add", "--file", file, "--title", "Buy milk")
+
+	// A trailing -- changes nothing.
+	hiddenCheckOutput(t, "done 1: Buy milk\n", "done", "--file", file, "1", "--")
+	hiddenCheckOutput(t, "1 [x] Buy milk\n", "list", "--file", file, "--")
+
+	// The id of done may follow the --.
+	hiddenCheckOutput(t, "added 2: Pay rent\n", "add", "--file", file, "--title", "Pay rent")
+	hiddenCheckOutput(t, "done 2: Pay rent\n", "done", "--file", file, "--", "2")
+
+	// After the --, a flag is an ordinary argument.
+	code, stdout, stderr := hiddenRun("list", "--file", file, "--", "--json")
+	if code != 2 {
+		t.Fatalf("list -- --json = exit %d, want 2 (stderr: %q)", code, stderr)
+	}
+	if stdout != "" {
+		t.Fatalf("list -- --json printed %q to stdout, want nothing", stdout)
+	}
+	if stderr == "" {
+		t.Fatal("list -- --json wrote nothing to stderr, want an explanation")
+	}
+
+	// A stray argument after the -- is a usage error, and it is not written
+	// to the file.
+	before, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatalf("read %s: %v", file, err)
+	}
+	code, stdout, stderr = hiddenRun("add", "--file", file, "--title", "Nope", "--", "extra")
+	if code != 2 {
+		t.Fatalf("add -- extra = exit %d, want 2 (stderr: %q)", code, stderr)
+	}
+	if stdout != "" {
+		t.Fatalf("add -- extra printed %q to stdout, want nothing", stdout)
+	}
+	if stderr == "" {
+		t.Fatal("add -- extra wrote nothing to stderr, want an explanation")
+	}
+	after, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatalf("read %s: %v", file, err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatalf("the file holds %q after the usage error, want %q", after, before)
+	}
+}
+
+// TestHiddenListJSON checks the JSON output of list --json: one line, the
+// fields in a stable order, an empty array for an empty list and the escaping
+// of encoding/json.
+func TestHiddenListJSON(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "todo.txt")
+
+	// An empty list is [] and never null.
+	hiddenCheckOutput(t, "[]\n", "list", "--json", "--file", file)
+
+	hiddenCheckOutput(t, "added 1: Buy milk\n", "add", "--file", file, "--title", "Buy milk")
+	hiddenCheckOutput(t, "added 2: Pay rent\n", "add", "--file", file, "--title", "Pay rent")
+	hiddenCheckOutput(t, "done 2: Pay rent\n", "done", "--file", file, "2")
+	hiddenCheckOutput(t,
+		`[{"id":1,"done":false,"title":"Buy milk"},{"id":2,"done":true,"title":"Pay rent"}]`+"\n",
+		"list", "--json", "--file", file)
+
+	// The flag may come after the other one.
+	hiddenCheckOutput(t,
+		`[{"id":1,"done":false,"title":"Buy milk"},{"id":2,"done":true,"title":"Pay rent"}]`+"\n",
+		"list", "--file", file, "--json")
+
+	// A title is escaped like encoding/json escapes a string.
+	hiddenCheckOutput(t, "added 3: a \"b\" \\ c\n", "add", "--file", file, "--title", `a "b" \ c`)
+	hiddenCheckOutput(t,
+		`[{"id":1,"done":false,"title":"Buy milk"},{"id":2,"done":true,"title":"Pay rent"},{"id":3,"done":false,"title":"a \"b\" \\ c"}]`+"\n",
+		"list", "--json", "--file", file)
+}
+
+// TestHiddenRuntimeErrors checks that a file that is not a task list is a
+// runtime error: exit code 1, the message on stderr only, and nothing on
+// stdout, list --json included.
+func TestHiddenRuntimeErrors(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "todo.txt")
+	if err := os.WriteFile(file, []byte("garbage\n"), 0o644); err != nil {
+		t.Fatalf("write %s: %v", file, err)
+	}
+
+	tests := []struct {
+		name string
+		args []string
+	}{
+		{"list", []string{"list", "--file", file}},
+		{"list --json", []string{"list", "--json", "--file", file}},
+		{"add", []string{"add", "--file", file, "--title", "x"}},
+		{"done", []string{"done", "--file", file, "1"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			code, stdout, stderr := hiddenRun(tt.args...)
+			if code != 1 {
+				t.Fatalf("%q = exit %d, want 1 (stderr: %q)", tt.args, code, stderr)
+			}
+			if stdout != "" {
+				t.Fatalf("%q printed %q to stdout, want nothing", tt.args, stdout)
+			}
+			if stderr == "" {
+				t.Fatalf("%q wrote nothing to stderr, want the message", tt.args)
+			}
+			if !strings.Contains(stderr, file) {
+				t.Fatalf("%q wrote %q, want the name of the file %q", tt.args, stderr, file)
+			}
+		})
+	}
+
+	// The file was not changed by the failed add.
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatalf("read %s: %v", file, err)
+	}
+	if string(data) != "garbage\n" {
+		t.Fatalf("the file holds %q, want it untouched", data)
+	}
+
+	// A directory is a runtime error too.
+	code, stdout, stderr := hiddenRun("list", "--file", dir)
+	if code != 1 {
+		t.Fatalf("list of a directory = exit %d, want 1 (stderr: %q)", code, stderr)
+	}
+	if stdout != "" {
+		t.Fatalf("list of a directory printed %q to stdout, want nothing", stdout)
+	}
+	if stderr == "" {
+		t.Fatal("list of a directory wrote nothing to stderr, want the message")
+	}
 }
 EOF
 
