@@ -21,6 +21,7 @@ import (
 	"github.com/edunavata/torno/internal/instructions"
 	"github.com/edunavata/torno/internal/llm/catalog"
 	"github.com/edunavata/torno/internal/llm/openai"
+	"github.com/edunavata/torno/internal/netproxy"
 	"github.com/edunavata/torno/internal/permission"
 	"github.com/edunavata/torno/internal/scratch"
 	"github.com/edunavata/torno/internal/session"
@@ -462,7 +463,17 @@ func build(ctx context.Context, o buildOpts) (*agent.Agent, string, func(), erro
 	if err != nil {
 		return nil, "", nil, fmt.Errorf("config: %w", err)
 	}
-	sh, sandboxed, sandbox := wireSandbox(sh, mode, cwd, cfg.SandboxNetwork)
+	var egress *netproxy.Allow
+	if cfg.NetworkEnabled {
+		egress = &cfg.Network
+	}
+	sh, sandboxed, sandbox := wireSandbox(sh, mode, cwd, cfg.SandboxNetwork, egress)
+	proxied := false
+	if b, ok := sh.(shell.Bwrap); ok {
+		proxied = b.Egress != nil
+	} else if egress != nil {
+		fmt.Fprintln(os.Stderr, "torno: network_allow has no effect: bash runs without the bwrap sandbox, so there is no proxy")
+	}
 	ok := false
 	sh, scr, err := withScratch(sh, cwd, o.addDirs)
 	if err != nil {
@@ -549,6 +560,9 @@ func build(ctx context.Context, o buildOpts) (*agent.Agent, string, func(), erro
 	// permission wiring already resolved (sandboxed), which is what
 	// internal/permission auto-allows a sandboxed bash call with.
 	note := agent.WorkspaceNote(cwd, string(mode), scr != nil, sandboxed, o.addDirs...)
+	if proxied {
+		note += agent.NetworkNote(cfg.NetworkAllow)
+	}
 	a, err := agent.New(tuning(cfg, alias, agent.Config{
 		Before:   permission.Before(checker),
 		Provider: client, Tools: reg, Model: chain[0], Fallbacks: chain[1:], SessionID: sessionID,
@@ -660,16 +674,20 @@ func withScratch(sh shell.Shell, cwd string, addDirs []string) (shell.Shell, *sc
 // describes the sandbox to the bash tool (D-030, D-033). In plan a bubblewrap
 // root is mounted read-only: without it plan would auto-allow bash that writes
 // in the working directory. bash counts as sandboxed only in a bubblewrap shell
-// whose network is off; the returned info is nil for a Local shell, which has no
+// with no direct network: its own network namespace, with no way out or only
+// the egress proxy (D-060, D-061), which egress turns on. plan never gets it
+// (no network, D-030). The returned info is nil for a Local shell, which has no
 // sandbox to explain. The `torno sandbox` subcommand keeps a writable root and
 // does not use this.
-func wireSandbox(sh shell.Shell, mode permission.Mode, root string, sandboxNetwork bool) (shell.Shell, bool, *builtin.SandboxInfo) {
+func wireSandbox(sh shell.Shell, mode permission.Mode, root string, sandboxNetwork bool, egress *netproxy.Allow) (shell.Shell, bool, *builtin.SandboxInfo) {
 	b, ok := sh.(shell.Bwrap)
 	if !ok {
 		return sh, false, nil
 	}
 	if mode == permission.ModePlan {
 		b.ReadOnlyRoot = true
+	} else if !sandboxNetwork {
+		b.Egress = egress
 	}
 	info := &builtin.SandboxInfo{Profile: string(mode), Network: sandboxNetwork}
 	if mode != permission.ModePlan {

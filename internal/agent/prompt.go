@@ -75,6 +75,24 @@ const editNote = "Permission profile: edit. File edits in the working directory 
 const editNoteBashAsks = "Permission profile: edit. File edits in the working directory are allowed (protected paths such as .git/ ask); " +
 	"bash commands other than read-only ones need approval, which a -p run cannot give, so they are denied."
 
+// maxNetworkNote is how many network_allow entries NetworkNote lists.
+const maxNetworkNote = 10
+
+// NetworkNote is the line a run with the egress proxy adds to the workspace
+// note, after the permission line: the network is limited to the allowlisted
+// HTTPS hosts. entries are the network_allow entries as the user wrote them; at
+// most maxNetworkNote are listed. A project file may narrow the list, so the
+// entries are an upper bound; a refused destination gets 403.
+func NetworkNote(entries []string) string {
+	shown := entries[:min(len(entries), maxNetworkNote)]
+	note := "\nNetwork: limited to allowlisted HTTPS hosts through a proxy (HTTPS_PROXY is set); other destinations are refused with 403. Allowed: " +
+		strings.Join(shown, ", ")
+	if n := len(entries) - len(shown); n > 0 {
+		note += fmt.Sprintf(" (and %d more)", n)
+	}
+	return note
+}
+
 // WorkspaceNote is the note that opens the first user message of a session in
 // cwd. It names the working directory and the permission profile, which are
 // per-session data: they must stay out of the system prompt the provider

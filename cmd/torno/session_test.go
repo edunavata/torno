@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -16,6 +17,7 @@ import (
 	"github.com/edunavata/torno/internal/config"
 	"github.com/edunavata/torno/internal/llm"
 	"github.com/edunavata/torno/internal/llm/catalog"
+	"github.com/edunavata/torno/internal/netproxy"
 	"github.com/edunavata/torno/internal/permission"
 	"github.com/edunavata/torno/internal/session"
 	"github.com/edunavata/torno/internal/shell"
@@ -279,7 +281,7 @@ func TestWireSandbox(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			sh, sandboxed, info := wireSandbox(tt.sh, tt.mode, root, tt.network)
+			sh, sandboxed, info := wireSandbox(tt.sh, tt.mode, root, tt.network, nil)
 			if got, _ := sh.(shell.Bwrap); got.ReadOnlyRoot != tt.wantReadOnly {
 				t.Errorf("ReadOnlyRoot = %v, want %v", got.ReadOnlyRoot, tt.wantReadOnly)
 			}
@@ -288,6 +290,67 @@ func TestWireSandbox(t *testing.T) {
 			}
 			if !reflect.DeepEqual(info, tt.wantInfo) {
 				t.Errorf("info = %+v, want %+v", info, tt.wantInfo)
+			}
+		})
+	}
+}
+
+// TestWireSandboxEgress checks every profile in every network mode: the proxy
+// reaches the shell in ask and edit only, never in plan or with sandbox_network;
+// bash counts as sandboxed (so plan and edit auto-allow it) in the no-network
+// and proxy modes, and never with the host network (D-030, D-060).
+func TestWireSandboxEgress(t *testing.T) {
+	root := t.TempDir()
+	reg := tool.NewRegistry()
+	if err := reg.Register(builtin.NewBash(root, shell.Local{})); err != nil {
+		t.Fatal(err)
+	}
+	allow, err := netproxy.ParseAllow([]string{"example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, _ := json.Marshal(map[string]string{"command": "curl https://example.com/"})
+	call := llm.ToolCall{ID: "1", Name: "bash", Input: in}
+	const (
+		none = iota
+		proxy
+		hostNet
+	)
+	tests := []struct {
+		mode      permission.Mode
+		net       int
+		wantProxy bool
+		wantBash  permission.Kind
+	}{
+		{permission.ModePlan, none, false, permission.Allow},
+		{permission.ModePlan, proxy, false, permission.Allow},
+		{permission.ModePlan, hostNet, false, permission.Deny},
+		{permission.ModeAsk, none, false, permission.Ask},
+		{permission.ModeAsk, proxy, true, permission.Ask},
+		{permission.ModeAsk, hostNet, false, permission.Ask},
+		{permission.ModeEdit, none, false, permission.Allow},
+		{permission.ModeEdit, proxy, true, permission.Allow},
+		{permission.ModeEdit, hostNet, false, permission.Ask},
+	}
+	for _, tt := range tests {
+		t.Run(fmt.Sprintf("%s/%d", tt.mode, tt.net), func(t *testing.T) {
+			var egress *netproxy.Allow
+			if tt.net == proxy {
+				egress = &allow
+			}
+			sh, sandboxed, _ := wireSandbox(shell.Bwrap{Root: root}, tt.mode, root, tt.net == hostNet, egress)
+			if got := sh.(shell.Bwrap).Egress != nil; got != tt.wantProxy {
+				t.Errorf("Egress set = %v, want %v", got, tt.wantProxy)
+			}
+			if want := tt.net != hostNet; sandboxed != want {
+				t.Errorf("sandboxed = %v, want %v", sandboxed, want)
+			}
+			c, err := newChecker(reg, root, config.Permissions{}, tt.mode, sandboxed, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := c.Check(call).Kind; got != tt.wantBash {
+				t.Errorf("bash = %v, want %v", got, tt.wantBash)
 			}
 		})
 	}

@@ -24,10 +24,12 @@ max_turns = 50
 
 # network_allow lists the hosts the sandbox may reach through torno's egress
 # proxy; empty or absent (the default) means no network. Entries: host, *.suffix,
-# host:port, or an IP literal; the port defaults to 443. No default domains: every
-# allowed domain is a way for the model to send data out. The proxy refuses local
-# and private addresses whatever the list says. User layer only, and a project
-# file may only narrow the list. Accepted but not used until the proxy is wired.
+# host:port, or an IP literal; the port defaults to 443. HTTPS tunnels only (no
+# plain http, no ssh), with HTTPS_PROXY set inside the sandbox. Active in the ask
+# and edit profiles with the bash sandbox; plan never has network. No default
+# domains: every allowed host can receive whatever the model sends. The proxy
+# refuses local and private addresses whatever the list says. User layer only, and
+# a project file may only narrow the list. Not compatible with sandbox_network.
 # network_allow = ["github.com", "*.githubusercontent.com", "proxy.golang.org"]
 
 [providers.openrouter]

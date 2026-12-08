@@ -279,3 +279,24 @@ func toolsJSON(t *testing.T, r llm.Request) string {
 	}
 	return string(b)
 }
+
+func TestNetworkNote(t *testing.T) {
+	const head = "\nNetwork: limited to allowlisted HTTPS hosts through a proxy (HTTPS_PROXY is set); other destinations are refused with 403. Allowed: "
+	many := []string{"a.com", "b.com", "c.com", "d.com", "e.com", "f.com", "g.com", "h.com", "i.com", "j.com", "k.com", "l.com"}
+	tests := []struct {
+		name    string
+		entries []string
+		want    string
+	}{
+		{"two", []string{"github.com", "*.example.com"}, head + "github.com, *.example.com"},
+		{"ten", many[:10], head + strings.Join(many[:10], ", ")},
+		{"more than ten", many, head + strings.Join(many[:10], ", ") + " (and 2 more)"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := NetworkNote(tt.entries); got != tt.want {
+				t.Errorf("NetworkNote = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
