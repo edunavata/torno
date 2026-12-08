@@ -1,0 +1,11 @@
+paths: eval/tasks/rate-limiter/** eval/tasks/scenarios.go
+T218 eval: new discriminating scenario `rate-limiter` (R4 in docs/ideas/eval-strategy.md; read section 4 and eval/tasks/retry-backoff and eval/tasks/semver-range as references of the target difficulty).
+
+Create eval/tasks/rate-limiter/ with the layout of the other scenarios: repo/ (a small Go module, stdlib only, that builds, with a realistic starting point spread over at least two files), prompt.md (precise rules with examples, every requirement stated, ending with "Keep the module building with `go build ./...` and add no dependencies."), verify.sh (hidden tests written into the module then `go test`), solved/ (reference solution). Add "rate-limiter" to Names in eval/tasks/scenarios.go in alphabetical order.
+
+The scenario: repo/ has a package limit with a naive counter. Task: a token-bucket limiter behind an injectable clock with Allow(), AllowN(n), Reserve(n) returning the delay, Wait(ctx, n) honouring cancellation (return ctx error, tokens not consumed), burst cap, fractional refill rate, SetRate taking effect from the current time without losing accrued tokens, and n > burst rejected with an error. Safe for concurrent use (hidden tests run with -race).
+
+Difficulty target: a strong model needs 20 to 40 tool calls; cheap models should fail some of the stated edge cases. Hidden tests check only stated rules, many edge cases, table-driven.
+Done when: `go test ./eval/tasks/...` (solved passes, repo fails) and `make check` pass.
+
+Follow AGENTS.md. Do not edit TASKS.md or docs/decisions.md. When `make check` passes and the items are covered, write the summary and stop. Finish with one `test(eval): ... (T218)` line.

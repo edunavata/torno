@@ -36,6 +36,7 @@ var Names = []string{
 	"lru-ttl-cache",
 	"multi-file-rename",
 	"provider-json",
+	"rate-limiter",
 	"retry-backoff",
 	"semver-range",
 	"session-lock",
