@@ -208,7 +208,7 @@ is not file contents, first ten calls each.
 - `00dd1ec9` session-lock / minimax/minimax-m3.1-flash: 25 turns after green
   - T16 bash: cd /tmp/torno-eval-1994203241 && for os in aix solaris illumos js plan9 wasip1 freebsd openbsd netbs
   - T17 bash: cd /tmp/torno-eval-1994203241 && grep -rn "func Flock" $(go env GOROOT)/src/syscall/*solaris* 2>/dev
-  - T18 bash: grep -rn "func Flock" -A 12 /home/edu/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.0.linux-amd64/sr
+  - T18 bash: grep -rn "func Flock" -A 12 $GOMODCACHE/golang.org/toolchain@v0.0.1-go1.27.0.linux-amd64/sr
   - T19 write: /tmp/torno-eval-1994203241/lock.go
   - T20 read: /tmp/torno-eval-1994203241/session.go
   - T21 write: /tmp/torno-eval-1994203241/session_lock_test.go

@@ -6,3 +6,6 @@
 .claude/settings.local.json
 .tokensave/
 .vscode/
+.claude/worktrees/
+.torno/
+torno-results/

@@ -1,8 +1,8 @@
 paths: scripts/run-task.sh docs/workflow.md docs/specs/**
-read_paths: /home/edu/code/specs /tmp/claude-1000/s/230605531832/scratchpad
+read_paths: <specs dir> /tmp/claude-1000/s/230605531832/scratchpad
 T193 keep task specs in the repository (Edu, 2026-12-08: specs were being lost; each commit should carry the spec that produced it).
 1. scripts/run-task.sh: after the run and before it offers to commit, copy the spec file into the worktree as docs/specs/t<N>-<slug>.md (N and slug are the script's own arguments) and stage it with the task's changes, so the task commit includes it. Overwrite if it exists. The path gate must not count this file as a violation (add it after the gate, or exempt it explicitly; read the script to choose). Keep the change small and in the script's style.
-2. Import the old specs: copy every file of /home/edu/code/specs/ to docs/specs/legacy/ unchanged, and every /tmp/claude-1000/s/230605531832/scratchpad/t1*.md whose name matches t<digits>.md or t<digits>-fix<digit>.md to docs/specs/ unchanged with the same name.
+2. Import the old specs: copy every file of <specs dir>/ to docs/specs/legacy/ unchanged, and every /tmp/claude-1000/s/230605531832/scratchpad/t1*.md whose name matches t<digits>.md or t<digits>-fix<digit>.md to docs/specs/ unchanged with the same name.
 3. docs/workflow.md: a short section "Task specs": every torno task's spec lives in docs/specs/t<N>-<slug>.md and lands in the task's own commit (run-task.sh does it); fix rounds are appended to the same file under "## Fix rounds"; briefs for other agents (Sonnet) are added by the orchestrator in the task commit the same way; docs/specs/legacy/ holds older specs as they were.
 Done when: `bash -n scripts/run-task.sh` passes, the files are imported, the doc section exists, and `make check` passes.
 Follow AGENTS.md. Do not edit TASKS.md or docs/decisions.md. When `make check` passes and the items are covered, write the summary and stop. Finish with one `chore(scripts): ... (T193)` line.

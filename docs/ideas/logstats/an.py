@@ -3,7 +3,7 @@ import re,statistics as st
 CUT='2026-12-07T01:00:00'
 def grp(t): return 'AFTER' if t>=CUT else 'BEFORE'
 def norm(s):
-    s=re.sub(r'/home/edu/\S+','<path>',s); s=re.sub(r'\d+','N',s); return s[:110]
+    s=re.sub(r'/home/[^/\s]+/\S+','<path>',s); s=re.sub(r'\d+','N',s); return s[:110]
 S={'BEFORE':[], 'AFTER':[]}
 for f,L in rows:
     g=grp(L[0]['time']); d=dict(f=f,id=os.path.basename(f)[:8],cwd=L[0]['data'].get('cwd'),model=L[0]['data'].get('model'),

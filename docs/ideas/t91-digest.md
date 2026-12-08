@@ -1,6 +1,6 @@
 # Session facts: compact pattern digest (T92a)
 
-Source: `docs/ideas/t91-session-facts.md` (deleted 2026-12-07, in git history before that date; 4,398 lines: totals, failure tables, and
+Source: the raw T91 session facts report (deleted 2026-12-07, in git history before that date; 4,398 lines: totals, failure tables, and
 4,000+ lines of per-session incident rows). This file keeps the totals, folds the
 single-occurrence rows into clusters, and names the sessions worth opening.
 
@@ -9,7 +9,7 @@ file; the turn number is the `turn N` field of the incident row. Grepping the ID
 in the source lands on that session.
 
 Clustering method: each `turn | tool | input | reason` row was parsed; paths were
-normalised (`/home/edu/code/torno-*` -> `<wt>`, `/tmp/torno-eval-*` -> `<tmp>`,
+normalised (`/home/<user>/code/torno-*` -> `<wt>`, `/tmp/torno-eval-*` -> `<tmp>`,
 other `/tmp` paths -> `<tmpfile>`); a bash input was cut to its first non-`cd`
 command segment and reduced to `command + first argument` (path arguments ->
 `<arg>`, numbers -> `N`); a read/write/edit/glob input was reduced to
