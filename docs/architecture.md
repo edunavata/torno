@@ -106,10 +106,10 @@ flowchart TD
     count -->|1| apply["replace and write"]
     count -->|"more than 1, replace_all"| apply
     count -->|"more than 1, no replace_all"| multi["error: N matches, add context or replace_all"]
-    count -->|0| style{"matches after retrying in the file's line-ending style?"}
-    style -->|"yes: 1 match, or replace_all"| apply
-    style -->|"yes: more than 1, no replace_all"| multi
-    style -->|no| tolerant{"exactly one whitespace-tolerant region?"}
+    count -->|0| linestyle{"matches after retrying in the file's line-ending style?"}
+    linestyle -->|"yes: 1 match, or replace_all"| apply
+    linestyle -->|"yes: more than 1, no replace_all"| multi
+    linestyle -->|no| tolerant{"exactly one whitespace-tolerant region?"}
     tolerant -->|yes| applyT["replace; the file's indentation is kept"]
     tolerant -->|no| nf["error: not found + note if new_string already occurs + closest lines (ratio >= 0.6)"]
 ```
@@ -187,9 +187,9 @@ flowchart TD
     srv --> list{"host:port in network_allow (user list AND project list)?"}
     list -->|no| denied["403"]
     list -->|yes| resolve["resolve"]
-    resolve --> class{"loopback, link-local/metadata, private, CGNAT, ULA, translated IPv6, host interface?"}
-    class -->|yes| denied
-    class -->|no| dial["dial (the dial hook re-checks the real address)"]
+    resolve --> addrclass{"loopback, link-local/metadata, private, CGNAT, ULA, translated IPv6, host interface?"}
+    addrclass -->|yes| denied
+    addrclass -->|no| dial["dial (the dial hook re-checks the real address)"]
     dial --> tunnel["200, pipe both ways"]
     denied --> note["slog net.deny and one line in the bash tool result"]
 ```
