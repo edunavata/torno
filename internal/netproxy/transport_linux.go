@@ -186,24 +186,37 @@ func Relay(ctx context.Context, fd int, addr string) error {
 	if err != nil || !ap.Addr().IsLoopback() {
 		return fmt.Errorf("netproxy relay: %q is not a loopback IP literal with a port", addr)
 	}
+	l, err := net.Listen("tcp", ap.String())
+	if err != nil {
+		return fmt.Errorf("netproxy relay: %w", err)
+	}
+	return RelayListener(ctx, fd, l)
+}
+
+// RelayListener is Relay with the listener already open, so a caller can know
+// the port is bound before it starts the command. l must listen on a loopback
+// TCP address. It takes ownership of fd and l and closes both on every return.
+func RelayListener(ctx context.Context, fd int, l net.Listener) error {
+	if ta, ok := l.Addr().(*net.TCPAddr); !ok || !ta.IP.IsLoopback() {
+		l.Close()
+		return fmt.Errorf("netproxy relay: listener %v is not a loopback TCP address", l.Addr())
+	}
 	f := os.NewFile(uintptr(fd), "netproxy-sandbox")
 	if f == nil {
+		l.Close()
 		return fmt.Errorf("netproxy relay: bad descriptor %d", fd)
 	}
 	c, err := net.FileConn(f)
 	f.Close()
 	if err != nil {
+		l.Close()
 		return fmt.Errorf("netproxy relay: descriptor %d is not a socket: %w", fd, err)
 	}
 	uc, ok := c.(*net.UnixConn)
 	if !ok {
 		c.Close()
+		l.Close()
 		return fmt.Errorf("netproxy relay: descriptor %d is %T, not a unix socket", fd, c)
-	}
-	l, err := net.Listen("tcp", ap.String())
-	if err != nil {
-		uc.Close()
-		return fmt.Errorf("netproxy relay: %w", err)
 	}
 	return relay(ctx, l, uc)
 }

@@ -6,12 +6,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
+
+	"github.com/edunavata/torno/internal/netproxy"
 )
 
 // protectedPaths are re-bound read-only inside the root. Same list as
@@ -29,6 +33,32 @@ var (
 	resolvConf = "/etc/resolv.conf"
 	runDir     = "/run"
 )
+
+// proxyEnv points the clients of the sandbox at the relay. NO_PROXY is empty:
+// one inherited from the host must not name destinations to reach directly
+// (there is no route anyway, but a clean list keeps the failure the proxy's 403).
+var proxyEnv = func() []string {
+	u := "http://" + netproxy.RelayAddr
+	var env []string
+	for _, n := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"} {
+		env = append(env, n+"="+u)
+	}
+	return append(env, "NO_PROXY=", "no_proxy=")
+}()
+
+// selfExecutable returns the resolved path of the running torno binary, the one
+// bound at sandboxExe in proxy mode. A variable so tests can point it at a
+// built binary: the test binary does not know the __relay subcommand.
+var selfExecutable = func() (string, error) {
+	p, err := os.Executable()
+	if err == nil {
+		p, err = filepath.EvalSymlinks(p)
+	}
+	if err != nil {
+		return "", fmt.Errorf("egress proxy: locate the torno binary: %w", err)
+	}
+	return p, nil
+}
 
 // socketEnv are the variables that name host sockets: stripped inside the sandbox only.
 var socketEnv = []string{"DBUS_SESSION_BUS_ADDRESS", "SSH_AUTH_SOCK", "GPG_AGENT_INFO", "XDG_RUNTIME_DIR", "DISPLAY", "WAYLAND_DISPLAY"}
@@ -96,6 +126,12 @@ type Bwrap struct {
 	GoRoot       string   // resolved GOROOT: its bin directory comes first in PATH
 	ReadOnlyRoot bool     // whether the root is read-only
 
+	// Egress, when not nil, is the proxy mode (D-061): the sandbox has its own
+	// network namespace and the only way out is the egress proxy in this
+	// process, restricted to the destinations Egress allows. It is not Network
+	// (the host network): the two are exclusive and Run refuses both.
+	Egress *netproxy.Allow
+
 	// Scratch is a host directory bound writable at /tmp, so what one command
 	// leaves in /tmp the next one finds. Empty: /tmp is a fresh tmpfs per command.
 	Scratch string
@@ -117,6 +153,9 @@ func (b Bwrap) Run(ctx context.Context, c Cmd) (Result, error) {
 		dir = root
 	} else if dir, err = filepath.EvalSymlinks(dir); err != nil {
 		return Result{}, fmt.Errorf("resolve working directory: %w", err)
+	}
+	if b.Egress != nil && b.Network {
+		return Result{}, errors.New("bash sandbox: the egress proxy and the host network are exclusive")
 	}
 	home, err := bwrapHome()
 	if err != nil {
@@ -158,7 +197,44 @@ func (b Bwrap) Run(ctx context.Context, c Cmd) (Result, error) {
 		return Result{}, err
 	}
 	args = append(args, fs...)
-	args = append(args, "--chdir", dir, "--", "bash", "-c", c.Command)
+	argv := []string{"bash", "-c", c.Command}
+	if b.Egress != nil {
+		exe, err := selfExecutable()
+		if err != nil {
+			return Result{}, err
+		}
+		host, sandbox, err := netproxy.NewSocketpair()
+		if err != nil {
+			return Result{}, fmt.Errorf("egress proxy: %w", err)
+		}
+		// The sandbox end follows the seccomp program in ExtraFiles (fd 3, when
+		// there is a filter), so it is the next descriptor.
+		fd := 3 + len(c.ExtraFiles)
+		c.ExtraFiles = append(c.ExtraFiles, sandbox)
+		pctx, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		srv := netproxy.NewServer(netproxy.NewDialer(*b.Egress))
+		go func() {
+			defer close(done)
+			if err := netproxy.Receive(pctx, host, srv.Serve); err != nil {
+				slog.Warn("egress proxy stopped", "err", err)
+			}
+		}()
+		// However the command ends: end the proxy, wait for its tunnels, then
+		// release our copy of the sandbox end. (Closing it right after the start
+		// would need a hook in Local.Run; cancel ends Receive all the same.)
+		defer func() {
+			cancel()
+			<-done
+			sandbox.Close()
+		}()
+		var bindArgs []string
+		bindArgs, argv = relayArgs(exe, fd, argv)
+		args = append(args, bindArgs...)
+		c.Env = append(c.Env, proxyEnv...)
+	}
+	args = append(args, "--chdir", dir, "--")
+	args = append(args, argv...)
 	quoted := make([]string, len(args))
 	for i, a := range args {
 		quoted[i] = "'" + strings.ReplaceAll(a, "'", `'\''`) + "'"
@@ -176,6 +252,13 @@ func (b Bwrap) Run(ctx context.Context, c Cmd) (Result, error) {
 	strip := append(append(append([]string(nil), b.Strip...), socketEnv...), gitEnv...)
 	strip = append(strip, gitConfigEnv()...)
 	return Local{Strip: strip}.Run(ctx, c)
+}
+
+// relayArgs returns, for the proxy mode, the bwrap argument that binds the torno
+// binary exe read-only at sandboxExe (after the tmpfs over /run), and argv
+// wrapped so that the relay, which gets the inherited descriptor fd, runs it.
+func relayArgs(exe string, fd int, argv []string) (bind, wrapped []string) {
+	return []string{"--ro-bind", exe, sandboxExe}, append([]string{sandboxExe, "__relay", strconv.Itoa(fd)}, argv...)
 }
 
 // hostGoCache returns the host directory of the Go build cache,

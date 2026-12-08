@@ -403,6 +403,20 @@ func TestRelayAddress(t *testing.T) {
 	}
 }
 
+// RelayListener refuses a listener that is not on loopback, and closes it.
+func TestRelayListenerAddress(t *testing.T) {
+	l, err := net.Listen("tcp", "0.0.0.0:0")
+	if err != nil {
+		t.Skipf("no network: %v", err)
+	}
+	if err := RelayListener(context.Background(), -1, l); err == nil || !strings.Contains(err.Error(), "loopback") {
+		t.Fatalf("RelayListener on 0.0.0.0 = %v, want a loopback error", err)
+	}
+	if _, err := l.Accept(); err == nil {
+		t.Fatal("listener left open")
+	}
+}
+
 // Relay (fd number and address) works: it listens where told and ends on ctx.
 func TestRelayFd(t *testing.T) {
 	host, sb := pair(t)

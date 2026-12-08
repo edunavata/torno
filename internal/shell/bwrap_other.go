@@ -5,6 +5,8 @@ package shell
 import (
 	"context"
 	"errors"
+
+	"github.com/edunavata/torno/internal/netproxy"
 )
 
 var errNoSandbox = errors.New("OS sandbox not available on this platform")
@@ -14,6 +16,7 @@ type Bwrap struct {
 	Strip        []string
 	Root         string
 	Network      bool
+	Egress       *netproxy.Allow
 	ReadDirs     []string
 	ReadOnlyRoot bool
 	Scratch      string

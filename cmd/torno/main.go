@@ -46,6 +46,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return modelsCmd(args[1:], stdout, stderr)
 		case "sandbox":
 			return sandboxCmd(args[1:], stdout, stderr)
+		case "__relay": // hidden: the egress proxy relay inside the bash sandbox (D-061)
+			return shell.RunRelay(args[1:], stderr)
 		}
 	}
 	f, err := parseArgs(args)
