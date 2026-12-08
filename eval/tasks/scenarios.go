@@ -27,6 +27,7 @@ var Names = []string{
 	"heartbeat-race",
 	"implement-clamp",
 	"ini-config-merge",
+	"json-merge-patch",
 	"large-eval-shorten",
 	"large-models-search",
 	"large-verify-reason",
