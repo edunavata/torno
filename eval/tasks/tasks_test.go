@@ -68,9 +68,9 @@ const (
 )
 
 // TestHeldoutWellFormed checks the held-out root: it holds the README.md of the
-// protocol and exactly the directories Heldout lists. Heldout is empty until
-// the privacy rule of the D-074 protocol exists, so the root holds no scenario
-// today.
+// protocol and exactly the directories Heldout lists, and each of them has the
+// layout of a scenario: a non-empty prompt.md and verify.sh, and a repo/ and a
+// solved/ with a go.mod each, the solved/ with its SOLVED_FINAL.txt.
 func TestHeldoutWellFormed(t *testing.T) {
 	checkFile(t, filepath.Join(heldoutDir, "README.md"))
 	dirs := scenarioDirs(t, heldoutDir)
@@ -78,6 +78,17 @@ func TestHeldoutWellFormed(t *testing.T) {
 	sort.Strings(want)
 	if !slices.Equal(dirs, want) {
 		t.Fatalf("held-out directories = %v, want %v", dirs, want)
+	}
+	for _, name := range Heldout {
+		t.Run(name, func(t *testing.T) {
+			checkFile(t, filepath.Join(heldoutDir, name, "prompt.md"))
+			checkFile(t, filepath.Join(heldoutDir, name, "verify.sh"))
+			for _, variant := range []string{"repo", "solved"} {
+				checkDir(t, filepath.Join(heldoutDir, name, variant))
+				checkFile(t, filepath.Join(heldoutDir, name, variant, "go.mod"))
+			}
+			checkFile(t, filepath.Join(heldoutDir, name, "solved", solvedFinal))
+		})
 	}
 }
 
@@ -119,32 +130,42 @@ func checkFile(t *testing.T, p string) {
 	}
 }
 
+// solvedFinal is the file of solved/ that holds the final assistant message of
+// the reference run, for the scenarios whose verify.sh reads TORNO_FINAL.
+const solvedFinal = "SOLVED_FINAL.txt"
+
 // TestScenariosSolvedPass checks that the reference solution of every scenario
 // passes its own hidden check.
 func TestScenariosSolvedPass(t *testing.T) {
-	runScenarios(t, "solved", true)
+	runScenarios(t, devDir, Names, "solved", true)
+	runScenarios(t, heldoutDir, Heldout, "solved", true)
 }
 
 // TestScenariosUnsolvedFail checks that the starting code of every scenario
-// fails its own hidden check, so the check is actually testing the task.
+// fails its own hidden check, so the check is actually testing the task. The
+// final message is empty: for an ambiguous scenario that is a run that guessed
+// or never asked.
 func TestScenariosUnsolvedFail(t *testing.T) {
-	runScenarios(t, "repo", false)
+	runScenarios(t, devDir, Names, "repo", false)
+	runScenarios(t, heldoutDir, Heldout, "repo", false)
 }
 
-// runScenarios copies the variant directory of every scenario to a temp
-// directory and runs the scenario's verify.sh there. A variant that is missing
-// fails the test: it is never skipped.
-func runScenarios(t *testing.T, variant string, wantPass bool) {
+// runScenarios copies the variant directory of every scenario of root to a temp
+// directory and runs the scenario's verify.sh there, with TORNO_FINAL naming a
+// file outside the copy: the SOLVED_FINAL.txt of the variant when it has one,
+// else an empty file. A variant that is missing fails the test: it is never
+// skipped.
+func runScenarios(t *testing.T, root string, names []string, variant string, wantPass bool) {
 	t.Helper()
 	bash := bashPath(t)
-	for _, name := range Names {
-		t.Run(name, func(t *testing.T) {
+	for _, name := range names {
+		t.Run(root+"/"+name, func(t *testing.T) {
 			t.Parallel()
-			script, err := filepath.Abs(filepath.Join(devDir, name, "verify.sh"))
+			script, err := filepath.Abs(filepath.Join(root, name, "verify.sh"))
 			if err != nil {
 				t.Fatal(err)
 			}
-			src := filepath.Join(devDir, name, variant)
+			src := filepath.Join(root, name, variant)
 			if _, err := os.Stat(src); err != nil {
 				t.Fatalf("scenario %s has no %s copy: %v", name, variant, err)
 			}
@@ -152,7 +173,17 @@ func runScenarios(t *testing.T, variant string, wantPass bool) {
 			if err := copyTree(src, dir); err != nil {
 				t.Fatalf("copy %s: %v", variant, err)
 			}
-			err = runVerify(t, bash, script, dir)
+			// The final message is not part of the module the model edits.
+			final, err := os.ReadFile(filepath.Join(dir, solvedFinal))
+			if err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			os.Remove(filepath.Join(dir, solvedFinal))
+			finalPath := filepath.Join(t.TempDir(), "final")
+			if err := os.WriteFile(finalPath, final, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			err = runVerify(t, bash, script, dir, finalPath)
 			switch {
 			case wantPass && err != nil:
 				t.Fatalf("verify.sh failed on the %s copy of %s: %v", variant, name, err)
@@ -173,16 +204,16 @@ func bashPath(t *testing.T) string {
 	return bash
 }
 
-// runVerify runs script with dir as the working directory, like the evaluation
-// harness does.
-func runVerify(t *testing.T, bash, script, dir string) error {
+// runVerify runs script with dir as the working directory and TORNO_FINAL set
+// to final, like the evaluation harness does.
+func runVerify(t *testing.T, bash, script, dir, final string) error {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), verifyTimeout)
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, bash, script)
 	cmd.Dir = dir
-	cmd.Env = verifyEnv()
+	cmd.Env = append(verifyEnv(), "TORNO_FINAL="+final)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("%w\n%s", err, out)

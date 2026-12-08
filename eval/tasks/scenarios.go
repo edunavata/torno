@@ -54,9 +54,17 @@ var Names = []string{
 	"wrap-errors",
 }
 
-// Heldout lists the held-out scenarios, under heldout/. Empty until the
-// privacy rule of the D-074 protocol exists; see heldout/README.md.
-var Heldout []string
+// Heldout lists the held-out scenarios, under heldout/: the deliberately
+// ambiguous ones (T231), where the right run stops and says what is missing.
+// Their verify.sh reads the final message of the run from TORNO_FINAL, and their
+// solved/ is repo/ plus the SOLVED_FINAL.txt of a good final message. See
+// heldout/README.md.
+var Heldout = []string{
+	"ambiguous-discount-vs-tests",
+	"ambiguous-frozen-legacy",
+	"ambiguous-missing-quota",
+	"ambiguous-shipping-rules",
+}
 
 // Smoke lists the scenarios of the smoke and regression tier (R5): the
 // Exercism exercises, public for years and likely seen in training, plus the

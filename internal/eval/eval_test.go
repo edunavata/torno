@@ -130,6 +130,32 @@ func TestRunPass(t *testing.T) {
 	}
 }
 
+// TestRunVerifyGetsFinal checks that verify.sh reads the final assistant
+// message of the run from the file TORNO_FINAL names, and that the file lives
+// outside the copy the model edited.
+func TestRunVerifyGetsFinal(t *testing.T) {
+	requireTools(t)
+	sc := writeScenario(t, t.TempDir(), "implement-clamp")
+	logPaths(t)
+	copyLog := filepath.Join(t.TempDir(), "final-copy")
+	t.Setenv("FAKE_FINAL_COPY", copyLog)
+	writeFile(t, filepath.Join(sc.Dir, "verify.sh"), `#!/usr/bin/env bash
+set -euo pipefail
+case "$TORNO_FINAL" in "$PWD"/*) echo "TORNO_FINAL inside the repo copy" >&2; exit 1;; esac
+cp "$TORNO_FINAL" "$FAKE_FINAL_COPY"
+`)
+	line := `{"type":"result","subtype":"success","is_error":false,"result":"blocked: the limit is missing","num_turns":1}` + "\n"
+	bin := fakeTorno(t, stream(line)+"exit 0\n")
+
+	r := Run(context.Background(), sc, Options{Torno: bin})[0]
+	if !r.Pass {
+		t.Fatalf("Pass = false, error %q", r.Error)
+	}
+	if got := strings.Join(readLines(t, copyLog), "\n"); got != "blocked: the limit is missing" {
+		t.Errorf("TORNO_FINAL held %q, want the final message", got)
+	}
+}
+
 // TestRunPassesTornoArgs checks that Options.TornoArgs reaches the torno command
 // line, after the arguments the runner builds itself.
 func TestRunPassesTornoArgs(t *testing.T) {

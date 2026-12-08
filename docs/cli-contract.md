@@ -109,6 +109,7 @@ torno-eval --version | -V
 
 - The queue is every `(scenario, model, rep)` triple, shuffled with `--seed`; `-j` and `--per-model` bound how many runs are in flight, not the order of the queue. The seed is printed on stderr when the run starts and stored in every row, so a batch can be reproduced.
 - `--tier` filters the scenarios found under `--tasks` by name: `smoke` keeps the names the smoke list of `eval/tasks` holds, `discriminating` keeps every other scenario and `all` keeps them all. A root with no scenario of the tier is a setup error (exit 1). The default `--tasks` is the dev root `eval/tasks/dev`; the held-out scenarios of `eval/tasks/heldout` are never a default.
+- `verify.sh` runs in the temp copy of the scenario repository, after a run that ended without an error, with the environment variable `TORNO_FINAL` set to the path of a file that holds the `result` text of the run: its final assistant message, empty when the run reported none. The file is written next to the copy, outside it, and removed after `verify.sh`; a scenario that judges what the model said, not only what it changed, reads it.
 - The report is one JSONL row per run, in queue order, whatever order the runs finish in. Rows are additive: readers must ignore unknown fields.
 - Exit codes are in the Exit codes section below (0, 1, 64, 130).
 

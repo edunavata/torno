@@ -1,0 +1,4 @@
+# Scenario metadata (T239): creation date, tier and canary.
+created = "2026-12-08"
+tier = "discriminating"
+canary = "torno-eval-canary-2bfa7f64-ce83-4819-8bab-11477e25898c"

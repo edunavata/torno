@@ -248,7 +248,7 @@ func runOne(ctx context.Context, sc Scenario, opt Options, model string) Result 
 	}
 
 	verifyCtx, stopVerify := withTimeout(ctx, opt.Timeout)
-	reason, err := runVerify(verifyCtx, sc, dir)
+	reason, err := runVerify(verifyCtx, sc, dir, out.Result)
 	verifyErr := verifyCtx.Err()
 	stopVerify()
 	if err != nil {
@@ -428,6 +428,7 @@ type event struct {
 	Subtype        string    `json:"subtype"`
 	IsError        bool      `json:"is_error"`
 	Error          string    `json:"error"`
+	Result         string    `json:"result"` // the final assistant message
 	NumTurns       int       `json:"num_turns"`
 	NumCompactions int       `json:"num_compactions"`
 	CostUSD        float64   `json:"total_cost_usd"`
@@ -574,16 +575,23 @@ func tornoBin(opt Options) string {
 }
 
 // runVerify runs the scenario's verify.sh in the copy, which exits 0 when the
-// task is done properly. On a failure it returns the error and the short reason
-// for a human.
-func runVerify(ctx context.Context, sc Scenario, dir string) (string, error) {
+// task is done properly. final is the run's final assistant message: it is
+// written to a file next to dir, outside the copy the model edited, and the
+// path is passed in TORNO_FINAL. On a failure it returns the error and the
+// short reason for a human.
+func runVerify(ctx context.Context, sc Scenario, dir, final string) (string, error) {
 	script, err := filepath.Abs(filepath.Join(sc.Dir, "verify.sh"))
 	if err != nil {
 		return "verify.sh: " + err.Error(), fmt.Errorf("verify.sh: %w", err)
 	}
+	finalPath := dir + ".final"
+	if err := os.WriteFile(finalPath, []byte(final), 0o600); err != nil {
+		return "verify.sh: " + err.Error(), fmt.Errorf("verify.sh: write final message: %w", err)
+	}
+	defer os.Remove(finalPath)
 	cmd := exec.CommandContext(ctx, "bash", script)
 	cmd.Dir = dir
-	cmd.Env = verifyEnv()
+	cmd.Env = append(verifyEnv(), "TORNO_FINAL="+finalPath)
 	// As for torno: a grandchild of a killed script must not hold the output
 	// pipe open and keep the harness waiting.
 	cmd.WaitDelay = 2 * time.Second
