@@ -33,6 +33,7 @@ var Names = []string{
 	"multi-file-rename",
 	"provider-json",
 	"retry-backoff",
+	"semver-range",
 	"session-lock",
 	"stdin-prompt",
 	"stream-idle-timeout",
