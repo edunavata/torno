@@ -32,12 +32,14 @@ type sessionRender struct {
 	tty      bool
 	home     string
 
-	start     time.Time
-	started   bool
-	turn      int
-	cost      float64
-	lastTool  string
-	statusOut bool
+	start      time.Time
+	started    bool
+	headerDone bool
+	endShown   bool
+	turn       int
+	cost       float64
+	lastTool   string
+	statusOut  bool
 }
 
 func newSessionRender(w io.Writer, opt Options) *sessionRender {
@@ -63,10 +65,7 @@ func (r *sessionRender) render(l session.Line) {
 	}
 	switch l.Type {
 	case session.TypeMeta:
-		var m session.Meta
-		if json.Unmarshal(l.Data, &m) == nil {
-			r.header(m)
-		}
+		// The meta line is the session header, already printed by header.
 	case session.TypeMessage:
 		var m llm.Message
 		if json.Unmarshal(l.Data, &m) == nil {
@@ -90,11 +89,70 @@ func (r *sessionRender) render(l session.Line) {
 	}
 }
 
-func (r *sessionRender) header(m session.Meta) {
-	r.block()
-	fmt.Fprintf(r.w, "model: %s\n", m.Model)
-	fmt.Fprintf(r.w, "cwd: %s\n", shortenPath(m.CWD, r.home))
-	fmt.Fprintf(r.w, "torno: %s\n", m.Torno)
+// header writes the block that opens the session: the title of the first user
+// message, the model, the cwd, the started time and, for a finished session,
+// the end line. It sees every line read so far, so it can wait for the first
+// message, and does nothing once written; a session without a meta line has no
+// header.
+func (r *sessionRender) header(lines []session.Line) {
+	if r.headerDone {
+		return
+	}
+	var (
+		meta  session.Meta
+		have  bool
+		title string
+		end   *session.End
+		start time.Time
+		endAt time.Time
+	)
+	for _, l := range lines {
+		if start.IsZero() && !l.Time.IsZero() {
+			start = l.Time
+		}
+		switch l.Type {
+		case session.TypeMeta:
+			if !have {
+				if json.Unmarshal(l.Data, &meta) == nil {
+					have = true
+				}
+			}
+		case session.TypeMessage:
+			var m llm.Message
+			if title == "" && json.Unmarshal(l.Data, &m) == nil && m.Role == llm.RoleUser {
+				title = titleOf(m.Content)
+			}
+		case session.TypeEnd:
+			var e session.End
+			if json.Unmarshal(l.Data, &e) == nil {
+				end, endAt = &e, l.Time
+			}
+		}
+	}
+	if !have {
+		return
+	}
+	r.headerDone = true
+	fmt.Fprintf(r.w, "title: %s\n", title)
+	fmt.Fprintf(r.w, "model: %s\n", meta.Model)
+	fmt.Fprintf(r.w, "cwd: %s\n", shortenPath(meta.CWD, r.home))
+	if !start.IsZero() {
+		fmt.Fprintf(r.w, "started: %s\n", start.Format(time.RFC3339))
+	}
+	if end != nil {
+		fmt.Fprintln(r.w, endLine(*end, start, endAt))
+		r.endShown = true
+	}
+}
+
+// endLine is the header line of a finished session: why it ended, how many
+// turns it took, what it cost and how long it ran.
+func endLine(e session.End, start, end time.Time) string {
+	line := fmt.Sprintf("end: reason=%s turns=%d cost=$%.4f", e.Reason, e.Turns, e.CostUSD)
+	if !start.IsZero() && !end.IsZero() && !end.Before(start) {
+		line += fmt.Sprintf(" duration=%s", age(end.Sub(start)))
+	}
+	return line
 }
 
 func (r *sessionRender) message(m llm.Message) {
@@ -192,6 +250,9 @@ func (r *sessionRender) usage(u session.Usage) {
 }
 
 func (r *sessionRender) end(e session.End) {
+	if r.endShown {
+		return // already in the header
+	}
 	r.block()
 	fmt.Fprintf(r.w, "end: reason=%s turns=%d cost=$%.4f tokens in=%d out=%d cached=%d denials=%d tool_errors=%d\n",
 		e.Reason, e.Turns, e.CostUSD, e.InputTokens, e.OutputTokens, e.CachedTokens, e.Denials, e.ToolErrors)
@@ -258,53 +319,78 @@ func Show(ctx context.Context, w io.Writer, path string, opt Options) error {
 
 	r := newSessionRender(w, opt)
 	var buf []byte
-	following := false
-	tmp := make([]byte, 32<<10)
+	if err := readAll(f, &buf); err != nil {
+		return fmt.Errorf("read session: %w", err)
+	}
+	lines, ended := drainLines(&buf)
+	r.header(lines)
+	for _, l := range lines {
+		r.render(l)
+	}
+	if ended || opt.NoFollow {
+		r.finish()
+		return nil
+	}
+	// The first read may not have caught the meta line yet: remember every line
+	// so the header can be written as soon as it appears.
+	all := lines
+	active, _, _ := sessionActive(path)
+	if !active {
+		r.finish()
+		return nil
+	}
 	for {
-		for {
-			n, err := f.Read(tmp)
-			if n > 0 {
-				buf = append(buf, tmp[:n]...)
-			}
-			if err != nil {
-				if errors.Is(err, io.EOF) {
-					break
-				}
-				return fmt.Errorf("read session: %w", err)
-			}
-			if n == 0 {
-				break
-			}
-		}
-		ended, err := renderLines(r, &buf)
-		if err != nil {
-			return err
-		}
-		if ended || opt.NoFollow {
-			r.finish()
-			return nil
-		}
-		if !following {
-			active, _, _ := sessionActive(path)
-			if !active {
-				r.finish()
-				return nil
-			}
-			following = true
-		}
 		select {
 		case <-ctx.Done():
 			r.finish()
 			return nil
 		case <-time.After(opt.poll()):
 		}
+		if err := readAll(f, &buf); err != nil {
+			return fmt.Errorf("read session: %w", err)
+		}
+		lines, ended := drainLines(&buf)
+		if !r.headerDone {
+			all = append(all, lines...)
+			r.header(all)
+		}
+		for _, l := range lines {
+			r.render(l)
+		}
+		if ended {
+			r.finish()
+			return nil
+		}
 	}
 }
 
-// renderLines drains every complete line out of buf and returns whether an end
-// line was among them.
-func renderLines(r *sessionRender, buf *[]byte) (bool, error) {
-	ended := false
+// readAll reads f to EOF, appending what it read to buf.
+func readAll(f *os.File, buf *[]byte) error {
+	tmp := make([]byte, 32<<10)
+	for {
+		n, err := f.Read(tmp)
+		if n > 0 {
+			*buf = append(*buf, tmp[:n]...)
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return err
+		}
+		if n == 0 {
+			return nil
+		}
+	}
+}
+
+// drainLines removes and returns the complete lines of buf, leaving any partial
+// line behind, and whether one of them was an end line.
+func drainLines(buf *[]byte) ([]session.Line, bool) {
+	var (
+		lines []session.Line
+		ended bool
+	)
 	for {
 		i := bytes.IndexByte(*buf, '\n')
 		if i < 0 {
@@ -319,10 +405,10 @@ func renderLines(r *sessionRender, buf *[]byte) (bool, error) {
 		if err := json.Unmarshal(line, &l); err != nil {
 			continue // a line that does not decode is ignored
 		}
-		r.render(l)
+		lines = append(lines, l)
 		if l.Type == session.TypeEnd {
 			ended = true
 		}
 	}
-	return ended, nil
+	return lines, ended
 }

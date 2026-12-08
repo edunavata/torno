@@ -12,10 +12,11 @@ import (
 
 // ANSI codes, only ever written when colors are on.
 const (
-	ansiReset = "\033[0m"
-	ansiDim   = "\033[2m"
-	ansiGreen = "\033[32m"
-	ansiRed   = "\033[31m"
+	ansiReset     = "\033[0m"
+	ansiDim       = "\033[2m"
+	ansiGreen     = "\033[32m"
+	ansiRed       = "\033[31m"
+	ansiBoldGreen = "\033[1;32m"
 )
 
 // painter wraps text in ANSI colors when the output is styled.
@@ -28,9 +29,10 @@ func (p painter) paint(code, s string) string {
 	return code + s + ansiReset
 }
 
-func (p painter) dim(s string) string   { return p.paint(ansiDim, s) }
-func (p painter) green(s string) string { return p.paint(ansiGreen, s) }
-func (p painter) red(s string) string   { return p.paint(ansiRed, s) }
+func (p painter) dim(s string) string       { return p.paint(ansiDim, s) }
+func (p painter) green(s string) string     { return p.paint(ansiGreen, s) }
+func (p painter) red(s string) string       { return p.paint(ansiRed, s) }
+func (p painter) boldGreen(s string) string { return p.paint(ansiBoldGreen, s) }
 
 // maxToolJSON is how much of an unknown tool's arguments one line shows.
 const maxToolJSON = 100

@@ -55,6 +55,8 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		Since:    opt.since,
 		Active:   opt.active,
 		JSON:     opt.json,
+		Wide:     opt.wide,
+		Flat:     opt.flat,
 		NoFollow: opt.noFollow,
 		Thinking: watch.ThinkingMode(opt.thinking),
 		Color:    useColor(stdout),
@@ -96,6 +98,8 @@ type options struct {
 	since    time.Duration
 	active   bool
 	json     bool
+	wide     bool
+	flat     bool
 	noFollow bool
 	thinking string
 	ref      string
@@ -105,6 +109,7 @@ type options struct {
 // with nothing written; any other error is a usage error already reported on
 // errw.
 func parse(args []string, errw io.Writer) (options, error) {
+	args = reorderArgs(args)
 	fs := flag.NewFlagSet("torno-watch", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.Usage = func() {}
@@ -112,6 +117,8 @@ func parse(args []string, errw io.Writer) (options, error) {
 		since    = fs.Duration("since", watch.DefaultSince, "")
 		active   = fs.Bool("active", false, "")
 		jsonOut  = fs.Bool("json", false, "")
+		wide     = fs.Bool("wide", false, "")
+		flat     = fs.Bool("flat", false, "")
 		noFollow = fs.Bool("no-follow", false, "")
 		thinking = fs.String("thinking", string(watch.ThinkingShort), "")
 		version  = fs.Bool("version", false, "")
@@ -141,10 +148,52 @@ func parse(args []string, errw io.Writer) (options, error) {
 		since:    *since,
 		active:   *active,
 		json:     *jsonOut,
+		wide:     *wide,
+		flat:     *flat,
 		noFollow: *noFollow,
 		thinking: *thinking,
 		ref:      fs.Arg(0),
 	}, nil
+}
+
+// valueFlags are the flags that take their value as the next argument, which
+// reorderArgs must keep next to the flag.
+var valueFlags = map[string]bool{"since": true, "thinking": true}
+
+// reorderArgs moves the flags before the ID|PATH|- argument, so flag.Parse sees
+// them wherever the user wrote them. The "--" terminator still ends the flags,
+// and everything after it stays positional.
+func reorderArgs(args []string) []string {
+	var flags, positional []string
+	rest := false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if rest {
+			positional = append(positional, a)
+			continue
+		}
+		if a == "--" {
+			rest = true
+			continue
+		}
+		if !strings.HasPrefix(a, "-") || a == "-" {
+			positional = append(positional, a)
+			continue
+		}
+		flags = append(flags, a)
+		name := strings.TrimLeft(a, "-")
+		if i := strings.IndexByte(name, '='); i >= 0 {
+			name = name[:i]
+		}
+		if valueFlags[name] && !strings.Contains(a, "=") && i+1 < len(args) {
+			i++
+			flags = append(flags, args[i])
+		}
+	}
+	if rest {
+		flags = append(flags, "--")
+	}
+	return append(flags, positional...)
 }
 
 // badUsage reports a bad command line on errw and returns err as the error of
@@ -257,6 +306,8 @@ usage:
 
 Listing:
   --since DURATION     listing window (default: 24h)
+  --wide               add a CWD column
+  --flat               do not group sessions
 
   --active             only active sessions
   --json               one JSON object per session, for scripts

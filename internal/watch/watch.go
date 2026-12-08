@@ -34,6 +34,8 @@ type Options struct {
 	Since    time.Duration // listing window; <= 0 means DefaultSince
 	Active   bool          // list only active sessions
 	JSON     bool          // list one JSON object per session
+	Wide     bool          // listing shows a CWD column too
+	Flat     bool          // listing shows no groups, one row per session
 	NoFollow bool          // show a session and exit, never follow it
 	Thinking ThinkingMode  // reasoning shown; empty means ThinkingShort
 	Color    bool          // wrap the output in ANSI colors

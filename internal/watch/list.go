@@ -11,11 +11,18 @@ import (
 	"strings"
 	"time"
 
+	"github.com/edunavata/torno/internal/llm"
 	"github.com/edunavata/torno/internal/session"
 )
 
 // shortID is how much of a session id the listing shows.
 const shortID = 8
+
+// maxTitle is how many runes of a user message the listing title shows.
+const maxTitle = 50
+
+// maxHint is how many runes of a failed message the END column shows.
+const maxHint = 40
 
 // Session is what the listing knows about one session file. It is also the
 // shape --json writes, so its field order and tags are the script contract.
@@ -25,10 +32,19 @@ type Session struct {
 	Active    bool      `json:"active"`
 	Model     string    `json:"model"`
 	Cwd       string    `json:"cwd"`
+	Title     string    `json:"title"`
 	Turns     int       `json:"turns"`
 	CostUSD   float64   `json:"cost_usd"`
 	EndReason string    `json:"end_reason"`
 	Modified  time.Time `json:"modified"`
+
+	// Started is the time of the first timed line; the eval batches group by
+	// it. Never serialized.
+	Started time.Time `json:"-"`
+	// EndHint is the first line of the last failed tool result or assistant
+	// message, already cut to maxHint. It is empty when nothing failed and
+	// only ever shows in the human listing. Never serialized.
+	EndHint string `json:"-"`
 
 	// Known is false when the platform cannot tell whether the session is
 	// active; the human listing shows "?" then. Never serialized.
@@ -90,6 +106,9 @@ func readSession(path string) (Session, error) {
 	}
 	var meta bool
 	for _, l := range lines {
+		if s.Started.IsZero() && !l.Time.IsZero() {
+			s.Started = l.Time
+		}
 		switch l.Type {
 		case session.TypeMeta:
 			if !meta {
@@ -98,6 +117,17 @@ func readSession(path string) (Session, error) {
 					s.Model, s.Cwd = m.Model, m.CWD
 					meta = true
 				}
+			}
+		case session.TypeMessage:
+			var m llm.Message
+			if json.Unmarshal(l.Data, &m) != nil {
+				continue
+			}
+			if s.Title == "" && m.Role == llm.RoleUser {
+				s.Title = titleOf(m.Content)
+			}
+			if m.IsError && (m.Role == llm.RoleTool || m.Role == llm.RoleAssistant) {
+				s.EndHint = cut(firstNonEmpty(m.Content), maxHint)
 			}
 		case session.TypeUsage:
 			s.Turns++
@@ -125,8 +155,53 @@ func shortIDOf(name string) string {
 	return name
 }
 
-// List prints the sessions modified within the window, newest first. Without
-// --json it writes one human line each; with --json one JSON object each.
+// firstNonEmpty returns the first line of s that is not blank.
+func firstNonEmpty(s string) string {
+	for _, line := range strings.Split(s, "\n") {
+		if strings.TrimSpace(line) != "" {
+			return line
+		}
+	}
+	return ""
+}
+
+// titleOf is the first non-empty line of a user message, stripped of leading
+// "#" and spaces and cut to maxTitle runes.
+func titleOf(content string) string {
+	return cut(strings.TrimLeft(firstNonEmpty(content), "# "), maxTitle)
+}
+
+// shortModel drops the provider prefix of a model id.
+func shortModel(model string) string {
+	if i := strings.LastIndex(model, "/"); i >= 0 {
+		return model[i+1:]
+	}
+	return model
+}
+
+// errorEndReasons are the end reasons that mean the run ended badly; only those
+// carry the failure hint in the END column.
+var errorEndReasons = map[string]bool{
+	"error":          true,
+	"cancelled":      true,
+	"max_turns":      true,
+	"max_cost":       true,
+	"loop_detected":  true,
+	"denied_streak":  true,
+	"content_filter": true,
+}
+
+// endCell is the END column: the end reason, extended with the last failure
+// hint when the run ended badly.
+func endCell(s Session) string {
+	if s.EndHint == "" || !errorEndReasons[s.EndReason] {
+		return s.EndReason
+	}
+	return s.EndReason + ": " + s.EndHint
+}
+
+// List prints the sessions modified within the window. Without --json it writes
+// the human listing; with --json one JSON object per session.
 func List(w io.Writer, opt Options) error {
 	root, err := opt.root()
 	if err != nil {
@@ -136,51 +211,26 @@ func List(w io.Writer, opt Options) error {
 	if err != nil {
 		return err
 	}
+	var shown []Session
+	for _, s := range sessions {
+		if opt.Active && !s.Active {
+			continue
+		}
+		shown = append(shown, s)
+	}
 	if opt.JSON {
 		enc := json.NewEncoder(w)
-		for _, s := range sessions {
-			if opt.Active && !s.Active {
-				continue
-			}
+		for _, s := range shown {
 			if err := enc.Encode(s); err != nil {
 				return fmt.Errorf("write session json: %w", err)
 			}
 		}
 		return nil
 	}
-	home, now := opt.home(), opt.now()
-	for _, s := range sessions {
-		if opt.Active && !s.Active {
-			continue
-		}
-		fmt.Fprintln(w, listLine(s, home, now))
+	if len(shown) == 0 {
+		return nil
 	}
-	return nil
-}
-
-// listLine is one row of the human listing: state, short id, age, model,
-// shortened cwd, turns, cost and, for a done session, the end reason.
-func listLine(s Session, home string, now time.Time) string {
-	state := "done"
-	switch {
-	case s.Active:
-		state = "ACTIVE"
-	case !s.Known:
-		state = "?"
-	}
-	parts := []string{
-		state,
-		s.ID,
-		age(now.Sub(s.Modified)),
-		s.Model,
-		shortenPath(s.Cwd, home),
-		fmt.Sprintf("%d turns", s.Turns),
-		fmt.Sprintf("$%.4f", s.CostUSD),
-	}
-	if s.EndReason != "" {
-		parts = append(parts, s.EndReason)
-	}
-	return strings.Join(parts, "\t")
+	return listHuman(w, shown, opt)
 }
 
 // age renders a duration coarsely: seconds under a minute, then minutes, hours

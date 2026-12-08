@@ -106,7 +106,9 @@ func TestShowFollowsAndStopsOnEnd(t *testing.T) {
 		t.Fatalf("Show did not stop on the end line: %q", out.String())
 	}
 
-	want := "model: m/x\ncwd: ~/proj\ntorno: v1\n" +
+	// The header is written as soon as the meta line arrives, which is before
+	// the first user message: the title stays empty here.
+	want := "title: \nmodel: m/x\ncwd: ~/proj\n" +
 		"user: partial\n" +
 		"end: reason=stop turns=1 cost=$0.5000 tokens in=0 out=0 cached=0 denials=0 tool_errors=0\n" +
 		"[turn 1 · $0.5000 · 0s]\n"

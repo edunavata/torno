@@ -58,15 +58,19 @@ Runs one CMD inside the same bubblewrap sandbox the bash tool gets (D-044): the 
 A separate binary, `cmd/torno-watch`, that renders one session or one stream-json run for a human. It never writes, locks for writing, deletes or renames anything, never calls a model and never runs torno: it reads session JSONL and stream-json, ignoring unknown fields and unknown line or event types.
 
 ```
-torno-watch [--since D] [--active] [--json]        list sessions from the last 24 h
-torno-watch ID|PATH [--no-follow] [--thinking M]   show one session, following it while active
-torno-watch - [--thinking M]                       render a stream-json run from stdin
-torno-watch --version | -V                         one line: torno-watch <version> (<rev7>[, dirty])
-torno-watch -h | --help                            help to stdout, exit 0
+torno-watch [--since D] [--active] [--json] [--wide] [--flat]   list sessions from the last 24 h
+torno-watch ID|PATH [--no-follow] [--thinking M]                show one session, following it while active
+torno-watch - [--thinking M]                                    render a stream-json run from stdin
+torno-watch --version | -V                                      one line: torno-watch <version> (<rev7>[, dirty])
+torno-watch -h | --help                                         help to stdout, exit 0
 ```
 
-- The listing shows one session per line (state, short id, age, model, cwd, turns, cost and, for a done session, the end reason), newest first. `--active` keeps only active ones; `--json` writes one object per session instead, with `id`, `path`, `active`, `model`, `cwd`, `turns`, `cost_usd`, `end_reason` and `modified`.
-- Showing follows an active session (polling 500 ms) until its `end` line or Ctrl-C; `--no-follow` always prints and exits.
+Flags may come before or after the `ID|PATH|-` argument; `--` still ends the flags.
+
+- The listing is a table with a header row and aligned columns (plain spaces, no tabs): `STATE`, `ID`, `AGE`, `MODEL` (short id, provider prefix dropped), `TITLE`, `TURNS`, `COST` and `END`, plus `CWD` (home-shortened) with `--wide`. `TITLE` is the first non-empty line of the first user message, stripped of leading `#` and spaces and cut to 50 runes; `END` is the end reason and, for an error ending, a hint from the last failed tool result or assistant message, cut to 40 runes.
+- Active sessions come first and are highlighted (bold green on a TTY); after them the groups, then the ungrouped sessions, newest first. A batch of `torno-eval-<digits>` runs started within two minutes of each other shares an `eval batch, N runs, <end reason counts>, $total` header; other `torno-t<digits>` worktrees share a `task t<digits>` one. `--flat` disables grouping. A footer line closes the listing: `N sessions, M active, $total`.
+- `--active` keeps only active sessions; `--json` writes one object per session instead (no table, groups or footer), with `id`, `path`, `active`, `model`, `cwd`, `title`, `turns`, `cost_usd`, `end_reason` and `modified`.
+- Showing prints a header block first (title, model, cwd, started and, for a finished session, the end line with reason, turns, cost and duration) and then the session; it follows an active session (polling 500 ms) until its `end` line or Ctrl-C, and `--no-follow` always prints and exits.
 - `--thinking` is `off`, `short` (default, four lines) or `full`.
 - Colours only when stdout is a TTY and `NO_COLOR` is unset; otherwise plain text.
 - The human output is for humans and is not part of the stable contract. `--json` is.

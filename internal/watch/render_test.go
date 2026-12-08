@@ -26,6 +26,7 @@ func renderSession(t *testing.T, opt Options, lines ...session.Line) string {
 	}
 	var b strings.Builder
 	r := newSessionRender(&b, opt)
+	r.header(lines)
 	for _, l := range lines {
 		r.render(l)
 	}
@@ -44,17 +45,17 @@ func TestRenderSession(t *testing.T) {
 		want     string
 	}{
 		{
-			name:  "header",
+			name:  "header without a user message",
 			lines: []session.Line{meta},
-			want:  "model: m/x\ncwd: ~/proj\ntorno: v1\n" + status0,
+			want:  "title: \nmodel: m/x\ncwd: ~/proj\n" + status0,
 		},
 		{
-			name: "user message keeps three lines",
+			name: "user message keeps three lines and titles the header",
 			lines: []session.Line{
 				meta,
 				sessionRecord(t, session.TypeMessage, llm.Message{Role: llm.RoleUser, Content: "l1\nl2\nl3\nl4\nl5"}),
 			},
-			want: "model: m/x\ncwd: ~/proj\ntorno: v1\n" +
+			want: "title: l1\nmodel: m/x\ncwd: ~/proj\n" +
 				"user: l1\n      l2\n      l3\n(+2 lines)\n" + status0,
 		},
 		{
@@ -157,7 +158,26 @@ func TestRenderSessionElapsedFromFirstLine(t *testing.T) {
 	meta := sessionRecord(t, session.TypeMeta, session.Meta{Model: "m/x", CWD: "/home/u/proj", Torno: "v1"})
 	meta.Time = time.Now().Add(-90 * time.Second)
 	got := renderSession(t, Options{}, meta)
-	want := "model: m/x\ncwd: ~/proj\ntorno: v1\n[turn 0 · $0.0000 · 1m]\n"
+	want := "title: \nmodel: m/x\ncwd: ~/proj\nstarted: " + meta.Time.Format(time.RFC3339) +
+		"\n[turn 0 · $0.0000 · 1m]\n"
+	if got != want {
+		t.Errorf("\n got %q\nwant %q", got, want)
+	}
+}
+
+func TestRenderSessionHeader(t *testing.T) {
+	start := time.Now().Add(-90 * time.Second)
+	meta := sessionRecord(t, session.TypeMeta, session.Meta{Model: "m/x", CWD: "/home/u/proj", Torno: "v1"})
+	meta.Time = start
+	user := sessionRecord(t, session.TypeMessage, llm.Message{Role: llm.RoleUser, Content: "## fix the thing\nmore"})
+	end := sessionRecord(t, session.TypeEnd, session.End{Reason: "stop", Turns: 2, CostUSD: 0.5})
+	end.Time = start.Add(90 * time.Second)
+
+	got := renderSession(t, Options{}, meta, user, end)
+	want := "title: fix the thing\nmodel: m/x\ncwd: ~/proj\nstarted: " + start.Format(time.RFC3339) + "\n" +
+		"end: reason=stop turns=2 cost=$0.5000 duration=1m\n" +
+		"user: ## fix the thing\n      more\n" +
+		"[turn 0 · $0.0000 · 1m]\n"
 	if got != want {
 		t.Errorf("\n got %q\nwant %q", got, want)
 	}

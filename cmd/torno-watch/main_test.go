@@ -9,6 +9,32 @@ import (
 const resultSuccess = `{"type":"result","subtype":"success","is_error":false,"num_turns":1,` +
 	`"total_cost_usd":0.5,"usage":{"input_tokens":1},"tool_calls":{}}`
 
+func TestReorderArgs(t *testing.T) {
+	cases := []struct {
+		name string
+		in   []string
+		want []string
+	}{
+		{"flags already first", []string{"--json", "ID"}, []string{"--json", "ID"}},
+		{"flag after the id", []string{"ID", "--json"}, []string{"--json", "ID"}},
+		{"value flag after the id", []string{"ID", "--since", "30m"}, []string{"--since", "30m", "ID"}},
+		{"value flag with equals", []string{"ID", "--since=30m"}, []string{"--since=30m", "ID"}},
+		{"value flag before the id", []string{"--thinking", "full", "ID"}, []string{"--thinking", "full", "ID"}},
+		{"short flag", []string{"ID", "-V"}, []string{"-V", "ID"}},
+		{"dash is positional", []string{"-", "--json"}, []string{"--json", "-"}},
+		{"terminator ends the flags", []string{"ID", "--", "--json"}, []string{"--", "ID", "--json"}},
+		{"terminator first", []string{"--", "--json"}, []string{"--", "--json"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := reorderArgs(c.in)
+			if strings.Join(got, " ") != strings.Join(c.want, " ") {
+				t.Errorf("reorderArgs(%q): got %q, want %q", c.in, got, c.want)
+			}
+		})
+	}
+}
+
 func TestRun(t *testing.T) {
 	cases := []struct {
 		name       string
@@ -28,6 +54,9 @@ func TestRun(t *testing.T) {
 		{"unknown flag", []string{"--bogus"}, "", 2, "", "unknown flag"},
 		{"bad thinking", []string{"--thinking", "maybe"}, "", 2, "", "invalid --thinking"},
 		{"too many arguments", []string{"a", "b"}, "", 2, "", "unexpected argument"},
+		// Flags are accepted after the ID|PATH|- argument.
+		{"version after the ref", []string{"someid", "--version"}, "", 0, "torno-watch ", ""},
+		{"stream flag after the ref", []string{"-", "--no-follow"}, resultSuccess, 0, "result: subtype=success", ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
