@@ -152,3 +152,27 @@ not the feature.
 Open question for the next task: does (b) need a Go mutation tool, or is a shell
 script that edits a copy and runs `go test ./...` enough for the first 30
 scenarios? A script is closer to the current harness and needs no new dependency.
+
+## Generator
+
+T230 answers that question with a Go tool instead of a shell script:
+`eval/mutate` is a development tool (stdlib only, not a shipped binary), run as
+
+    go run ./eval/mutate -pkg internal/permission -out /tmp/mut -max 30 -seed 1
+
+It finds the sites of source (b) in the non-test `.go` files of `-pkg` (relational
+operators swapped, an `if` condition negated, `&&` swapped for `||`, a `return`
+that ends a block early dropped, an integer constant changed by one), orders them
+by file and position and samples up to `-max` of them with `-seed`. For each
+candidate it copies the module to a temp dir, applies the mutation and runs
+`go build ./...` and `go test ./<pkg>` there with `GOFLAGS=-mod=readonly` and the
+module cache as it is (no `-mod=mod`, no download). Only a mutant that builds and
+fails at least one existing test is kept; the rest count as equivalent or
+non-compiling. The summary line is `sites, sampled, killed, equivalent,
+non-compiling, written`. Each kept mutant becomes `<out>/mut-<pkg>-<n>/` in the
+layout of `eval/tasks`: `repo/` (the mutated module, or the package and its
+in-module imports when the module is over 2 MB), `prompt.md` (a bug report built
+from the failing test names and messages only, never the mutation), `verify.sh`
+(`go test ./<pkg>`, and a failure when any `_test.go` differs from a checksum list
+embedded in the script) and `solved/` (the original). Nothing is written outside
+`-out` and nothing is registered in `eval/tasks`.
