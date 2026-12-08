@@ -654,3 +654,10 @@ One entry per decision, in this format:
 - Decision: at 80% of max_turns or max_cost, one line appended to the next tool result (not the system prompt, so the prompt cache holds) states what is left and asks to finish, leave a verifiable state and summarize. No contract change. Measured with and without the note at a low turn limit.
 - Alternatives: asking the user for more turns (nobody answers headless; the caller sets the budget); a give-up tool (the model can already end with a summary that says it could not finish).
 - Reversible: yes.
+
+## D-070 2026-12-08 metrics: usage becomes eval data (T196, T197) (Edu)
+- Context: torno's own use (tasks run by the orchestrator) produces the data an eval needs, but turns, cost and model were not linked to commits, and the result JSON lacked model versus tool time and per-tool errors.
+- Decision: the result JSON adds model_ms, tool_ms, num_tool_calls, num_tool_errors, tool_calls per tool, num_retries, model_fallback and budget_note (additive, documented in cli-contract.md); run-task.sh appends git trailers to each task commit: Torno-Model (resolved id), Torno-Alias, Torno-Runs, Torno-Turns, Torno-Cost, Torno-Duration, Torno-Session, Torno-Gate. An aggregation tool (T198) comes later, outside the core.
+- Alternatives: OpenTelemetry export (a dependency; JSON is enough for now); git notes (not pushed by default, easy to lose); a separate metrics database (state outside the repo).
+- Why: pillar 3; data not recorded today cannot be recovered later. Commits before T196 have no trailers.
+- Reversible: yes (fields and trailers are additive).

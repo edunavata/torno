@@ -297,8 +297,11 @@ Tasks (one branch and one commit each):
 * [x] T190 CHANGELOG: unreleased entries since 0.2.0. torno.
 * [x] T192 shell: egress proxy refusals logged at INFO, off stderr (D-068). torno.
 * [x] T193 scripts: task specs kept in docs/specs/ (D-067). torno.
-* T194 agent: budget note: at 80% of max_turns or max_cost, one line appended to the next tool result telling the model what is left and to finish, leave a verifiable state and summarize; measured with an eval at a deliberately low turn limit, with and without the note (docs/decisions.md D-069). N1, torno.
-* T195 eval: the three new scenarios (T186-T188) passed 12/12 on coder and glm-flash; make them harder or add harder ones so the eval separates models. N1, torno.
+* [x] T194 agent: budget note: at 80% of max_turns or max_cost, one line appended to the next tool result telling the model what is left and to finish, leave a verifiable state and summarize; measured with an eval at a deliberately low turn limit, with and without the note (docs/decisions.md D-069). N1, torno.
+* [x] T195 eval: the three new scenarios (T186-T188) passed 12/12 on coder and glm-flash; make them harder or add harder ones so the eval separates models. N1, torno.
+* [x] T196 cli: run metrics in the result JSON (model_ms, tool_ms, tool calls and errors per tool, retries, fallback, budget note) (D-070). torno.
+* [x] T197 scripts: task metrics as git trailers on the task commit (D-070). torno.
+* T198 tool: `torno-stats`, outside the core: aggregate commit trailers, eval JSONL and sessions into the scoreboard (first try, after fix, escalated) and cost per verified task per model. After a few weeks of trailers. torno.
 * T173 UX: list active evals and run-task sessions and follow one live (tail its session JSONL), same external-script shape as T172; note in docs/ideas/ux-render.md. Needs Edu's call on scope.
 * [x] T65 choose a mid-tier model: resolved by eval 2026-12-06, no mid tier; coder default, sonnet escalation.
 * T64 free tiers (Groq, OpenCode DeepSeek): moved to the harness backlog (D-042).
