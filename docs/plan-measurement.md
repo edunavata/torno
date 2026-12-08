@@ -21,10 +21,10 @@ Status: done or pending. Executor: torno unless noted.
 | T203 | done | release: CHANGELOG [Unreleased] for T194-T201 |
 | T204 | done | eval: four models on the hard scenarios, and a recheck of the budget note (D-072, D-073) |
 | T205 | done | netproxy: flaky `TestReceiveInFlightCap` waits for the last callback |
-| T207 | pending | study: state of the art in LLM and agent evaluation, reviewed against ours (Opus, launched by Edu); output docs/ideas/eval-strategy.md |
+| T207 | done | study: state of the art in LLM and agent evaluation, reviewed against ours (Opus, launched by Edu); output docs/ideas/eval-strategy.md |
 | T209 | pending | audit: size and dead code across the repo (pillar 4); report in docs/ideas/, no code changes |
 
-T207 is research only: its recommendations are prioritized with value and cost each, and Edu picks which ones ship, each as its own task. T209 does not change code either.
+T207 is done (docs/ideas/eval-strategy.md): it was research only, its recommendations are prioritized with value and cost each, and Edu picks which ones ship, each as its own task. T209 does not change code either.
 
 ## 2. What was measured
 

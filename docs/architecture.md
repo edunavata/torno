@@ -1,6 +1,6 @@
 # Architecture
 
-The state of the code at 2026-12-08 (main at f0814fe). The "why" lives in docs/design.md and docs/decisions.md, the external contract in docs/cli-contract.md. Planned changes are marked → with their D-entry.
+The state of the code as of the current main. The "why" lives in docs/design.md and docs/decisions.md, the external contract in docs/cli-contract.md. Planned changes are marked → with their D-entry.
 
 ## Package graph
 

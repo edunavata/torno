@@ -176,6 +176,8 @@ Run and permission replies flow down; events flow up. Nothing below the boundary
 | `config` | Load layered configuration: user, project, flags |  |
 | `ui/headless` | Consume events and render them | Contain agent logic |
 
+> Changed: `session` no longer keeps file backups for undo; git and the worktree are the undo (D-038). The repository layout below still lists them.
+
 ### Turn flow
 
 1. The consumer calls `agent.Run(ctx, message)` and receives an event channel (or `ErrBusy`).
@@ -374,6 +376,8 @@ The OS sandbox is the security boundary. Permission rules reduce prompts and act
 | `ask` (default) | ask | read-only list and allow rules run, the rest asks | working directory writable except protected paths, private /tmp, no network |
 | `edit` | allowed in the working directory | runs | same as `ask` |
 
+> Changed: with `network_allow` the sandbox reaches the network through the egress proxy in `ask` and `edit` (D-060 to D-065); `plan` still has none, and bash stays auto-allowed in `edit`.
+
 - Deny and ask rules hold in every profile. For bash in `plan` and `edit` they are a hint, not a barrier (`sh -c`, scripts); the sandbox is the barrier.
 - `plan`/`edit` auto-allow needs the network off; with `sandbox_network = true` bash uses `ask` rules.
 - Without the sandbox (`sandbox = "off"`, or no usable bubblewrap) bash always uses the `ask` rules, and `plan` denies every subcommand that is not read-only.
@@ -413,6 +417,8 @@ The full contract (flags, streams, exit codes, JSON schemas, stability promise) 
 
 `torno models` is the only subcommand: it reads the catalog cache (or the merged config, with `--config`) and prints what the aliases and the provider offer, with `--free`, `--max-price`, `--search`, `--cache`, `--batch`, `--json` and `--refresh`. It never calls the model, only the model list.
 
+> Changed: `torno sandbox -- CMD` is a second subcommand (D-044), and `torno-eval` and `torno-watch` are two more binaries; `torno models` is still the only subcommand that reads the catalog.
+
 The evaluation harness is a separate program that only uses that mode:
 
 - **One task is one folder:** `repo/` with starting code, `prompt.md` with the task prompt, `verify.sh`, which exits 0 if the task is done properly (usually `go test` on hidden tests), and `solved/`, a reference solution with the same layout as `repo/` that the scenario's own tests check. The folders live under `eval/tasks/<name>/`.
@@ -424,6 +430,8 @@ Follows Terminal-Bench and the Aider benchmark: real task, automatic verificatio
 ## 3. Scope: what goes into v0
 
 Your initial list is confirmed in full, with four additions that reference agents treat as basic: rule-based permissions, undo backups, large output truncation, and per-model tool-support checks. "Planned" means the interface already exists in v0 and the new piece plugs in without touching the core.
+
+> Changed: the file backups were removed (D-038); git and the worktree are the undo. The mandatory table below still lists them.
 
 ### Mandatory in v0
 
@@ -469,6 +477,8 @@ Your initial list is confirmed in full, with four additions that reference agent
 | Session forking and conversation `/rewind` | Needs a human to pick the point; git is the undo of a headless run (D-038) |
 | Auto mode with classifier | Requires a second model and heavy evaluation |
 
+> Changed: sandbox networking with a domain allowlist is done (`network_allow`, D-060 to D-065): egress through a proxy in torno's process, and `plan` never has network.
+
 ## 4. Milestone roadmap
 
 Each milestone has a verifiable "done" criterion. The first three form the headless v0; none starts until the previous one passes its tests.
@@ -476,6 +486,7 @@ Each milestone has a verifiable "done" criterion. The first three form the headl
 1. **H1. Provider and read-only loop.** TOML config, model catalog, Chat Completions client with SSE, retries, and cost. Loop with `read`, `glob`, and `grep` tools. `-p` mode with text and json output. `slog` logs. Done.
    - Done when: `torno -p "what does this repo do?"` answers with a free model and displays tokens and cost; loop tests pass with a fake provider; Ctrl+C stops streaming without corrupting history.
 2. **H2. Writing, bash, and permissions.** `edit`, `write`, and `bash` tools with timeout and truncation. Full permission engine with compound command parsing. JSONL sessions with `--resume` and `--continue`. File backups before editing. AGENTS.md. Done.
+   > Changed: the file backups were removed (D-038); git and the worktree are the undo.
    - Done when: the agent fixes a broken test in a sample repo in `-p` mode with `--allow "Bash(go test *)"`; a deny blocks `git push` even after `&&`; an interrupted session resumes cleanly.
    - The T20 final review of this milestone is covered by T21–T28 and T54.
 3. **H3. Robustness.** Model fallback, malformed tool calls, context too long, automatic compaction, caching with `session_id` and `cache_control`, `stream-json` output. Done. **v0 ends here.**
@@ -495,6 +506,8 @@ Each milestone has a verifiable "done" criterion. The first three form the headl
    - Done when: every task of TASKS.md §P is closed, `v0.1.0` is tagged, and a full re-eval on the tree's binary is recorded (T142).
 
 After P, in whatever order is most useful, and each only if it passes the pillar rule of section 0: `-p -` (prompt from stdin), sandbox networking with a domain allowlist, MCP client, hooks. Subagents are out: orchestrating several agents is the harness's job, not the executor's.
+
+> Changed: sandbox networking with a domain allowlist is done (`network_allow`, D-060 to D-065); the rest of the list is still open.
 
 ## 5. Instructions for coding agents
 

@@ -298,7 +298,7 @@ Tasks (one branch and one commit each):
 * [x] T203 release: CHANGELOG [Unreleased] for T194-T201 (budget note, result metrics, commit trailers, torno-watch, harder scenarios), then Edu tags v0.4.0. Next session, first. torno.
 * [x] T204 eval: larger run on the hard scenarios with more models (coder, glm-flash, qwen, gemini) to fix the cheapest model per verified task; recheck the budget note (D-072). About $2-3, needs Edu's OK. After T203.
 * [x] T205 netproxy: flaky TestReceiveInFlightCap waits for the last callback. torno.
-* T207 study: a fresh Opus session researches the state of the art in LLM and agent evaluation (SWE-bench Verified method, pass@k and run variance, confidence intervals for small A/B samples, contamination, trajectory analysis, online evals from real use) and reviews ours (eval harness, logstats, cost-per-task, session format, commit trailers, D-069 to D-073); output docs/ideas/eval-strategy.md with prioritized recommendations, value and cost each. Research only. Opus tokens: Edu launches it.
+* [x] T207 study: a fresh Opus session researches the state of the art in LLM and agent evaluation (SWE-bench Verified method, pass@k and run variance, confidence intervals for small A/B samples, contamination, trajectory analysis, online evals from real use) and reviews ours (eval harness, logstats, cost-per-task, session format, commit trailers, D-069 to D-073); output docs/ideas/eval-strategy.md with prioritized recommendations, value and cost each. Research only. Opus tokens: Edu launches it.
 * T209 audit: size and dead code across the repo (pillar 4); report in docs/ideas/, no code changes. torno.
 
 ## Backlog (no milestone)
