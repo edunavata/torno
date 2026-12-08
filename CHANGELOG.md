@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Network access from the bash sandbox through an egress proxy with a domain allowlist: `network_allow` in the user config lists hosts, `*.suffix`, `host:port` and IP literals, port 443 by default. HTTPS through `CONNECT` only; the sandbox keeps its own network namespace, with loopback and no resolver, and loopback, private, link-local, multicast, reserved and cloud metadata addresses are always refused. A project config can only narrow the list, `plan` never gets the network, `torno sandbox` keeps none, and a refusal reaches the model as one line in the bash result. See D-060 to D-065.
+- In proxy mode, Go modules download into a torno-owned cache, `$XDG_CACHE_HOME/torno/gomod`, writable from the sandbox; the user's own module cache stays read-only. Allow `proxy.golang.org` and `sum.golang.org` for it.
+- The note that opens the first user message states the permission profile: `plan` is read-only, `ask` needs approvals a `-p` run cannot give, and `edit` allows edits in the working directory and says whether non-read-only bash is auto-allowed or denied.
+- The sandbox note explains a seccomp denial: an `EPERM` or `ENOSYS` line naming socket, unix, io_uring, unshare, setns, mount, pivot_root, namespace or clone adds that unix sockets, io_uring, new namespaces and mount are blocked. A bare `EPERM`, as from `chmod`, does not.
+
+### Fixed
+
+- Inside the sandbox, git repository-location variables are stripped: the ones `git rev-parse --local-env-vars` lists (`GIT_DIR`, `GIT_INDEX_FILE` and the rest), plus `GIT_CONFIG_KEY_*` and `GIT_CONFIG_VALUE_*`, so a git hook no longer makes git inside the sandbox point at the host repository.
+- Clearer startup and provider errors: a state directory that cannot be created names the directory and says `XDG_STATE_HOME` moves it, a provider without `max_retries` says the field is required, and a 200 response that is not an event stream fails with "expected an SSE stream" and its `Content-Type` instead of a bare unexpected EOF. `--help` lists `XDG_CONFIG_HOME` and `XDG_STATE_HOME`.
+
 ## [0.2.0] - 2026-12-07
 
 ### Added
