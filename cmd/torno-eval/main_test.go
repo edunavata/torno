@@ -1350,32 +1350,6 @@ func TestDefaultJSONLPath(t *testing.T) {
 	}
 }
 
-// TestNoColorWhenNotTTY checks that colors are off unless the writer is a
-// terminal and NO_COLOR is unset.
-func TestNoColorWhenNotTTY(t *testing.T) {
-	var buf bytes.Buffer
-	if isTTY(&buf) {
-		t.Error("isTTY(buffer) = true, want false")
-	}
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer r.Close()
-	defer w.Close()
-	if isTTY(w) {
-		t.Error("isTTY(pipe) = true, want false")
-	}
-	if useColor(&buf) {
-		t.Error("useColor(buffer) = true, want false")
-	}
-
-	t.Setenv("NO_COLOR", "1")
-	if useColor(&buf) {
-		t.Error("useColor with NO_COLOR set = true, want false")
-	}
-}
-
 // TestVerbosePrefix checks that a forwarded stderr line carries the label of
 // the run it came from.
 func TestVerbosePrefix(t *testing.T) {

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/edunavata/torno/internal/agent"
+	"github.com/edunavata/torno/internal/cli"
 	"github.com/edunavata/torno/internal/config"
 	"github.com/edunavata/torno/internal/llm"
 	"github.com/edunavata/torno/internal/llm/catalog"
@@ -78,13 +79,13 @@ func TestFindSession(t *testing.T) {
 }
 
 // TestSessionMetaRecordsBuildVersion checks that a new session's meta line
-// carries the build version of the process (the versionLine of --version) and
-// not the "dev" placeholder it used to hard-code.
+// carries the build version of the process (the --version line) and not the
+// "dev" placeholder it used to hard-code.
 func TestSessionMetaRecordsBuildVersion(t *testing.T) {
 	info, ok := debug.ReadBuildInfo()
-	version := versionLine(info, ok)
+	version := cli.VersionLine("torno", info, ok)
 	if !strings.HasPrefix(version, "torno ") {
-		t.Fatalf("versionLine = %q, want a 'torno ...' line", version)
+		t.Fatalf("VersionLine = %q, want a 'torno ...' line", version)
 	}
 	dir, cwd := t.TempDir(), "/w"
 	w, history, ids, err := openSession(buildOpts{sessDir: dir, sessionID: "s", version: version}, cwd, "v/m")

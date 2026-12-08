@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/edunavata/torno/eval/tasks"
+	"github.com/edunavata/torno/internal/cli"
 	"github.com/edunavata/torno/internal/eval"
 )
 
@@ -167,7 +168,7 @@ func parseCompare(args []string, errw io.Writer) (compareOptions, error) {
 			if errors.Is(err, flag.ErrHelp) {
 				return compareOptions{}, err
 			}
-			return compareOptions{}, badUsage(errw, parseError(err, args))
+			return compareOptions{}, badUsage(errw, cli.ParseError(err, args))
 		}
 		rest := fs.Args()
 		if len(rest) == 0 {
@@ -246,7 +247,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	case errors.Is(err, errVersion):
 		info, ok := debug.ReadBuildInfo()
-		fmt.Fprintln(stdout, versionLine(info, ok))
+		fmt.Fprintln(stdout, cli.VersionLine("torno-eval", info, ok))
 		return 0
 	case err != nil:
 		return exitUsage
@@ -285,7 +286,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "torno-eval: %v\n", err)
 		return 1
 	}
-	st := styler{color: useColor(stderr)}
+	st := styler{color: cli.UseColor(stderr)}
 	// Several runs write to stderr at the same time; wrapping it keeps each
 	// progress, heartbeat or forwarded line whole.
 	errw := &syncWriter{w: stderr}
@@ -648,25 +649,6 @@ func (s styler) paint(color, msg string) string {
 	return color + msg + colorReset
 }
 
-// isTTY reports whether w is a terminal.
-func isTTY(w io.Writer) bool {
-	f, ok := w.(*os.File)
-	if !ok {
-		return false
-	}
-	info, err := f.Stat()
-	return err == nil && info.Mode()&os.ModeCharDevice != 0
-}
-
-// useColor reports whether ANSI colors may be written to w: it must be a
-// terminal and NO_COLOR must be unset.
-func useColor(w io.Writer) bool {
-	if _, ok := os.LookupEnv("NO_COLOR"); ok {
-		return false
-	}
-	return isTTY(w)
-}
-
 // errVersion is the error of parse when --version asked for the version.
 var errVersion = errors.New("version requested")
 
@@ -772,78 +754,6 @@ Exit codes:
   64   usage error
 `, eval.MetricPass, eval.MetricCost, eval.MetricPass, eval.DefaultCompareBoot, eval.DefaultCompareSeed)
 
-// versionLine returns the one-line output of --version: the module version
-// ("devel" when unknown) and the short vcs revision, marked dirty when the
-// tree had local changes.
-func versionLine(info *debug.BuildInfo, ok bool) string {
-	version := "devel"
-	var rev string
-	var dirty bool
-	if ok && info != nil {
-		if v := info.Main.Version; v != "" && v != "(devel)" {
-			version = v
-		}
-		for _, s := range info.Settings {
-			switch s.Key {
-			case "vcs.revision":
-				rev = s.Value
-			case "vcs.modified":
-				dirty = s.Value == "true"
-			}
-		}
-	}
-	if len(rev) > 7 {
-		rev = rev[:7]
-	}
-	switch {
-	case rev == "":
-		return "torno-eval " + version
-	case dirty:
-		return fmt.Sprintf("torno-eval %s (%s, dirty)", version, rev)
-	}
-	return fmt.Sprintf("torno-eval %s (%s)", version, rev)
-}
-
-// parseError rewrites the flag package's errors the way torno does: it echoes
-// the token as typed (--bogus, not -bogus) and says "value" instead of
-// "argument".
-func parseError(err error, args []string) error {
-	msg := err.Error()
-	if name, ok := strings.CutPrefix(msg, "flag provided but not defined: -"); ok {
-		return fmt.Errorf("unknown flag: %s", flagToken(args, name, false))
-	}
-	if name, ok := strings.CutPrefix(msg, "flag needs an argument: -"); ok {
-		return fmt.Errorf("flag needs a value: %s", flagToken(args, name, true))
-	}
-	return err
-}
-
-// flagToken finds in args the flag token the user typed for name, without any
-// "=value". An unknown flag is the first match; a flag missing its value is the
-// last argument, so the last match. It falls back to the single-dash form.
-func flagToken(args []string, name string, last bool) string {
-	found := ""
-	for _, a := range args {
-		if a == "--" {
-			break
-		}
-		if !strings.HasPrefix(a, "-") {
-			continue
-		}
-		tok, _, _ := strings.Cut(a, "=")
-		if strings.TrimLeft(tok, "-") == name {
-			found = tok
-			if !last {
-				break
-			}
-		}
-	}
-	if found == "" {
-		return "-" + name
-	}
-	return found
-}
-
 // parse reads the command line. A bad command line is reported on errw — one
 // error line and the hint to -h, as torno does — and returned as the error;
 // -h is flag.ErrHelp and --version is errVersion, with nothing written.
@@ -877,7 +787,7 @@ func parse(args []string, errw io.Writer) (options, error) {
 		if errors.Is(err, flag.ErrHelp) {
 			return options{}, err
 		}
-		return options{}, badUsage(errw, parseError(err, args))
+		return options{}, badUsage(errw, cli.ParseError(err, args))
 	}
 	if *version {
 		return options{}, errVersion
@@ -946,8 +856,7 @@ func (s *stringList) Set(v string) error { *s = append(*s, v); return nil }
 // badUsage reports a bad command line on errw and returns err as the error of
 // parse.
 func badUsage(errw io.Writer, err error) error {
-	fmt.Fprintf(errw, "torno-eval: %v\n", err)
-	fmt.Fprintln(errw, "run 'torno-eval -h' for usage")
+	cli.UsageError(errw, "torno-eval", err)
 	return err
 }
 

@@ -12,6 +12,7 @@ flowchart TD
     cmd_eval["cmd/torno-eval: flags, wiring"]
     eval["internal/eval: scenario runner (spawns torno -p)"]
     cmd_watch["cmd/torno-watch: flags, wiring"]
+    cli["internal/cli: flag errors, usage text, colour rules, version line"]
     watch["internal/watch: read-only viewer of sessions and stream-json"]
     headless["internal/ui/headless: -p output, exit codes, -v"]
     perm["internal/permission: profiles, rules, bash parser"]
@@ -29,9 +30,9 @@ flowchart TD
     compact["internal/compact"]
     misc["instructions, id, llm/backoff: leaves"]
 
-    cmd_torno --> headless & perm & agent & session & builtin & openai & catalog & shell & netproxy & scratch & config & misc
-    cmd_eval --> eval
-    cmd_watch --> watch
+    cmd_torno --> headless & perm & agent & session & builtin & openai & catalog & shell & netproxy & scratch & config & misc & cli
+    cmd_eval --> eval & cli
+    cmd_watch --> watch & cli
     eval --> llm & session
     watch --> llm & session
     config --> netproxy

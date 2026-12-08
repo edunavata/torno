@@ -1,7 +1,6 @@
 package main
 
 import (
-	"os"
 	"strings"
 	"testing"
 
@@ -138,13 +137,5 @@ func TestUsageErrorMessages(t *testing.T) {
 				t.Errorf("stderr line 2 = %q, want the hint", lines[1])
 			}
 		})
-	}
-}
-
-// TestVerboseNoColorEnv checks that NO_COLOR turns the verbose colors off.
-func TestVerboseNoColorEnv(t *testing.T) {
-	t.Setenv("NO_COLOR", "1")
-	if useColor(os.Stderr) {
-		t.Error("useColor with NO_COLOR set = true, want false")
 	}
 }

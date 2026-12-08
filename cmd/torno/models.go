@@ -19,6 +19,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 
+	"github.com/edunavata/torno/internal/cli"
 	"github.com/edunavata/torno/internal/config"
 	"github.com/edunavata/torno/internal/llm/catalog"
 	"github.com/edunavata/torno/internal/llm/openai"
@@ -151,7 +152,7 @@ func modelsCmd(args []string, stdout, stderr io.Writer) int {
 	}
 	env := modelsEnv{
 		stdout: stdout, stderr: stderr,
-		tty: isTTYFile(stdout), color: useColor(stdout),
+		tty: cli.IsTTY(stdout), color: cli.UseColor(stdout),
 		cfg: cfg, layers: layers, list: list,
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -520,21 +521,6 @@ func orDash(s string) string {
 // containsFold reports whether s contains sub, ignoring case.
 func containsFold(s, sub string) bool {
 	return strings.Contains(strings.ToLower(s), strings.ToLower(sub))
-}
-
-// isTTYFile reports whether w is a terminal.
-func isTTYFile(w io.Writer) bool {
-	f, ok := w.(*os.File)
-	return ok && isTTY(f)
-}
-
-// useColor reports whether w may be written with ANSI colors: it must be a
-// terminal and NO_COLOR must be unset.
-func useColor(w io.Writer) bool {
-	if _, ok := os.LookupEnv("NO_COLOR"); ok {
-		return false
-	}
-	return isTTYFile(w)
 }
 
 // cell is one table cell: its text and the ANSI color to paint it with when

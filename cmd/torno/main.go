@@ -16,6 +16,7 @@ import (
 	"syscall"
 
 	"github.com/edunavata/torno/internal/agent"
+	"github.com/edunavata/torno/internal/cli"
 	"github.com/edunavata/torno/internal/config"
 	"github.com/edunavata/torno/internal/id"
 	"github.com/edunavata/torno/internal/instructions"
@@ -57,11 +58,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 		printHelp(stdout)
 		return headless.ExitOK
 	case err != nil:
-		return usageError(stderr, parseError(err, args))
+		return usageError(stderr, cli.ParseError(err, args))
 	}
 	if f.version {
 		info, ok := debug.ReadBuildInfo()
-		fmt.Fprintln(stdout, versionLine(info, ok))
+		fmt.Fprintln(stdout, cli.VersionLine("torno", info, ok))
 		return headless.ExitOK
 	}
 	if f.prompt == "" {
@@ -145,7 +146,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	a, modelID, closeSession, err := build(ctx, buildOpts{
 		cfg: cfg, alias: f.model, maxTurns: f.maxTurns, maxCost: f.maxCost, sessionID: sessionID,
 		resumed: resumed, sessDir: sessDir, permMode: f.permMode, allow: f.allow, addDirs: readDirs,
-		version: versionLine(info, ok),
+		version: cli.VersionLine("torno", info, ok),
 	})
 	if err != nil {
 		return setupFail(ctx, stdout, f.format, f.prompt, init, err)
@@ -156,11 +157,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	var verboseLog *headless.Verbose
 	if f.verbose {
-		verboseLog = headless.NewVerbose(stderr, useColor(stderr))
+		verboseLog = headless.NewVerbose(stderr, cli.UseColor(stderr))
 		verboseLog.Start(modelID, sessionPath)
 	}
 	defer closeSession()
-	init.Model, init.TornoVersion = modelID, buildVersion(info, ok)
+	init.Model, init.TornoVersion = modelID, cli.Version(info, ok)
 	return headless.Run(ctx, stdout, summary, f.format, verboseLog, a.Run, f.prompt, init)
 }
 
@@ -295,98 +296,11 @@ func defaultModelText(cwd string) string {
 	return cfg.DefaultModel
 }
 
-// buildVersion returns the module version of this build: "devel" when it
-// carries none.
-func buildVersion(info *debug.BuildInfo, ok bool) string {
-	if ok && info != nil {
-		if v := info.Main.Version; v != "" && v != "(devel)" {
-			return v
-		}
-	}
-	return "devel"
-}
-
-// versionLine returns the one-line output of --version: the module version
-// ("devel" when unknown) and the short vcs revision, marked dirty when the
-// tree had local changes.
-func versionLine(info *debug.BuildInfo, ok bool) string {
-	version := buildVersion(info, ok)
-	var rev string
-	var dirty bool
-	if ok && info != nil {
-		for _, s := range info.Settings {
-			switch s.Key {
-			case "vcs.revision":
-				rev = s.Value
-			case "vcs.modified":
-				dirty = s.Value == "true"
-			}
-		}
-	}
-	if len(rev) > 7 {
-		rev = rev[:7]
-	}
-	switch {
-	case rev == "":
-		return "torno " + version
-	case dirty:
-		return fmt.Sprintf("torno %s (%s, dirty)", version, rev)
-	}
-	return fmt.Sprintf("torno %s (%s)", version, rev)
-}
-
-// parseError rewrites the flag package's errors for the user: it echoes the
-// token as typed (--bogus, not -bogus) and says "value" instead of "argument".
-func parseError(err error, args []string) error {
-	msg := err.Error()
-	if name, ok := strings.CutPrefix(msg, "flag provided but not defined: -"); ok {
-		return fmt.Errorf("unknown flag: %s", flagToken(args, name, false))
-	}
-	if name, ok := strings.CutPrefix(msg, "flag needs an argument: -"); ok {
-		return fmt.Errorf("flag needs a value: %s", flagToken(args, name, true))
-	}
-	return err
-}
-
-// flagToken finds in args the flag token the user typed for name, without any
-// "=value". An unknown flag is the first match; a flag missing its value is the
-// last argument, so the last match. It falls back to the single-dash form.
-func flagToken(args []string, name string, last bool) string {
-	found := ""
-	for _, a := range args {
-		if a == "--" {
-			break
-		}
-		if !strings.HasPrefix(a, "-") {
-			continue
-		}
-		tok, _, _ := strings.Cut(a, "=")
-		if strings.TrimLeft(tok, "-") == name {
-			found = tok
-			if !last {
-				break
-			}
-		}
-	}
-	if found == "" {
-		return "-" + name
-	}
-	return found
-}
-
 // usageError reports a bad command line: one error line and the hint to -h, to
 // stderr, and returns headless.ExitUsage.
 func usageError(stderr io.Writer, err error) int {
-	fmt.Fprintf(stderr, "torno: %v\n", err)
-	fmt.Fprintln(stderr, "run 'torno -h' for usage")
+	cli.UsageError(stderr, "torno", err)
 	return headless.ExitUsage
-}
-
-// isTTY reports whether f is a terminal, so colored output is allowed there.
-// Colors are never sent to a pipe or a file.
-func isTTY(f *os.File) bool {
-	info, err := f.Stat()
-	return err == nil && info.Mode()&os.ModeCharDevice != 0
 }
 
 // validFormat reports whether the flag selects a supported output format.
