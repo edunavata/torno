@@ -16,10 +16,10 @@ Tasks in TASKS.md. Do only the task you are asked to do.
 5. Git: follow the section below for your agent type.
 
 ## If you are torno (sandboxed run)
-- `.git` is read-only and there is no network.
+- `.git` is read-only, and there is no network unless the user config allows hosts (`network_allow`).
 - Never run git commands that write, and never push.
-- Only edit files and run `make check`.
-- Finish with a short summary and ONE `type(scope): summary (Tn)` line.
+- Change files with the edit and write tools; use bash for commands such as `go test` and `make check`.
+- Finish with a short summary and ONE line `commit: type(scope): summary (Tn)`, or `blocked: <what is missing>` if you cannot complete the task.
 - The human or `scripts/run-task.sh` does all git.
 
 ## Other agents (Claude Code, Codex, ...)
