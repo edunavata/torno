@@ -89,6 +89,95 @@ type options struct {
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
+// subCompare is the subcommand that compares two result files.
+const subCompare = "compare"
+
+// compareOptions is the parsed command line of the compare subcommand.
+type compareOptions struct {
+	A, B string              // the two result files
+	Opt  eval.CompareOptions // metric, bootstrap resamples and seed
+	JSON bool                // --json: one object instead of the table
+}
+
+// runCompare parses the command line of the compare subcommand, loads the two
+// result files and writes the analysis. A bad command line is a usage error
+// (exit 64) and a result file that cannot be read is a setup error (exit 1).
+func runCompare(args []string, stdout, stderr io.Writer) int {
+	opt, err := parseCompare(args, stderr)
+	switch {
+	case errors.Is(err, flag.ErrHelp):
+		fmt.Fprint(stdout, compareHelpText)
+		return 0
+	case err != nil:
+		return exitUsage
+	}
+	c, err := eval.CompareReports(opt.A, opt.B, opt.Opt)
+	if err != nil {
+		fmt.Fprintf(stderr, "torno-eval: %v\n", err)
+		return 1
+	}
+	write := eval.WriteCompare
+	if opt.JSON {
+		write = eval.WriteCompareJSON
+	}
+	if err := write(stdout, c); err != nil {
+		fmt.Fprintf(stderr, "torno-eval: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+// parseCompare reads the command line of the compare subcommand. A bad command
+// line is reported on errw — one error line and the hint to -h, as torno does —
+// and -h is flag.ErrHelp.
+func parseCompare(args []string, errw io.Writer) (compareOptions, error) {
+	fs := flag.NewFlagSet("torno-eval compare", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.Usage = func() {}
+	var (
+		metric = fs.String("metric", eval.MetricPass, "")
+		boot   = fs.Int("boot", eval.DefaultCompareBoot, "")
+		seed   = fs.Int64("seed", eval.DefaultCompareSeed, "")
+		asJSON = fs.Bool("json", false, "")
+	)
+	// The usage puts the two files first and the flags after them, which the
+	// flag package does not permute: the positional arguments are taken off the
+	// front and what follows them is parsed again.
+	var files []string
+	for {
+		if err := fs.Parse(args); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				return compareOptions{}, err
+			}
+			return compareOptions{}, badUsage(errw, parseError(err, args))
+		}
+		rest := fs.Args()
+		if len(rest) == 0 {
+			break
+		}
+		files = append(files, rest[0])
+		args = rest[1:]
+	}
+	if len(files) != 2 {
+		return compareOptions{}, badUsage(errw,
+			fmt.Errorf("compare needs two result files, got %d", len(files)))
+	}
+	switch {
+	case *metric != eval.MetricPass && *metric != eval.MetricCost:
+		return compareOptions{}, badUsage(errw,
+			fmt.Errorf("invalid --metric %q: must be %s or %s", *metric, eval.MetricPass, eval.MetricCost))
+	case *boot < 1:
+		return compareOptions{}, badUsage(errw, fmt.Errorf("invalid --boot %d: must be >= 1", *boot))
+	case *seed < 0:
+		return compareOptions{}, badUsage(errw, fmt.Errorf("invalid --seed %d: must be >= 0", *seed))
+	}
+	return compareOptions{
+		A: files[0], B: files[1],
+		Opt:  eval.CompareOptions{Metric: *metric, Boot: *boot, Seed: *seed},
+		JSON: *asJSON,
+	}, nil
+}
+
 // job is one scenario against one model: the unit of work of a harness run.
 type job struct {
 	idx      int // 1-based place in the queue, the [i/N] of its label
@@ -129,6 +218,9 @@ func buildQueue(scs []eval.Scenario, models []string, reps int, seed int64) []jo
 // harness: the runs in flight are cancelled and reported as such, the queued
 // ones never start, and the command exits 130.
 func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == subCompare {
+		return runCompare(args[1:], stdout, stderr)
+	}
 	opt, err := parse(args, stderr)
 	switch {
 	case errors.Is(err, flag.ErrHelp):
@@ -560,6 +652,7 @@ var helpText = fmt.Sprintf(`torno-eval: run the evaluation scenarios against one
 
 usage:
   torno-eval [flags]
+  torno-eval compare A.jsonl B.jsonl [flags]
   torno-eval --version
 
 What to run:
@@ -595,6 +688,15 @@ Output:
   -V, --version        print the version and exit
   -h, --help           show this help
 
+Compare:
+  torno-eval compare A.jsonl B.jsonl
+                       paired analysis of the result files of two arms run on
+                       the same scenarios: per arm the pass rate, pass^k, cost
+                       per passed run and median turns, the paired difference
+                       with a clustered bootstrap interval, the cost ratio B/A,
+                       the sign test and a verdict line
+                       (see 'torno-eval compare -h')
+
 Quiet by default: stderr gets the start line, the seed of the run order, one
 line per finished run (PASS, FAIL or cancelled, with turns, cost, time and, on
 a failure, the reason) and a summary table with the total cost. stdout only
@@ -607,6 +709,38 @@ Exit codes:
   130  cancelled (SIGINT, SIGTERM): runs in flight are cancelled, runs still
        queued are dropped and the summary counts them out
 `, defaultTasks, tornoArgsHelp(), defaultMaxTurns, defaultMaxCost, defaultReps, defaultPerModel, resultsDir)
+
+// compareHelpText is the usage of the compare subcommand.
+var compareHelpText = fmt.Sprintf(`torno-eval compare: paired analysis of the result files of two arms.
+
+usage:
+  torno-eval compare A.jsonl B.jsonl [flags]
+
+A and B are the JSONL result files of two arms run on the same scenarios (two
+torno-eval batches, split by --arm, --reps and --seed). The scenarios present in
+both files are compared pairwise; the scenarios present in one file only are
+listed and left out. The effect is the mean of the per-scenario differences
+B - A, with a 95%% interval from a clustered bootstrap — the scenarios are
+resampled with replacement and then the repetitions within each chosen
+scenario — seeded so that the same seed prints the same interval.
+
+Flags:
+  --metric M           metric of the paired effect and the verdict: %s (pass
+                       rate) or %s (cost per passed run) (default: %s)
+  --boot N             bootstrap resamples (default: %d)
+  --seed N             seed of the bootstrap, printed (default: %d)
+  --json               print one JSON object with every number instead of the
+                       table
+  -h, --help           show this help
+
+The verdict is 'difference detected' when the effect interval excludes 0, else
+'no difference detected (CI includes 0)'.
+
+Exit codes:
+  0    the analysis ran
+  1    a result file could not be read
+  64   usage error
+`, eval.MetricPass, eval.MetricCost, eval.MetricPass, eval.DefaultCompareBoot, eval.DefaultCompareSeed)
 
 // versionLine returns the one-line output of --version: the module version
 // ("devel" when unknown) and the short vcs revision, marked dirty when the

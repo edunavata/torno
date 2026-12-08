@@ -83,6 +83,7 @@ A separate binary, `cmd/torno-eval`, that runs every scenario under `--tasks` ag
 
 ```
 torno-eval [flags]
+torno-eval compare A.jsonl B.jsonl [flags]
 torno-eval --version | -V
 ```
 
@@ -142,6 +143,30 @@ torno-eval --version | -V
 | `timeout` | the run, or its `verify.sh`, reached `--timeout` |
 | `torno_error` | the run ended in an error: `error_during_execution`, `error_loop_detected`, `error_denied_streak`, or a stream that ended without a result line |
 | `setup_failed` | the harness never started the run: the temp copy, the git repository, the prompt or the torno binary |
+
+### compare (unstable)
+
+```
+torno-eval compare A.jsonl B.jsonl [--metric pass|cost] [--boot N] [--seed N] [--json]
+```
+
+`A.jsonl` and `B.jsonl` are the result files of two arms run on the same scenarios (two `torno-eval` batches, split by `--arm`). Their scenarios are compared pairwise; flags may follow the two files.
+
+| flag | value | default | meaning |
+| --- | --- | --- | --- |
+| `--metric` | `pass` \| `cost` | `pass` | metric of the paired effect and of the verdict |
+| `--boot` | int ≥ 1 | 2000 | bootstrap resamples |
+| `--seed` | int ≥ 0 | 1 | seed of the bootstrap, printed |
+| `--json` | | off | one JSON object instead of the table |
+
+- A run the harness cancelled (`"cancelled": true`) is neither a pass nor a failure: it is out of the runs, the repetitions, the pass rates and the costs of the analysis.
+- Per arm: the scenarios, their repetitions, the runs, the pass rate, pass^k (the fraction of the arm's scenarios whose every repetition passed, where k is the repetitions of that scenario), the cost per passed run (total cost / passed runs, `-` when there is none) and the median turns.
+- The paired analysis is over the scenarios present in both files; the scenarios present in one file only are listed (`only in A:`, `only in B:`) and excluded. Per paired scenario: repetitions and passed runs per arm, pass rate per arm, the difference B - A in percentage points (always the pass-rate difference, whatever `--metric`), a flaky marker (the repetitions of the scenario disagree within an arm) and the cost per passed run per arm with the ratio B/A.
+- The effect is the mean of the per-scenario differences B - A: pass rates with `--metric pass` (default), cost per passed run with `--metric cost` (the scenarios where either arm has no passed run do not take part). Its 95% interval comes from a clustered bootstrap: each of the `--boot` iterations resamples the paired scenarios with replacement and then the repetitions within every chosen scenario, and the interval is the percentile interval of the resampled effects. The same resamples give the interval of the cost per passed run ratio B/A (the ratio of the sums of the resampled runs); the ratio itself is the two arms' total cost per passed run, over all of their rows.
+- The sign test counts, over the paired scenarios, how many are better in B, better in A and tied (pass rates), with the exact two-sided binomial p over the non-ties (`1` when there is none).
+- The output is a plain table for humans and the summary lines. The last two lines are exactly `flaky scenarios: N` (paired scenarios whose repetitions disagree within an arm) and the verdict: `difference detected` when the effect interval excludes 0, else `no difference detected (CI includes 0)`.
+- `--json` prints one object instead (one line) with `metric`, `boot`, `seed`, `arms` (label, file, scenarios, reps, runs, passes, pass_rate, pass_k, cost_usd, cost_per_pass, median_turns), `only_a`, `only_b`, `paired`, `scenarios` (one entry per paired scenario, with reps, passes, pass rates, diff, costs and flaky), `effect` and `effect_ci`, `cost_ratio` and `cost_ratio_ci`, `sign` (b_better, a_better, tie, p), `flaky_scenarios` and `verdict`. A number the data does not define is `null`.
+- Exit codes: 0 the analysis ran, 1 a result file could not be read, 64 a usage error.
 
 ## Output streams (stable)
 
