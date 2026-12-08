@@ -1,0 +1,7 @@
+paths: internal/agent/*.go
+T194 agent: budget note near the turn and cost limits (D-069 in docs/decisions.md; read it).
+In internal/agent (the Run loop in agent.go; find where MaxTurns and MaxCostUSD are checked), once per Run, when the turns used reach 80% of MaxTurns (rounded up, only if MaxTurns >= 5) or the cost spent reaches 80% of MaxCostUSD (only if > 0), append one line to the content of the next tool result sent to the model:
+"[budget: N turns and $X left of M turns and $Y; finish now: leave the work in a verifiable state (build and tests passing) and write your final summary]" (omit the part for a limit that is not set; format dollars with 2 decimals or 4 if below 0.01).
+It is sent once per Run, never in the system prompt (keeps the prompt cache), never as an extra message, and it does not change any event, the session format or the CLI contract. If the run never makes another tool call after crossing the threshold, nothing is sent.
+Done when: table tests with a fake provider: the line appears exactly once at the right turn for turn limits 10 and 50, for a cost threshold, not at all below 5 turns or with no limits, and the tool result content is otherwise unchanged; `make check` passes.
+Follow AGENTS.md. Do not edit TASKS.md or docs/decisions.md. When `make check` passes and the items are covered, write the summary and stop. Finish with one `feat(agent): ... (T194)` line.

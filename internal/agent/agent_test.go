@@ -896,3 +896,133 @@ func TestErrorLeavesInterruptedMarker(t *testing.T) {
 		t.Errorf("history[1] = %+v", a.history[1])
 	}
 }
+
+// budgetProvider scripts calls tool-call turns, each asking for the echo tool
+// and paying cost, plus a final turn that answers with text.
+func budgetProvider(calls int, cost float64) *fakeProvider {
+	p := &fakeProvider{}
+	for i := 1; i <= calls; i++ {
+		p.scripts = append(p.scripts, []step{
+			call(fmt.Sprintf("c%d", i), "echo", `{}`),
+			{chunk: &llm.Chunk{Usage: &llm.Usage{CostUSD: cost}}},
+		})
+	}
+	return p
+}
+
+func TestBudgetNote(t *testing.T) {
+	const tail = "; finish now: leave the work in a verifiable state (build and tests passing) and write your final summary]"
+	tests := []struct {
+		name     string
+		maxTurns int
+		maxCost  float64
+		cost     float64 // billed per model call
+		calls    int     // tool-call turns the provider scripts
+		wantTurn int     // tool result that carries the note; 0 means none
+		want     string  // the whole note
+	}{
+		{"turn limit 10", 10, 0, 0, 10, 8, "[budget: 2 turns left of 10 turns" + tail},
+		{"turn limit 50", 50, 0, 0, 50, 40, "[budget: 10 turns left of 50 turns" + tail},
+		{"turn limit below the minimum", 4, 0, 0, 4, 0, ""},
+		{"limits not reached", 10, 0, 0, 3, 0, ""},
+		{"turn and cost limit", 10, 2.5, 0.25, 10, 8, "[budget: 2 turns left of 10 turns and $0.50 left of $2.50" + tail},
+		{"cost only", 4, 0.25, 0.1, 4, 2, "[budget: $0.05 left of $0.25" + tail},
+		{"cost below a cent", 10, 0.009, 0.001, 10, 8, "[budget: 2 turns left of 10 turns and $0.0010 left of $0.0090" + tail},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := budgetProvider(tt.calls, tt.cost)
+			p.scripts = append(p.scripts, []step{text("done"), fin("stop")})
+			echo := okTool("echo")
+			a := newAgent(t, p, Config{MaxTurns: tt.maxTurns, MaxCostUSD: tt.maxCost, System: "sys"}, echo)
+			evs := drain(t, a, context.Background(), "go")
+			validHistory(t, a.history)
+
+			var got []int
+			for i, m := range a.history {
+				if !strings.Contains(m.Content, "[budget:") {
+					continue
+				}
+				if m.Role != llm.RoleTool {
+					t.Fatalf("note in a %s message at %d: %+v", m.Role, i, m)
+				}
+				got = append(got, i)
+			}
+			switch {
+			case tt.wantTurn == 0 && len(got) != 0:
+				t.Fatalf("note in %d messages, want none", len(got))
+			case tt.wantTurn != 0 && len(got) != 1:
+				t.Fatalf("note in %d messages, want exactly 1", len(got))
+			case tt.wantTurn != 0:
+				m := a.history[got[0]]
+				if want := fmt.Sprintf("c%d", tt.wantTurn); m.ToolCallID != want {
+					t.Errorf("note on %s, want %s", m.ToolCallID, want)
+				}
+				if want := "ok\n" + tt.want; m.Content != want {
+					t.Errorf("content = %q, want %q", m.Content, want)
+				}
+			}
+
+			// The note is what the model reads: it reaches a request, the system
+			// prompt never carries it, and the tool result event keeps the tool's
+			// own content.
+			seen := false
+			for _, req := range p.reqs {
+				if strings.Contains(req.System, "[budget:") {
+					t.Errorf("system prompt carries the note: %q", req.System)
+				}
+				for _, m := range req.Messages {
+					if strings.Contains(m.Content, "[budget:") {
+						seen = true
+					}
+				}
+			}
+			if seen != (tt.wantTurn != 0) {
+				t.Errorf("note in requests = %v, want %v", seen, tt.wantTurn != 0)
+			}
+			for _, e := range evs {
+				tr, ok := e.(ToolResult)
+				if !ok {
+					continue
+				}
+				if tr.Result.Content != "ok" {
+					t.Errorf("tool result event = %q, want %q", tr.Result.Content, "ok")
+				}
+			}
+		})
+	}
+}
+
+// A Run that never makes another tool call after crossing the threshold sends
+// nothing: the note rides on a tool result, and there is none.
+func TestBudgetNoteNotSentWithoutToolCall(t *testing.T) {
+	u := llm.Usage{CostUSD: 0.9}
+	p := &fakeProvider{scripts: [][]step{{text("done"), fin("stop"), {chunk: &llm.Chunk{Usage: &u}}}}}
+	a := newAgent(t, p, Config{MaxCostUSD: 1}, okTool("echo"))
+	drain(t, a, context.Background(), "go")
+	for _, m := range a.history {
+		if strings.Contains(m.Content, "[budget:") {
+			t.Fatalf("note sent without a following tool call: %+v", m)
+		}
+	}
+}
+
+func TestBudgetUSD(t *testing.T) {
+	tests := []struct {
+		in   float64
+		want string
+	}{
+		{0, "$0.0000"},
+		{0.005, "$0.0050"},
+		{0.0099, "$0.0099"},
+		{0.01, "$0.01"},
+		{0.5, "$0.50"},
+		{2.5, "$2.50"},
+		{1234.5, "$1234.50"},
+	}
+	for _, tt := range tests {
+		if got := usd(tt.in); got != tt.want {
+			t.Errorf("usd(%v) = %q, want %q", tt.in, got, tt.want)
+		}
+	}
+}

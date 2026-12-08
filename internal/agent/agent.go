@@ -81,6 +81,73 @@ func (d *deniedTracker) observe(denied bool) bool {
 	return d.streak >= MaxDeniedStreak
 }
 
+// minBudgetTurns is the smallest turn limit that earns a budget note: below it
+// the model cannot act on the warning anyway.
+const minBudgetTurns = 5
+
+// budgetNote is the one line appended to a tool result when a Run comes close
+// to its turn or cost limit. It lives for one Run and is sent at most once: the
+// line waits for the next tool result after the threshold was crossed, so a Run
+// that makes no further tool call sends nothing.
+type budgetNote struct {
+	line string // the line waiting for the next tool result; "" when none
+	sent bool   // the line was already appended to a tool result
+}
+
+// arm stores line for the next tool result unless the note is already waiting
+// or was already sent.
+func (b *budgetNote) arm(line string) {
+	if !b.sent && b.line == "" {
+		b.line = line
+	}
+}
+
+// take returns the line to append to the tool result that is being built and
+// consumes it. Every later tool result gets "".
+func (b *budgetNote) take() string {
+	line := b.line
+	b.line, b.sent = "", b.sent || line != ""
+	return line
+}
+
+// budgetClose reports whether a Run reached 80% of a limit: the turns used
+// reach ceil(0.8*MaxTurns), only when the turn limit is at least
+// minBudgetTurns, or the cost spent reaches 80% of MaxCostUSD.
+func (a *Agent) budgetClose(turns int, cost float64) bool {
+	if a.cfg.MaxTurns >= minBudgetTurns && turns >= (4*a.cfg.MaxTurns+4)/5 {
+		return true
+	}
+	return a.cfg.MaxCostUSD > 0 && cost >= 0.8*a.cfg.MaxCostUSD
+}
+
+// budgetLine is the note appended to the next tool result: what is left of the
+// limits that are set, and what to do with it. It is only called when
+// budgetClose reported a limit.
+func (a *Agent) budgetLine(turns int, cost float64) string {
+	var left string
+	if a.cfg.MaxTurns >= minBudgetTurns {
+		left = fmt.Sprintf("%d turns left of %d turns", a.cfg.MaxTurns-turns, a.cfg.MaxTurns)
+	}
+	if a.cfg.MaxCostUSD > 0 {
+		money := fmt.Sprintf("%s left of %s", usd(a.cfg.MaxCostUSD-cost), usd(a.cfg.MaxCostUSD))
+		if left == "" {
+			left = money
+		} else {
+			left += " and " + money
+		}
+	}
+	return "[budget: " + left + "; finish now: leave the work in a verifiable state (build and tests passing) and write your final summary]"
+}
+
+// usd formats a dollar amount with two decimals, or four when two would round
+// it away (below one cent).
+func usd(v float64) string {
+	if v < 0.01 {
+		return fmt.Sprintf("$%.4f", v)
+	}
+	return fmt.Sprintf("$%.2f", v)
+}
+
 // ErrBusy is returned by Run while another Run is in progress.
 var ErrBusy = errors.New("agent: run already in progress")
 
@@ -311,6 +378,7 @@ func (a *Agent) loop(ctx context.Context, input string, emit func(Event)) {
 	malformed := 0
 	var loop loopTracker
 	var denied deniedTracker
+	var note budgetNote
 	compactFailed := false
 	a.overflowed = false
 	for turn := 1; turn <= a.cfg.MaxTurns; turn++ {
@@ -375,7 +443,13 @@ func (a *Agent) loop(ctx context.Context, input string, emit func(Event)) {
 			end(resp.finish)
 			return
 		}
-		if reason := a.runTools(ctx, resp.msg.ToolCalls, &malformed, &loop, &denied, &counts, emit); reason != "" {
+		// The budget note is armed once per Run, when the turn just used or the
+		// cost just paid reach 80% of a limit: the next tool result carries it,
+		// and no message of its own does. A Run that ends here sends nothing.
+		if a.budgetClose(turn, total.CostUSD) {
+			note.arm(a.budgetLine(turn, total.CostUSD))
+		}
+		if reason := a.runTools(ctx, resp.msg.ToolCalls, &malformed, &loop, &denied, &note, &counts, emit); reason != "" {
 			end(reason)
 			return
 		}
@@ -485,8 +559,9 @@ func (a *Agent) recordCompaction(summary, keepsFrom string) error {
 }
 
 // runTools gives every call a result, in order. It returns a TurnEnd reason
-// when the Run must stop, or "" to continue. It tallies the results in counts.
-func (a *Agent) runTools(ctx context.Context, calls []llm.ToolCall, malformed *int, loop *loopTracker, denied *deniedTracker, counts *runCounts, emit func(Event)) string {
+// when the Run must stop, or "" to continue. It tallies the results in counts,
+// and note, when armed, is appended to the first tool result it builds.
+func (a *Agent) runTools(ctx context.Context, calls []llm.ToolCall, malformed *int, loop *loopTracker, denied *deniedTracker, note *budgetNote, counts *runCounts, emit func(Event)) string {
 	for i, c := range calls {
 		if ctx.Err() != nil {
 			a.fill(calls[i:], "cancelled by user", emit)
@@ -499,7 +574,7 @@ func (a *Agent) runTools(ctx context.Context, calls []llm.ToolCall, malformed *i
 		if ctx.Err() != nil && !res.IsError {
 			res.Content += "\n(run cancelled afterwards)"
 		}
-		if err := a.addResult(c, res, out.denied, emit); err != nil {
+		if err := a.addResult(c, res, out.denied, note.take(), emit); err != nil {
 			a.fill(calls[i+1:], "not run: session write failed", emit)
 			emit(Error{err})
 			return ReasonError
@@ -547,15 +622,25 @@ func (a *Agent) runTools(ctx context.Context, calls []llm.ToolCall, malformed *i
 // caller is already stopping the Run. A nil emit sends no events.
 func (a *Agent) fill(calls []llm.ToolCall, msg string, emit func(Event)) {
 	for _, c := range calls {
-		_ = a.addResult(c, errResult("%s", msg), false, emit)
+		_ = a.addResult(c, errResult("%s", msg), false, "", emit)
 	}
 }
 
-// addResult appends the tool message for one call and records it. denied marks a
-// call the permission engine refused, so a resumed or compacted history still
-// knows that the failure was a decision, not a tool error.
-func (a *Agent) addResult(c llm.ToolCall, res tool.Result, denied bool, emit func(Event)) error {
-	_, err := a.add(llm.Message{Role: llm.RoleTool, ToolCallID: c.ID, Content: res.Content, IsError: res.IsError, Denied: denied})
+// addResult appends the tool message for one call and records it. note, when
+// not empty, is appended to the message as a line of its own: it is the budget
+// note of the Run, and it belongs to what the model reads, not to the event.
+// denied marks a call the permission engine refused, so a resumed or compacted
+// history still knows that the failure was a decision, not a tool error.
+func (a *Agent) addResult(c llm.ToolCall, res tool.Result, denied bool, note string, emit func(Event)) error {
+	content := res.Content
+	if note != "" {
+		if content == "" {
+			content = note
+		} else {
+			content += "\n" + note
+		}
+	}
+	_, err := a.add(llm.Message{Role: llm.RoleTool, ToolCallID: c.ID, Content: content, IsError: res.IsError, Denied: denied})
 	if emit != nil {
 		emit(ToolResult{Call: c, Result: res, Denied: denied})
 	}
