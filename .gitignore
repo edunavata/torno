@@ -1,4 +1,6 @@
 /torno
+/torno-eval
+/torno-watch
 /bin/
 .env
 .claude/settings.local.json

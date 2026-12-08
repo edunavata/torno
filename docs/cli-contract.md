@@ -53,6 +53,25 @@ Runs one CMD inside the same bubblewrap sandbox the bash tool gets (D-044): the 
 - Before the required `--` only `-h`/`--help` is accepted (usage to stdout, exit 0). A missing `--`, a missing CMD or an unknown flag prints `torno sandbox: <problem>` and `run 'torno sandbox -h' for usage` on stderr and exits 64.
 - Exit code: the command's own exit status, 0 to 255. 1 when the sandbox is off or unusable, in which case the command never runs on the host. 64 for a usage error.
 
+## torno-watch (unstable, read-only)
+
+A separate binary, `cmd/torno-watch`, that renders one session or one stream-json run for a human. It never writes, locks for writing, deletes or renames anything, never calls a model and never runs torno: it reads session JSONL and stream-json, ignoring unknown fields and unknown line or event types.
+
+```
+torno-watch [--since D] [--active] [--json]        list sessions from the last 24 h
+torno-watch ID|PATH [--no-follow] [--thinking M]   show one session, following it while active
+torno-watch - [--thinking M]                       render a stream-json run from stdin
+torno-watch --version | -V                         one line: torno-watch <version> (<rev7>[, dirty])
+torno-watch -h | --help                            help to stdout, exit 0
+```
+
+- The listing shows one session per line (state, short id, age, model, cwd, turns, cost and, for a done session, the end reason), newest first. `--active` keeps only active ones; `--json` writes one object per session instead, with `id`, `path`, `active`, `model`, `cwd`, `turns`, `cost_usd`, `end_reason` and `modified`.
+- Showing follows an active session (polling 500 ms) until its `end` line or Ctrl-C; `--no-follow` always prints and exits.
+- `--thinking` is `off`, `short` (default, four lines) or `full`.
+- Colours only when stdout is a TTY and `NO_COLOR` is unset; otherwise plain text.
+- The human output is for humans and is not part of the stable contract. `--json` is.
+- Exit codes: `0` ok, `1` runtime error (message on stderr), `2` usage error; for `torno-watch -` also `1` when the result is an error and `2` when the stream ends without a result.
+
 ## Output streams (stable)
 
 - **stdout** carries only the product:

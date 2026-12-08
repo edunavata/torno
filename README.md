@@ -24,6 +24,7 @@ With Go 1.27+:
 ```bash
 go install github.com/edunavata/torno/cmd/torno@latest
 go install github.com/edunavata/torno/cmd/torno-eval@latest   # optional: the eval harness
+go install github.com/edunavata/torno/cmd/torno-watch@latest  # optional: the read-only session viewer
 ```
 
 From the GitHub release page (`v0.1.0`): `torno-linux-amd64` and `torno-linux-arm64`, with `SHA256SUMS`.
@@ -145,6 +146,8 @@ Permission profiles (`plan`, `ask`, `edit`) over the OS sandbox (D-030). The pro
 - `--output-format text` (default): the answer on stdout, a `model=… tokens in=… out=… cached=… cost=$…` line on stderr unless `--quiet`.
 - `--output-format json`: one final `result` object on stdout.
 - `--output-format stream-json`: one `{"type": …}` envelope line per event on stdout, then the same final `result` object.
+- `torno-watch` — read-only viewer: lists the sessions of the last 24 h (newest first, `--json` for scripts) and shows one session, following it while it is active.
+- `torno -p "..." --output-format stream-json | torno-watch -` — renders a live run with a running status line and the run metrics.
 
 The final `result` object carries `type`, `subtype`, `is_error`, `result`, `error`, `num_turns`, `num_denials`, `num_compactions`, `duration_ms`, `total_cost_usd`, `usage`, `model`, `session_id` and `session_path`. Event types are `text_delta`, `tool_call_start`, `tool_result`, `usage_update`, `compacted`, `retry`, `model_fallback`, `permission_request` and `error`.
 

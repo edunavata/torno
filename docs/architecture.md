@@ -43,6 +43,7 @@ Rules (AGENTS.md):
 - `llm/openai` is the only package with `net/http` outside tests.
 - `ui/*` consumes agent events and never the reverse.
 - `permission` plugs into `agent` through the `Before` hook (`permission/hook.go`), so it imports `agent` and not the other way round.
+- `internal/watch` (the `cmd/torno-watch` viewer) reads session JSONL and stream-json; nothing in the core imports it.
 - `cmd/torno/models.go` (the table renderer) and `cmd/torno-eval/main.go` hold presentation code beyond plain wiring. This is accepted: it is subcommand output with no other consumer.
 
 ## Data flow of one run
