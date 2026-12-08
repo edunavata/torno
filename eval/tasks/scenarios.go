@@ -35,7 +35,9 @@ var Names = []string{
 	"large-verify-reason",
 	"loop-detector",
 	"lru-ttl-cache",
+	"lsm-merge-iter",
 	"multi-file-rename",
+	"path-router",
 	"provider-json",
 	"rate-limiter",
 	"retry-backoff",
@@ -43,6 +45,8 @@ var Names = []string{
 	"session-lock",
 	"stdin-prompt",
 	"stream-idle-timeout",
+	"text-wrap",
+	"toml-subset",
 	"unified-diff",
 	"wrap-errors",
 }
