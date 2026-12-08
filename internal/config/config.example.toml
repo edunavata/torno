@@ -30,6 +30,8 @@ max_turns = 50
 # domains: every allowed host can receive whatever the model sends. The proxy
 # refuses local and private addresses whatever the list says. User layer only, and
 # a project file may only narrow the list. Not compatible with sandbox_network.
+# For Go modules allow proxy.golang.org and sum.golang.org; they go to
+# ~/.cache/torno/gomod, not to your own module cache.
 # network_allow = ["github.com", "*.githubusercontent.com", "proxy.golang.org"]
 
 [providers.openrouter]

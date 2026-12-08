@@ -551,7 +551,7 @@ func TestBwrapMountArgs(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			args, err := bwrapArgs(tt.home, root, tt.path, tt.readDirs, false, "", "", false)
+			args, err := bwrapArgs(tt.home, root, tt.path, tt.readDirs, false, "", "", "", false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -559,7 +559,7 @@ func TestBwrapMountArgs(t *testing.T) {
 		})
 	}
 
-	if _, err := bwrapArgs(home, root, "", []string{"relative"}, false, "", "", false); err == nil {
+	if _, err := bwrapArgs(home, root, "", []string{"relative"}, false, "", "", "", false); err == nil {
 		t.Fatal("relative read dir: want error")
 	}
 }
@@ -577,7 +577,7 @@ func TestBwrapArgsReadOnlyRoot(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			args, err := bwrapArgs("", root, "", nil, false, "", "", tt.readOnly)
+			args, err := bwrapArgs("", root, "", nil, false, "", "", "", tt.readOnly)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -778,7 +778,7 @@ func TestBwrapArgsResolv(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			resolvConf = tt.resolv
-			args, err := bwrapArgs("", t.TempDir(), "", nil, tt.network, "", "", false)
+			args, err := bwrapArgs("", t.TempDir(), "", nil, tt.network, "", "", "", false)
 			if err != nil {
 				t.Fatal(err)
 			}

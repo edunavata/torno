@@ -68,7 +68,7 @@ func TestBwrapScratchLinkToHome(t *testing.T) {
 func TestBwrapArgsScratch(t *testing.T) {
 	root := t.TempDir()
 	outside := t.TempDir()
-	args, err := bwrapArgs("", root, "", []string{outside}, false, "", "/host/scratch", false)
+	args, err := bwrapArgs("", root, "", []string{outside}, false, "", "", "/host/scratch", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +89,7 @@ func TestBwrapArgsScratch(t *testing.T) {
 			t.Fatalf("a bind under /tmp comes before the scratch mount: %v", args)
 		}
 	}
-	args, err = bwrapArgs("", root, "", nil, false, "", "", false)
+	args, err = bwrapArgs("", root, "", nil, false, "", "", "", false)
 	if err != nil || idx("--tmpfs", "/tmp") < 0 {
 		t.Fatalf("without scratch /tmp must stay a tmpfs: %v, %v", args, err)
 	}

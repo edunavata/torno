@@ -196,7 +196,13 @@ func (b Bwrap) Run(ctx context.Context, c Cmd) (res Result, err error) {
 		path = hostPath
 	}
 	cache := hostGoCache()
-	fs, err := bwrapArgs(home, root, path, b.ReadDirs, b.Network, cache, b.Scratch, b.ReadOnlyRoot)
+	// Proxy mode only (T182): a torno-owned module cache, writable, so
+	// `go mod download` works through the proxy. Never the user's own cache.
+	var modCache string
+	if b.Egress != nil {
+		modCache = hostModCache()
+	}
+	fs, err := bwrapArgs(home, root, path, b.ReadDirs, b.Network, cache, modCache, b.Scratch, b.ReadOnlyRoot)
 	if err != nil {
 		return Result{}, err
 	}
@@ -255,6 +261,9 @@ func (b Bwrap) Run(ctx context.Context, c Cmd) (res Result, err error) {
 		cache = fallbackGoCache
 	}
 	c.Env = append([]string{"GOCACHE=" + cache}, c.Env...)
+	if modCache != "" {
+		c.Env = append([]string{"GOMODCACHE=" + modCache}, c.Env...)
+	}
 	if path != hostPath {
 		c.Env = append(c.Env, "PATH="+path)
 	}
@@ -358,6 +367,21 @@ func hostGoCache() string {
 	return dir
 }
 
+// hostModCache returns the host directory of the module cache of the proxy
+// mode, <user cache dir>/torno/gomod, created 0700 if missing, or "" when it
+// cannot be (the modules then stay read-only, as without the proxy).
+func hostModCache() string {
+	base, err := os.UserCacheDir()
+	if err != nil || !filepath.IsAbs(base) {
+		return ""
+	}
+	dir := filepath.Join(base, "torno", "gomod")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return ""
+	}
+	return dir
+}
+
 // goBinPath returns path with the bin directory of goRoot prepended, so the
 // sandbox runs the toolchain GOROOT names and not a go binary found earlier in
 // the inherited PATH. It returns "" when goRoot is empty, has no bin directory,
@@ -406,13 +430,14 @@ func bwrapHome() (string, error) {
 // the mask), root the resolved writable root, path the PATH value and readDirs
 // the extra read-only directories. With network, the file /etc/resolv.conf
 // resolves to is bound back when it lives under /run. goCache, when not empty,
-// is the host Go build cache directory, bound writable at its own path.
+// is the host Go build cache directory, bound writable at its own path, and
+// modCache, when not empty, the torno-owned module cache of the proxy mode.
 // readOnlyRoot binds root read-only instead of writable. scratch is bound where
 // the tmpfs would be, so the binds under /tmp below it (the working directory,
 // an --add-dir) still land on top of it: bwrap creates their mount points as
 // empty directories inside scratch on the host, which hurt nothing and are
 // removed with it.
-func bwrapArgs(home, root, path string, readDirs []string, network bool, goCache, scratch string, readOnlyRoot bool) ([]string, error) {
+func bwrapArgs(home, root, path string, readDirs []string, network bool, goCache, modCache, scratch string, readOnlyRoot bool) ([]string, error) {
 	args := []string{"--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/run"}
 	if fi, err := os.Lstat("/var/run"); err == nil && fi.IsDir() {
 		args = append(args, "--tmpfs", "/var/run")
@@ -461,6 +486,9 @@ func bwrapArgs(home, root, path string, readDirs []string, network bool, goCache
 	// fallback cache under /tmp only applies when Run finds no host cache.
 	if goCache != "" && !within(root, goCache) {
 		args = append(args, "--bind", goCache, goCache)
+	}
+	if modCache != "" {
+		args = append(args, "--bind", modCache, modCache)
 	}
 	if mask {
 		// Last: bwrap creates the mount points of the binds above inside the
