@@ -1,6 +1,6 @@
 # Exercism scenarios notice
 
-The `exercism-*` scenarios under `eval/tasks/` are adapted from
+The `exercism-*` scenarios under `eval/tasks/dev/` are adapted from
 [exercism/go](https://github.com/exercism/go) at commit `514d499`. Each one
 copies the exercise's `go.mod`, its stub and helper files, its hidden tests and
 its `.meta/example.go` reference solution. The exercises were selected after

@@ -1,0 +1,9 @@
+paths: eval/tasks/** cmd/torno-eval/** internal/eval/** Makefile README.md docs/workflow.md docs/eval.md docs/architecture.md docs/cli-contract.md
+T237 eval: split the scenarios into eval/tasks/dev/ and eval/tasks/heldout/ (eval hygiene, proposal pending Edu's confirmation; dev is everything that exists today).
+1. Move every scenario directory under eval/tasks/ (all names in eval/tasks/scenarios.go Names) to eval/tasks/dev/<name>/ with `git mv` semantics (just move the files; run-task.sh records the rename). Create eval/tasks/heldout/ with only a README.md: "Held-out scenarios: only for decisions under the D-074 protocol, only run with models that pass the privacy rule; never inspected or tuned against. Empty until the privacy rule exists." Keep eval/tasks/scenarios.go, hidden_test.go, tasks_test.go, EXERCISM-NOTICE.md at eval/tasks/ and make them address dev/ (Names lists dev scenarios; add `var Heldout []string` empty for now).
+2. torno-eval: the default --tasks becomes eval/tasks/dev. Do not add a heldout default. Update --help and docs/cli-contract.md.
+3. Makefile: the SHELL_SCRIPTS glob must include eval/tasks/dev/*/verify.sh and eval/tasks/heldout/*/verify.sh.
+4. Fix every path reference in README.md, docs/workflow.md, docs/eval.md, docs/architecture.md, docs/cli-contract.md that points to a scenario dir or to the default --tasks. Do not edit docs/ideas/, docs/specs/, docs/decisions.md, TASKS.md, CHANGELOG.md (historical).
+5. CI (.github/workflows) is a protected path: if a workflow references eval/tasks/<name>, list the exact line in your summary instead of editing it.
+Done when `go test ./eval/tasks/...` and `make check` pass, and `grep -rn "eval/tasks/[a-z]" README.md docs/*.md cmd internal Makefile` shows only dev/ or heldout/ paths.
+Follow AGENTS.md. Do not edit TASKS.md or docs/decisions.md. When `make check` passes and the items are covered, write the summary and stop. Finish with one line `commit: refactor(eval): ... (T237)`.

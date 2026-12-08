@@ -84,7 +84,7 @@ func TestHelp(t *testing.T) {
 		"--max-turns N", "--max-cost USD", "--timeout DURATION", "-j N", "--per-model N",
 		"--reps K", "--seed N", "--arm NAME",
 		"--jsonl FILE", "-v, --verbose", "-V, --version", "-h, --help",
-		"Exit codes:", "64   usage error", "(default: 30)", "(default: 1)", "(default: eval/tasks)",
+		"Exit codes:", "64   usage error", "(default: 30)", "(default: 1)", "(default: eval/tasks/dev)",
 		"(default: all)",
 	} {
 		if !strings.Contains(out, want) {

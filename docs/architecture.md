@@ -300,7 +300,7 @@ flowchart TD
 
 ## Evaluation
 
-- `torno-eval` runs `torno -p --output-format stream-json` per scenario × model in a temporary git copy of `eval/tasks/<name>/repo`.
+- `torno-eval` runs `torno -p --output-format stream-json` per scenario × model in a temporary git copy of `eval/tasks/dev/<name>/repo`.
 - It records the `torno --version` output of the binary the runs start (`cmd/torno-eval/main.go` `tornoVersion`): the version is in the banner (`startLine`) and in every JSONL row as `torno_version` (`internal/eval/report.go`), so no result can come from a stale build.
 - It reads the final result line, then runs `verify.sh`, which writes the hidden `TestHidden*` tests and runs `go test` with `GOPROXY=off`.
 - Output is JSONL per run plus a summary table on stderr.

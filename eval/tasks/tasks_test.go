@@ -24,7 +24,7 @@ const verifyTimeout = 3 * time.Minute
 // and ship a go.mod in both copies; stdin-prompt is a bash scenario and ships
 // none.
 func TestScenariosWellFormed(t *testing.T) {
-	dirs := scenarioDirs(t)
+	dirs := scenarioDirs(t, devDir)
 	want := slices.Clone(Names)
 	sort.Strings(want)
 	if !slices.Equal(dirs, want) {
@@ -32,9 +32,9 @@ func TestScenariosWellFormed(t *testing.T) {
 	}
 	for _, name := range Names {
 		t.Run(name, func(t *testing.T) {
-			checkFile(t, filepath.Join(name, "prompt.md"))
-			checkFile(t, filepath.Join(name, "verify.sh"))
-			prompt, err := os.ReadFile(filepath.Join(name, "prompt.md"))
+			checkFile(t, filepath.Join(devDir, name, "prompt.md"))
+			checkFile(t, filepath.Join(devDir, name, "verify.sh"))
+			prompt, err := os.ReadFile(filepath.Join(devDir, name, "prompt.md"))
 			if err != nil {
 				t.Fatalf("prompt.md: %v", err)
 			}
@@ -47,17 +47,37 @@ func TestScenariosWellFormed(t *testing.T) {
 			// scenario is solvable. The Go scenarios are modules, so both
 			// copies ship a go.mod; stdin-prompt is bash and ships none.
 			goModule := false
-			if _, err := os.Stat(filepath.Join(name, "repo", "go.mod")); err == nil {
+			if _, err := os.Stat(filepath.Join(devDir, name, "repo", "go.mod")); err == nil {
 				goModule = true
 			}
 			for _, variant := range []string{"repo", "solved"} {
-				dir := filepath.Join(name, variant)
+				dir := filepath.Join(devDir, name, variant)
 				checkDir(t, dir)
 				if goModule {
 					checkFile(t, filepath.Join(dir, "go.mod"))
 				}
 			}
 		})
+	}
+}
+
+// devDir and heldoutDir are the two scenario roots under the package directory.
+const (
+	devDir     = "dev"
+	heldoutDir = "heldout"
+)
+
+// TestHeldoutWellFormed checks the held-out root: it holds the README.md of the
+// protocol and exactly the directories Heldout lists. Heldout is empty until
+// the privacy rule of the D-074 protocol exists, so the root holds no scenario
+// today.
+func TestHeldoutWellFormed(t *testing.T) {
+	checkFile(t, filepath.Join(heldoutDir, "README.md"))
+	dirs := scenarioDirs(t, heldoutDir)
+	want := slices.Clone(Heldout)
+	sort.Strings(want)
+	if !slices.Equal(dirs, want) {
+		t.Fatalf("held-out directories = %v, want %v", dirs, want)
 	}
 }
 
@@ -120,11 +140,11 @@ func runScenarios(t *testing.T, variant string, wantPass bool) {
 	for _, name := range Names {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			script, err := filepath.Abs(filepath.Join(name, "verify.sh"))
+			script, err := filepath.Abs(filepath.Join(devDir, name, "verify.sh"))
 			if err != nil {
 				t.Fatal(err)
 			}
-			src := filepath.Join(name, variant)
+			src := filepath.Join(devDir, name, variant)
 			if _, err := os.Stat(src); err != nil {
 				t.Fatalf("scenario %s has no %s copy: %v", name, variant, err)
 			}
@@ -183,10 +203,10 @@ func verifyEnv() []string {
 	return append(env, "GOFLAGS=-mod=mod", "GOPROXY=off")
 }
 
-// scenarioDirs returns the sorted directories under the package directory.
-func scenarioDirs(t *testing.T) []string {
+// scenarioDirs returns the sorted scenario directories under root.
+func scenarioDirs(t *testing.T, root string) []string {
 	t.Helper()
-	entries, err := os.ReadDir(".")
+	entries, err := os.ReadDir(root)
 	if err != nil {
 		t.Fatal(err)
 	}

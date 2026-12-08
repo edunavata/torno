@@ -1,11 +1,12 @@
 // Package tasks holds the scenarios of the evaluation harness. Every scenario
 // is a directory with repo/ (the starting files), prompt.md (the task given to
 // the model), verify.sh (the hidden check, copied in at verify time) and
-// solved/ (a reference solution with the same layout as repo/).
+// solved/ (a reference solution with the same layout as repo/). The dev
+// scenarios live under dev/, the held-out ones under heldout/ (D-074).
 package tasks
 
-// Names lists the scenarios in this directory. Each one has the entries
-// described in the package comment.
+// Names lists the dev scenarios, under dev/. Each one has the entries described
+// in the package comment.
 var Names = []string{
 	"cli-subcommands",
 	"context-length",
@@ -50,6 +51,10 @@ var Names = []string{
 	"unified-diff",
 	"wrap-errors",
 }
+
+// Heldout lists the held-out scenarios, under heldout/. Empty until the
+// privacy rule of the D-074 protocol exists; see heldout/README.md.
+var Heldout []string
 
 // Smoke lists the scenarios of the smoke and regression tier (R5): the
 // Exercism exercises, public for years and likely seen in training, plus the

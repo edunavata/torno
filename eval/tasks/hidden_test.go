@@ -34,7 +34,7 @@ type heredocBody struct {
 // package as the tests the model wrote, so a plain Test... name would collide
 // with the model's test and make a valid solution fail to compile.
 func TestHiddenTestNames(t *testing.T) {
-	scripts, err := filepath.Glob(filepath.Join("*", "verify.sh"))
+	scripts, err := filepath.Glob(filepath.Join("dev", "*", "verify.sh"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +63,7 @@ func TestHiddenTestNames(t *testing.T) {
 	}
 
 	if found == 0 {
-		t.Fatal("no hidden test file found in eval/tasks")
+		t.Fatal("no hidden test file found in eval/tasks/dev")
 	}
 }
 

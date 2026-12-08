@@ -1,7 +1,7 @@
 # Evaluation scenarios
 
-`eval/tasks/` holds the scenarios `torno-eval` runs against a model. Each
-scenario is a directory with:
+`eval/tasks/dev/` holds the dev scenarios `torno-eval` runs against a model.
+Each scenario is a directory with:
 
 - `repo/` — the starting files, copied to a temp directory before the run;
 - `prompt.md` — the task given to the model;
@@ -17,8 +17,8 @@ Every scenario ships `solved/`, which the harness tests run against the same
 
 - `TestScenariosWellFormed` checks the layout (a non-empty `prompt.md` and
   `verify.sh`, a non-empty `repo/` and `solved/`, and a `go.mod` in both for
-  the Go scenarios) and that every directory under `eval/tasks/` is listed in
-  `Names`.
+  the Go scenarios) and that every directory under `eval/tasks/dev/` is listed
+  in `Names`.
 - `TestScenariosUnsolvedFail` runs every `verify.sh` against a copy of `repo/`
   and fails if it passes, so each check actually tests its task.
 - `TestScenariosSolvedPass` runs `verify.sh` against every `solved/` copy.
@@ -27,6 +27,14 @@ Every scenario ships `solved/`, which the harness tests run against the same
 fail/pass tests, which never skip a scenario.
 
 The scenarios are local-only: pure Go or bash, stdlib only, no network.
+
+## Held-out scenarios
+
+`eval/tasks/heldout/` is the other scenario root: held-out scenarios, only for
+decisions under the D-074 protocol, only run with models that pass the privacy
+rule, never inspected or tuned against. It holds nothing but its README.md
+until the privacy rule exists, and `Heldout` in `eval/tasks/scenarios.go` lists
+its scenarios; `--tasks` never defaults to it.
 
 ## T67 scenarios
 

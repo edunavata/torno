@@ -27,7 +27,7 @@ import (
 
 // Command line defaults.
 const (
-	defaultTasks    = "eval/tasks"
+	defaultTasks    = "eval/tasks/dev"
 	defaultMaxTurns = 30
 	defaultMaxCost  = 1.00
 	// defaultReps runs every scenario and model once.
@@ -681,7 +681,7 @@ usage:
 What to run:
   --tasks DIR          scenario root: one directory per scenario (default: %s)
   --tier NAME          which scenarios of the root to run: smoke (the
-                       contaminated and easy tier of eval/tasks, R5),
+                       contaminated and easy tier of eval/tasks/dev, R5),
                        discriminating (every other scenario) or all
                        (default: %s)
   --models LIST        comma-separated models, aliases or raw ids
@@ -991,9 +991,9 @@ func scenarios(root string) ([]eval.Scenario, error) {
 	return scs, nil
 }
 
-// filterTier keeps the scenarios of a tier: smoke is the list eval/tasks marks
-// as contaminated or easy, discriminating is every scenario that is not in it,
-// and all keeps every scenario of the root (R5).
+// filterTier keeps the scenarios of a tier: smoke is the list eval/tasks/dev
+// marks as contaminated or easy, discriminating is every scenario that is not
+// in it, and all keeps every scenario of the root (R5).
 func filterTier(scs []eval.Scenario, tier string) []eval.Scenario {
 	if tier == TierAll {
 		return scs

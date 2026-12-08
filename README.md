@@ -96,7 +96,7 @@ From a clone, `make check` runs exactly what CI runs (shellcheck, gofmt, vet, bu
 | `AGENTS.md` project instructions | done | `internal/instructions` |
 | Headless `text` / `json` / `stream-json`, semantic exit codes | done | `internal/ui/headless` |
 | `-v` verbose event log | done | `internal/ui/headless` |
-| Evaluation harness `torno-eval` + 30 scenarios | done | `internal/eval`, `eval/tasks` |
+| Evaluation harness `torno-eval` + 30 scenarios | done | `internal/eval`, `eval/tasks/dev` |
 | Network egress through a proxy with a domain allowlist (`network_allow`) | done | `internal/netproxy`, `internal/shell`, `internal/config` |
 | Run metrics in the result JSON and budget note near the turn or cost limit | done | `internal/agent`, `internal/ui/headless` |
 | `torno-watch`: read-only viewer for sessions and live `stream-json` runs | done | `internal/watch`, `cmd/torno-watch` |
@@ -182,7 +182,7 @@ Runs go in parallel: `-j N` sets the runs in flight (default: one per model, so 
 torno-eval --models gemma-free,nemotron-free,coder --max-turns 30 --max-cost 1.00 --jsonl results.jsonl
 ```
 
-Other flags: `--tasks <dir>` (default `eval/tasks`), `--torno <path>` (default: `torno` from `PATH`), `--torno-arg <arg>` (repeatable; default `--permission-mode edit`), `-j`, `--per-model`, `--timeout`, `-v`/`--verbose`, `-V`/`--version`, `-h`. The flags are spelled like those of `torno`; `torno-eval -h` lists them with their defaults. A bad command line exits 64 with one error line on stderr, and a missing `torno` binary is a setup error (exit 1) before any run starts.
+Other flags: `--tasks <dir>` (default `eval/tasks/dev`), `--torno <path>` (default: `torno` from `PATH`), `--torno-arg <arg>` (repeatable; default `--permission-mode edit`), `-j`, `--per-model`, `--timeout`, `-v`/`--verbose`, `-V`/`--version`, `-h`. The flags are spelled like those of `torno`; `torno-eval -h` lists them with their defaults. A bad command line exits 64 with one error line on stderr, and a missing `torno` binary is a setup error (exit 1) before any run starts.
 
 Results go to `~/torno-results/eval-YYYYMMDD-HHMMSS.jsonl` when `--jsonl` is not given (the directory is created), to stdout with `--jsonl -`, or to the given file. The path is printed when the run starts and when it ends. The human-readable summary goes to stderr.
 

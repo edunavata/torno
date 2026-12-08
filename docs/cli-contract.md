@@ -89,8 +89,8 @@ torno-eval --version | -V
 
 | flag | value | default | meaning |
 | --- | --- | --- | --- |
-| `--tasks` | dir | `eval/tasks` | scenario root: one directory per scenario |
-| `--tier` | `smoke`, `discriminating` or `all` | `all` | which scenarios of the root to run: `smoke` is the contaminated and easy tier of `eval/tasks` (the Exercism exercises and the old easy scenarios, R5), `discriminating` is every other scenario |
+| `--tasks` | dir | `eval/tasks/dev` | scenario root: one directory per scenario |
+| `--tier` | `smoke`, `discriminating` or `all` | `all` | which scenarios of the root to run: `smoke` is the contaminated and easy tier of `eval/tasks/dev` (the Exercism exercises and the old easy scenarios, R5), `discriminating` is every other scenario |
 | `--models` | comma-separated list | the model torno is configured with | models, aliases or raw ids |
 | `--torno` | path | `torno` from `PATH` | the binary the runs start |
 | `--torno-arg` | arg, repeatable | `--permission-mode edit` | extra torno argument |
@@ -108,7 +108,7 @@ torno-eval --version | -V
 | `-h`, `--help` | | | usage to stdout, exit 0 |
 
 - The queue is every `(scenario, model, rep)` triple, shuffled with `--seed`; `-j` and `--per-model` bound how many runs are in flight, not the order of the queue. The seed is printed on stderr when the run starts and stored in every row, so a batch can be reproduced.
-- `--tier` filters the scenarios found under `--tasks` by name: `smoke` keeps the names the smoke list of `eval/tasks` holds, `discriminating` keeps every other scenario and `all` keeps them all. A root with no scenario of the tier is a setup error (exit 1).
+- `--tier` filters the scenarios found under `--tasks` by name: `smoke` keeps the names the smoke list of `eval/tasks` holds, `discriminating` keeps every other scenario and `all` keeps them all. A root with no scenario of the tier is a setup error (exit 1). The default `--tasks` is the dev root `eval/tasks/dev`; the held-out scenarios of `eval/tasks/heldout` are never a default.
 - The report is one JSONL row per run, in queue order, whatever order the runs finish in. Rows are additive: readers must ignore unknown fields.
 - Exit codes are in the Exit codes section below (0, 1, 64, 130).
 
