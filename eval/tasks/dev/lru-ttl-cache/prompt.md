@@ -70,6 +70,11 @@ Time to live and expiry:
   by `Get(k)`, by `Set(k, ...)` and by `Delete(k)`. A `Set` of another key and a
   `Len` leave them where they are: the cache may hold expired entries, and it
   counts and reports them only when their own key is touched.
+- A `Set(k, ...)` that finds an entry under `k` replaces it, and it reports that
+  entry with `ReasonReplaced` even when the entry had already expired: a
+  replacement is not an expiry, and only a `Get` reports `ReasonExpired`. A
+  `Delete(k)` of an expired entry reports it with `ReasonDeleted`, like a live
+  one.
 
 Callbacks:
 
@@ -78,8 +83,8 @@ Callbacks:
   replacement, the old value) and the reason.
 - The four reasons: `ReasonCapacity` when the cache was over its capacity,
   `ReasonExpired` when a `Get` found the entry expired, `ReasonReplaced` when a
-  `Set` stored a new entry under the same key, `ReasonDeleted` when `Delete`
-  removed the entry.
+  `Set` stored a new entry under the same key (the entry it replaced, live or
+  expired), `ReasonDeleted` when `Delete` removed the entry.
 - `OnEvict` is called outside the lock, after the cache has been updated, so
   the callback may call any method of the cache. The callbacks of one `Set` run
   in the order the entries left it: first the replacement, then the capacity
@@ -109,6 +114,9 @@ Examples:
 - `c.Set("a", 1, 0)` then `c.Set("a", 2, 0)` holds one entry and reports
   `{"a", 1, ReasonReplaced}`; `c.Get("a")` returns `2`. Storing the same value
   again still reports `{"a", 2, ReasonReplaced}`.
+- `c.Set("a", 1, time.Second)`, the clock moves two seconds on, then
+  `c.Set("a", 5, 0)` reports `{"a", 1, ReasonReplaced}` and no expiry;
+  `c.Get("a")` returns `5`.
 - `Capacity: 1`; `c.Set("a", 1, time.Second)`; the clock moves one second on;
   `c.Set("b", 2, 0)` reports nothing (the entry under `"a"` is not live, so the
   cache is not over its capacity) and `c.Len()` is 1; `c.Get("a")` then reports

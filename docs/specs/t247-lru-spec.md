@@ -1,0 +1,5 @@
+paths: eval/tasks/dev/lru-ttl-cache/prompt.md
+T247 fix(eval): remove an ambiguity in the lru-ttl-cache prompt (docs/ideas/pilot-failures.md, section "Prompt ambiguity").
+The prompt says expired entries leave lazily when their own key is touched by Get, Set or Delete, and defines ReasonExpired as "when a Get found the entry expired", but never says which reason a Set reports for an expired entry it replaces; the hidden test TestHiddenReplaced wants exactly one ReasonReplaced. In the TTL section state explicitly: a Set that replaces an entry reports it with ReasonReplaced even if that entry had already expired (a replacement is not an expiry); only Get reports ReasonExpired. Read verify.sh and the hidden tests to make sure the wording matches what they check, and check Delete too: state its reason if the tests check it. Change only prompt.md; keep the canary line if there is one.
+Done when `make check` passes (the scenario tests run repo/ and solved/).
+Follow AGENTS.md. Do not edit TASKS.md or docs/decisions.md. When `make check` passes and the items are covered, write the summary and stop. Finish with one line `commit: fix(eval): ... (T247)`.
