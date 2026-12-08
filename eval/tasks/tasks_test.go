@@ -22,7 +22,8 @@ const verifyTimeout = 3 * time.Minute
 // prompt.md and verify.sh and two copies of the code, repo/ with the starting
 // files and solved/ with the reference solution. The Go scenarios are modules
 // and ship a go.mod in both copies; stdin-prompt is a bash scenario and ships
-// none.
+// none. A scenario whose verify.sh reads the final message of the run must ship
+// that message as solved/SOLVED_FINAL.txt.
 func TestScenariosWellFormed(t *testing.T) {
 	dirs := scenarioDirs(t, devDir)
 	want := slices.Clone(Names)
@@ -57,40 +58,18 @@ func TestScenariosWellFormed(t *testing.T) {
 					checkFile(t, filepath.Join(dir, "go.mod"))
 				}
 			}
-		})
-	}
-}
-
-// devDir and heldoutDir are the two scenario roots under the package directory.
-const (
-	devDir     = "dev"
-	heldoutDir = "heldout"
-)
-
-// TestHeldoutWellFormed checks the held-out root: it holds the README.md of the
-// protocol and exactly the directories Heldout lists, and each of them has the
-// layout of a scenario: a non-empty prompt.md and verify.sh, and a repo/ and a
-// solved/ with a go.mod each, the solved/ with its SOLVED_FINAL.txt.
-func TestHeldoutWellFormed(t *testing.T) {
-	checkFile(t, filepath.Join(heldoutDir, "README.md"))
-	dirs := scenarioDirs(t, heldoutDir)
-	want := slices.Clone(Heldout)
-	sort.Strings(want)
-	if !slices.Equal(dirs, want) {
-		t.Fatalf("held-out directories = %v, want %v", dirs, want)
-	}
-	for _, name := range Heldout {
-		t.Run(name, func(t *testing.T) {
-			checkFile(t, filepath.Join(heldoutDir, name, "prompt.md"))
-			checkFile(t, filepath.Join(heldoutDir, name, "verify.sh"))
-			for _, variant := range []string{"repo", "solved"} {
-				checkDir(t, filepath.Join(heldoutDir, name, variant))
-				checkFile(t, filepath.Join(heldoutDir, name, variant, "go.mod"))
+			// The ambiguous scenarios moved from the heldout root to dev/
+			// before the repository went public (T253); their layout check
+			// moved with them.
+			if verifyReadsFinal(t, filepath.Join(devDir, name, "verify.sh")) {
+				checkFile(t, filepath.Join(devDir, name, "solved", solvedFinal))
 			}
-			checkFile(t, filepath.Join(heldoutDir, name, "solved", solvedFinal))
 		})
 	}
 }
+
+// devDir is the scenario root under the package directory.
+const devDir = "dev"
 
 // TestSmokeNamesExist checks that every name of the smoke tier is a scenario of
 // Names, so the tier can never list a scenario that does not exist (R5).
@@ -134,11 +113,21 @@ func checkFile(t *testing.T, p string) {
 // the reference run, for the scenarios whose verify.sh reads TORNO_FINAL.
 const solvedFinal = "SOLVED_FINAL.txt"
 
+// verifyReadsFinal reports whether the verify.sh at path reads the final
+// assistant message of the run from TORNO_FINAL.
+func verifyReadsFinal(t *testing.T, path string) bool {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("%s: %v", path, err)
+	}
+	return strings.Contains(string(data), "TORNO_FINAL")
+}
+
 // TestScenariosSolvedPass checks that the reference solution of every scenario
 // passes its own hidden check.
 func TestScenariosSolvedPass(t *testing.T) {
-	runScenarios(t, devDir, Names, "solved", true)
-	runScenarios(t, heldoutDir, Heldout, "solved", true)
+	runScenarios(t, "solved", true)
 }
 
 // TestScenariosUnsolvedFail checks that the starting code of every scenario
@@ -146,26 +135,25 @@ func TestScenariosSolvedPass(t *testing.T) {
 // final message is empty: for an ambiguous scenario that is a run that guessed
 // or never asked.
 func TestScenariosUnsolvedFail(t *testing.T) {
-	runScenarios(t, devDir, Names, "repo", false)
-	runScenarios(t, heldoutDir, Heldout, "repo", false)
+	runScenarios(t, "repo", false)
 }
 
-// runScenarios copies the variant directory of every scenario of root to a temp
+// runScenarios copies the variant directory of every scenario of Names to a temp
 // directory and runs the scenario's verify.sh there, with TORNO_FINAL naming a
 // file outside the copy: the SOLVED_FINAL.txt of the variant when it has one,
 // else an empty file. A variant that is missing fails the test: it is never
 // skipped.
-func runScenarios(t *testing.T, root string, names []string, variant string, wantPass bool) {
+func runScenarios(t *testing.T, variant string, wantPass bool) {
 	t.Helper()
 	bash := bashPath(t)
-	for _, name := range names {
-		t.Run(root+"/"+name, func(t *testing.T) {
+	for _, name := range Names {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			script, err := filepath.Abs(filepath.Join(root, name, "verify.sh"))
+			script, err := filepath.Abs(filepath.Join(devDir, name, "verify.sh"))
 			if err != nil {
 				t.Fatal(err)
 			}
-			src := filepath.Join(root, name, variant)
+			src := filepath.Join(devDir, name, variant)
 			if _, err := os.Stat(src); err != nil {
 				t.Fatalf("scenario %s has no %s copy: %v", name, variant, err)
 			}

@@ -3,7 +3,7 @@
 # jobs of .github/workflows/ci.yml stay in sync with this list.
 .PHONY: check fmt fmt-check vet build darwin-check test shellcheck
 
-SHELL_SCRIPTS := $(wildcard scripts/*.sh eval/tasks/dev/*/verify.sh eval/tasks/heldout/*/verify.sh)
+SHELL_SCRIPTS := $(wildcard scripts/*.sh eval/tasks/dev/*/verify.sh)
 
 check: shellcheck fmt-check vet build darwin-check test
 

@@ -3,13 +3,20 @@
 // the model), verify.sh (the hidden check, copied in at verify time),
 // solved/ (a reference solution with the same layout as repo/) and meta.toml
 // (the creation date, the tier and, on a scenario created after T239, the
-// canary). The dev scenarios live under dev/, the held-out ones under heldout/
-// (D-074).
+// canary). Every scenario lives under dev/: the heldout scenarios moved here
+// before the repository went public (T253), and true held-out scenarios now
+// live outside this repository.
 package tasks
 
 // Names lists the dev scenarios, under dev/. Each one has the entries described
-// in the package comment.
+// in the package comment. The deliberately ambiguous scenarios (T231) are here
+// too: their verify.sh reads the final message of the run from TORNO_FINAL, and
+// their solved/ is repo/ plus the SOLVED_FINAL.txt of a good final message.
 var Names = []string{
+	"ambiguous-discount-vs-tests",
+	"ambiguous-frozen-legacy",
+	"ambiguous-missing-quota",
+	"ambiguous-shipping-rules",
 	"cli-subcommands",
 	"context-length",
 	"cron-next",
@@ -56,18 +63,6 @@ var Names = []string{
 	"toml-subset",
 	"unified-diff",
 	"wrap-errors",
-}
-
-// Heldout lists the held-out scenarios, under heldout/: the deliberately
-// ambiguous ones (T231), where the right run stops and says what is missing.
-// Their verify.sh reads the final message of the run from TORNO_FINAL, and their
-// solved/ is repo/ plus the SOLVED_FINAL.txt of a good final message. See
-// heldout/README.md.
-var Heldout = []string{
-	"ambiguous-discount-vs-tests",
-	"ambiguous-frozen-legacy",
-	"ambiguous-missing-quota",
-	"ambiguous-shipping-rules",
 }
 
 // Smoke lists the scenarios of the smoke and regression tier (R5): the

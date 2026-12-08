@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Scaffold a new evaluation scenario (T239).
 #
-# Usage: eval/tasks/new-scenario.sh NAME [dev|heldout]
+# Usage: eval/tasks/new-scenario.sh NAME
 #
-# Creates <tasks>/<root>/NAME with meta.toml (today's date, the discriminating
+# Creates <tasks>/dev/NAME with meta.toml (today's date, the discriminating
 # tier and a fresh canary), an empty repo/ and solved/, and prompt.md and
 # verify.sh stubs that carry the canary. The canary marks a scenario created
 # after T239: the same string is written as a comment in meta.toml, prompt.md,
@@ -12,28 +12,22 @@
 set -euo pipefail
 
 usage() {
-	echo "usage: new-scenario.sh NAME [dev|heldout]" >&2
+	echo "usage: new-scenario.sh NAME" >&2
 }
 
-if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
+if [ "$#" -ne 1 ]; then
 	usage
 	exit 2
 fi
 
 name=$1
-kind=${2:-dev}
+# Every scenario lives under dev/: the heldout root is gone (T253), and true
+# held-out scenarios live outside this repository.
+kind=dev
 
 case "$name" in
 	'' | . | .. | */*)
 		echo "new-scenario: NAME must be a plain directory name" >&2
-		exit 2
-		;;
-esac
-
-case "$kind" in
-	dev | heldout) ;;
-	*)
-		echo "new-scenario: unknown root '$kind': must be dev or heldout" >&2
 		exit 2
 		;;
 esac

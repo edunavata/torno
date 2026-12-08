@@ -47,15 +47,11 @@ func scenarioMeta(t *testing.T, dir string) meta {
 	return m
 }
 
-// metaScenarios returns the name and directory of every scenario, dev first
-// and held-out after.
+// metaScenarios returns the name and directory of every scenario, under dev/.
 func metaScenarios() []struct{ name, dir string } {
-	out := make([]struct{ name, dir string }, 0, len(Names)+len(Heldout))
+	out := make([]struct{ name, dir string }, 0, len(Names))
 	for _, name := range Names {
 		out = append(out, struct{ name, dir string }{name, filepath.Join(devDir, name)})
-	}
-	for _, name := range Heldout {
-		out = append(out, struct{ name, dir string }{name, filepath.Join(heldoutDir, name)})
 	}
 	return out
 }
@@ -221,39 +217,33 @@ func TestNewScenarioScript(t *testing.T) {
 	if err := os.WriteFile(path, script, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for _, kind := range []string{devDir, heldoutDir} {
-		if err := os.Mkdir(filepath.Join(root, kind), 0o755); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.Mkdir(filepath.Join(root, devDir), 0o755); err != nil {
+		t.Fatal(err)
 	}
 
-	for _, kind := range []string{devDir, heldoutDir} {
-		t.Run(kind, func(t *testing.T) {
-			cmd := exec.Command("bash", path, "new-one", kind)
-			if out, err := cmd.CombinedOutput(); err != nil {
-				t.Fatalf("new-scenario.sh: %v\n%s", err, out)
-			}
-			dir := filepath.Join(root, kind, "new-one")
-			m := scenarioMeta(t, dir)
-			if today := time.Now().Format("2006-01-02"); m.Created != today {
-				t.Errorf("created = %q, want today %q", m.Created, today)
-			}
-			if m.Tier != tierDiscriminating {
-				t.Errorf("tier = %q, want %q", m.Tier, tierDiscriminating)
-			}
-			if !canaryRE.MatchString(m.Canary) {
-				t.Errorf("canary = %q, want torno-eval-canary-<uuid4>", m.Canary)
-			}
-			for _, rel := range []string{"repo", "solved"} {
-				if _, err := os.Stat(filepath.Join(dir, rel)); err != nil {
-					t.Errorf("%s: %v", rel, err)
-				}
-			}
-			for _, rel := range []string{"prompt.md", "verify.sh"} {
-				if !fileHas(filepath.Join(dir, rel), m.Canary) {
-					t.Errorf("%s does not carry the canary", rel)
-				}
-			}
-		})
+	cmd := exec.Command("bash", path, "new-one")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("new-scenario.sh: %v\n%s", err, out)
+	}
+	dir := filepath.Join(root, devDir, "new-one")
+	m := scenarioMeta(t, dir)
+	if today := time.Now().Format("2006-01-02"); m.Created != today {
+		t.Errorf("created = %q, want today %q", m.Created, today)
+	}
+	if m.Tier != tierDiscriminating {
+		t.Errorf("tier = %q, want %q", m.Tier, tierDiscriminating)
+	}
+	if !canaryRE.MatchString(m.Canary) {
+		t.Errorf("canary = %q, want torno-eval-canary-<uuid4>", m.Canary)
+	}
+	for _, rel := range []string{"repo", "solved"} {
+		if _, err := os.Stat(filepath.Join(dir, rel)); err != nil {
+			t.Errorf("%s: %v", rel, err)
+		}
+	}
+	for _, rel := range []string{"prompt.md", "verify.sh"} {
+		if !fileHas(filepath.Join(dir, rel), m.Canary) {
+			t.Errorf("%s does not carry the canary", rel)
+		}
 	}
 }
