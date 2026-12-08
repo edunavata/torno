@@ -123,16 +123,17 @@ The two mature models are Claude Code's and Codex's, and they combine well:
 ### Chosen models (prices from the catalog cache, December 5, 2026)
 
 All are currently available on OpenRouter. Prices per million tokens, taken
-from `~/.cache/torno/models.json`. Roles: `coder` writes code and `explorer`
-reads and searches, and both are chosen with `--model`; `sonnet` runs only
+from `~/.cache/torno/models.json`. Roles: `coder` writes code and is the
+default alias; `explorer` reads and searches; both can be chosen with
+`--model`; `sonnet` runs only
 when named explicitly, never as a fallback.
 
 | Model | OpenRouter slug | Input | Output | Context | Note |
 | --- | --- | --- | --- | --- | --- |
 | [Gemma 4 31B](https://openrouter.ai/google/gemma-4-31b-it%3Afree?view=api) | `google/gemma-4-31b-it:free` | free | free | 262K | `gemma-free`; native tool calling |
 | [Nemotron 3.5 Super VL](https://openrouter.ai/nvidia/nemotron-3.5-super-vl:free) | `nvidia/nemotron-3.5-super-vl:free` | free | free | 1M | `nemotron-free`; NVIDIA logs prompts: do not send confidential data |
-| [GLM 5.3 Flash](https://openrouter.ai/compare/xiaomi/mimo-v2.6-flash/z-ai/glm-5.3-flash/deepseek/deepseek-v4.1-flash) | `z-ai/glm-5.3-flash` | $0.15 | $0.50 | 1M | `glm-flash`, the default alias |
-| DeepSeek V4.1 Flash | `deepseek/deepseek-v4.1-flash` | $0.0503 | $0.48 | 1M | `coder`; automatic caching |
+| [GLM 5.3 Flash](https://openrouter.ai/compare/xiaomi/mimo-v2.6-flash/z-ai/glm-5.3-flash/deepseek/deepseek-v4.1-flash) | `z-ai/glm-5.3-flash` | $0.15 | $0.50 | 1M | `glm-flash`, `coder`'s fallback at the ceiling |
+| DeepSeek V4.1 Flash | `deepseek/deepseek-v4.1-flash` | $0.0503 | $0.48 | 1M | `coder`, the default alias; automatic caching |
 | MiniMax M3.1 Flash | `minimax/minimax-m3.1-flash` | $0.075 | $0.30 | 1M | `explorer`; `overrides` double the price for part of the day |
 | MiMo-V2.6-Flash | `xiaomi/mimo-v2.6-flash` | $0.14 | $0.28 | 1M | `mimo-flash`; cheapest paid fallback |
 | [Claude Sonnet 5.5](https://openrouter.ai/anthropic/claude-sonnet-5.5/llms.txt) | `anthropic/claude-sonnet-5.5` | $2 | $10 | 1M | `--model sonnet` only, never a fallback |
@@ -272,10 +273,12 @@ Why this shape:
 ### Provider robustness
 
 - **Retries:** on 429, 5xx, and network errors, with exponential backoff and jitter, respecting `Retry-After`. Configurable maximum, e.g., 5. If an error arrives mid-stream, the partial response is discarded and retried in full; `Retry` is emitted so the user sees it.
-- **Model fallback:** ordered list in config. After exhausting retries, switch to the next model and emit `ModelFallback`. Never fall back from a free model to a paid one unless config explicitly allows it.
+- **Model fallback:** ordered list in config. After exhausting retries, switch to the next model and emit `ModelFallback`. Never fall back from a free model to a paid one unless config explicitly allows it. The opt-in also has a ceiling: a fallback above $0.50 per 1M output tokens is skipped at startup, also between paid models (D-021/D-024).
 - **Malformed tool calls:** if arguments are not valid JSON or fail the schema, return an error result explaining the failure. After three consecutive failures in the same turn, stop with a clear error. If a tool call arrives without an id, generate one.
 - **Models without tools:** check the catalog (`supported_parameters`) at startup and reject the model with a clear message instead of failing mid-session.
 - **Context too long:** if the provider rejects it, compact and retry once, like OpenCode.
+
+> Changed: 2026-12-08, ceiling $0.50 so glm-flash can back coder (Edu).
 
 ### Custom HTTP client
 
@@ -294,11 +297,16 @@ I recommend a custom Chat Completions client (~400 lines) instead of the officia
 Layered TOML: `~/.config/torno/config.toml`, then project `.torno/config.toml`, then flags. Codex uses TOML; Claude Code and Crush use JSON. I choose TOML because it is written by hand and supports comments. API keys never go into the file: the environment variable name is specified instead.
 
 ```toml
-default_model = "glm-flash"
+default_model = "coder"
 
 [providers.openrouter]
 base_url = "https://openrouter.ai/api/v1"
 api_key_env = "OPENROUTER_API_KEY"
+
+[models.coder]
+provider = "openrouter"
+id = "deepseek/deepseek-v4.1-flash"
+fallback = ["glm-flash"]
 
 [models.glm-flash]
 provider = "openrouter"

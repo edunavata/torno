@@ -48,7 +48,7 @@ export OPENROUTER_API_KEY=sk-or-...
 torno -p "what does this repo do?"
 ```
 
-The default alias is `glm-flash` (`z-ai/glm-5.3-flash`); `--model` takes a config alias or a raw `vendor/name` id. Add `-v` to watch the run: one line per event on stderr, never on stdout, so the machine-readable formats stay clean.
+The default alias is `coder` (`deepseek/deepseek-v4.1-flash`), with `glm-flash` (`z-ai/glm-5.3-flash`) as its fallback; `--model` takes a config alias or a raw `vendor/name` id. Add `-v` to watch the run: one line per event on stderr, never on stdout, so the machine-readable formats stay clean.
 
 ```bash
 torno -p "fix the off-by-one in paging.go and run the tests" \
@@ -87,7 +87,7 @@ From a clone, `make check` runs exactly what CI runs (shellcheck, gofmt, vet, bu
 | Streaming agent loop, typed events, cancellation | done | `internal/agent` |
 | OpenRouter Chat Completions client (SSE, retries, usage/cost) | done | `internal/llm/openai` |
 | Model catalog with a 24 h on-disk cache, browsable with `torno models` | done | `internal/llm/catalog`, `cmd/torno` |
-| Fallback chains, opt-in free→paid under a $0.40/1M output ceiling | done | `internal/agent`, `internal/config` |
+| Fallback chains, opt-in free→paid under a $0.50/1M output ceiling | done | `internal/agent`, `internal/config` |
 | Tools: `read` (a file or one symbol), `outline`, `glob`, `grep`, `edit`, `write`, `bash` | done | `internal/tool/builtin` |
 | Permission profiles and `deny`/`ask`/`allow` rules | done | `internal/permission` |
 | OS sandbox for bash (bubblewrap, Linux) | done; macOS Seatbelt deferred (D-034) | `internal/shell` |
@@ -218,7 +218,7 @@ Total under $0.03, against the H5 target of under $0.50. Caveat recorded with th
 Layers, later wins: embedded defaults < `~/.config/torno/config.toml` < `.torno/config.toml` < flags. API keys never go in a file: name the environment variable. The project layer is untrusted and restricted (D-001/D-002): it may add `deny`/`ask` rules, set `mode` to `plan` or `ask`, set `default_model`, add aliases on providers already defined, lower `max_turns` and `max_cost`, and narrow `network_allow`; nothing else. The full annotated defaults are in [`internal/config/config.example.toml`](internal/config/config.example.toml).
 
 ```toml
-default_model = "glm-flash"
+default_model = "coder"
 max_turns     = 50                 # 1..500, model calls per run
 
 [providers.openrouter]
@@ -226,16 +226,17 @@ base_url    = "https://openrouter.ai/api/v1"
 api_key_env = "OPENROUTER_API_KEY"
 max_retries = 5                    # on 429, 5xx and network errors
 
-[models.glm-flash]                 # the default alias
+[models.coder]                     # the default alias, writing code
+provider         = "openrouter"
+id               = "deepseek/deepseek-v4.1-flash"
+reasoning_effort = "high"
+fallback         = ["glm-flash"]
+
+[models.glm-flash]                 # coder's fallback
 provider         = "openrouter"
 id               = "z-ai/glm-5.3-flash"
 reasoning_effort = "low"           # none, minimal, low, medium, high, xhigh, max
 fallback         = ["mimo-flash"]
-
-[models.coder]                     # writing code
-provider         = "openrouter"
-id               = "deepseek/deepseek-v4.1-flash"
-reasoning_effort = "high"
 
 [permissions]
 mode  = "ask"                      # plan, ask, edit

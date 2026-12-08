@@ -8,7 +8,7 @@
 # compaction.threshold, reasoning_effort or allow_paid_fallback: those belong
 # to the user.
 
-default_model = "glm-flash"
+default_model = "coder"
 
 # max_turns is how many model calls a run may make before it stops with
 # "error_max_turns" (1 to 500). The user layer sets it freely; the project
@@ -46,7 +46,7 @@ max_retries = 5 # on 429, 5xx and network errors
 #
 # allow_paid_fallback (false by default) also is user layer only. On a free
 # model it lets the chain continue into a paid one after the normal retries,
-# as long as that model costs at most $0.40 per 1M output tokens; a dearer
+# as long as that model costs at most $0.50 per 1M output tokens; a dearer
 # fallback is skipped at startup with a warning (D-024).
 
 # Free fallback only: never falls back from a free model to a paid one.
@@ -65,18 +65,19 @@ id       = "google/gemma-4-26b-a4b-it:free"
 provider = "openrouter"
 id       = "nvidia/nemotron-3.5-super-vl:free"
 
-[models.glm-flash] # $0.15/$0.50 per 1M: the default alias
+[models.glm-flash] # $0.15/$0.50 per 1M: coder's fallback, at the ceiling
 provider         = "openrouter"
 id               = "z-ai/glm-5.3-flash"
 reasoning_effort = "low" # it reasons at max effort by default
-# coder costs $0.48 per 1M output tokens, over the ceiling for a fallback, so
-# the default falls back to the cheapest paid model instead.
-fallback = ["mimo-flash"]
+fallback         = ["mimo-flash"]
 
-[models.coder] # $0.0503/$0.48 per 1M: writing code
+[models.coder] # $0.0503/$0.48 per 1M: the default alias, writing code
 provider         = "openrouter"
 id               = "deepseek/deepseek-v4.1-flash"
 reasoning_effort = "high"
+# coder passes 88.9% of the discriminating scenarios against glm-flash's 53.3%
+# at a lower cost per passed run, so it is the default and glm-flash backs it.
+fallback = ["glm-flash"]
 
 [models.explorer] # $0.075/$0.30 per 1M: reading and searching
 provider         = "openrouter"

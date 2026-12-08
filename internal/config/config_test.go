@@ -26,7 +26,7 @@ func TestDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.DefaultModel != "glm-flash" {
+	if c.DefaultModel != "coder" {
 		t.Errorf("default_model = %q", c.DefaultModel)
 	}
 	if got := c.Models["gemma-free"].ID; got != "google/gemma-4-31b-it:free" {
@@ -34,6 +34,22 @@ func TestDefaults(t *testing.T) {
 	}
 	if r := c.Providers["openrouter"].MaxRetries; r == nil || *r != 5 {
 		t.Errorf("max_retries = %v", r)
+	}
+}
+
+func TestDefaultCoderChain(t *testing.T) {
+	c, err := load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.DefaultModel; got != "coder" {
+		t.Fatalf("default_model = %q, want coder", got)
+	}
+	if got := c.Models["coder"].Fallback; !reflect.DeepEqual(got, []string{"glm-flash"}) {
+		t.Errorf("coder fallback = %v, want [glm-flash]", got)
+	}
+	if got := c.Models["glm-flash"].Fallback; !reflect.DeepEqual(got, []string{"mimo-flash"}) {
+		t.Errorf("glm-flash fallback = %v, want [mimo-flash]", got)
 	}
 }
 
@@ -53,8 +69,8 @@ max_retries = 2
 		wantRetries int
 		wantGLMID   string
 	}{
-		{"defaults only", nil, "glm-flash", 5, "z-ai/glm-5.3-flash"},
-		{"missing files skipped", []string{filepath.Join(dir, "nope.toml")}, "glm-flash", 5, "z-ai/glm-5.3-flash"},
+		{"defaults only", nil, "coder", 5, "z-ai/glm-5.3-flash"},
+		{"missing files skipped", []string{filepath.Join(dir, "nope.toml")}, "coder", 5, "z-ai/glm-5.3-flash"},
 		{"user overrides", []string{user, noProject}, "gemma-free", 2, "z-ai/glm-5.3-flash"},
 		{"project overrides user", []string{user, proj}, "nemotron-free", 2, "z-ai/glm-5.3-flash"},
 		{"zero disables user retries", []string{user, zero, noProject}, "gemma-free", 0, "z-ai/glm-5.3-flash"},
@@ -306,7 +322,7 @@ func TestProjectLayer(t *testing.T) {
 		{"permissions allow", "[permissions]\nallow = [\"Bash(*)\"]\n", "permissions.allow"},
 		{"mode edit", "[permissions]\nmode = \"edit\"\n", "permissions.mode"},
 		{"mode bypass", "[permissions]\nmode = \"bypass\"\n", "permissions.mode"},
-		{"redefined default alias", "[models.glm-flash]\nprovider = \"openrouter\"\nid = \"x/y\"\n", "models.glm-flash"},
+		{"redefined lower-layer alias", "[models.glm-flash]\nprovider = \"openrouter\"\nid = \"x/y\"\n", "models.glm-flash"},
 		{"redefined user alias", "[models.mine-x]\nprovider = \"mine\"\nid = \"x/y\"\n", "models.mine-x"},
 		{"reasoning_effort", "[models.new]\nprovider = \"openrouter\"\nid = \"x/y\"\nreasoning_effort = \"high\"\n", "models.new.reasoning_effort"},
 		{"allow_paid_fallback", "[models.new]\nprovider = \"openrouter\"\nid = \"x/y\"\nallow_paid_fallback = true\n", "models.new.allow_paid_fallback"},

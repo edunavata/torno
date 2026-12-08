@@ -15,8 +15,8 @@ const (
 )
 
 // MaxFallbackCompletionPrice is the ceiling for a fallback model, in dollars per
-// completion token ($0.40 per 1M tokens, the unit of catalog.Model.CompletionPrice).
-const MaxFallbackCompletionPrice = 0.40e-6
+// completion token ($0.50 per 1M tokens, the unit of catalog.Model.CompletionPrice).
+const MaxFallbackCompletionPrice = 0.50e-6
 
 type action int
 

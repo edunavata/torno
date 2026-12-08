@@ -80,8 +80,9 @@ func TestPaidFallbackCeiling(t *testing.T) {
 	}{
 		{"flag off: cheap paid refused", false, paid("b", 0.1e-6), actFail},
 		{"flag on: cheap paid", true, paid("b", 0.1e-6), actFallback},
-		{"flag on: exactly the ceiling", true, paid("b", MaxFallbackCompletionPrice), actFallback},
-		{"flag on: above the ceiling refused", true, paid("b", 0.5e-6), actFail},
+		{"flag on: at the ceiling ($0.50)", true, paid("b", 0.50e-6), actFallback},
+		{"flag on: exactly MaxFallbackCompletionPrice", true, paid("b", MaxFallbackCompletionPrice), actFallback},
+		{"flag on: above the ceiling ($0.51) refused", true, paid("b", 0.51e-6), actFail},
 		{"flag on: free still fine", true, ref("b", true), actFallback},
 	}
 	for _, tt := range tests {

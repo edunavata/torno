@@ -16,6 +16,7 @@ func TestResolveModels(t *testing.T) {
 		"notool": {},
 		"cheap":  {SupportsTools: true, SupportsReasoning: true, CompletionPrice: MaxFallbackCompletionPrice},
 		"dear":   {SupportsTools: true, SupportsReasoning: true, CompletionPrice: MaxFallbackCompletionPrice * 2},
+		"over":   {SupportsTools: true, SupportsReasoning: true, CompletionPrice: 0.51e-6},
 	}
 	get := func(_ context.Context, id string) (catalog.Model, error) {
 		if m, ok := cat[id]; ok {
@@ -33,6 +34,7 @@ func TestResolveModels(t *testing.T) {
 		{"invalid ones skipped", []string{"gone", "ok1", "notool", "ok2"}, []string{"ok1", "ok2"}, ""},
 		{"primary invalid, fallback used", []string{"notool", "ok2"}, []string{"ok2"}, ""},
 		{"expensive fallback skipped", []string{"ok1", "dear", "cheap"}, []string{"ok1", "cheap"}, ""},
+		{"fallback just over the ceiling skipped", []string{"ok1", "over", "cheap"}, []string{"ok1", "cheap"}, ""},
 		{"expensive primary allowed", []string{"dear", "ok2"}, []string{"dear", "ok2"}, ""},
 		{"none left", []string{"gone", "notool"}, nil, "no usable model"},
 	}
