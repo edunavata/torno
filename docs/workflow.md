@@ -372,6 +372,20 @@ scripts/run-task.sh 55 run-task-script spec.md [--model M] [--max-turns T]
   `make check` OK in green or FAILED in red, and every question in bold yellow
   after a blank line and a separator, with its default answer shown as `[y/N]`.
   Colors only when stderr is a terminal and `NO_COLOR` is unset.
+- Eval candidates (T274): at the very end of every run, pass or fail, the script
+  calls `scripts/eval-candidates.sh` with the run's exit status, the largest
+  `num_turns` of its runs against `--max-turns`, the `make check` and gate
+  results, whether a fresh or an escalated session ran, the total cost and the
+  commit the worktree was created from. When at least one signal fires (out of
+  turns, torno exit not 0, make check failed, gate failed, a fix round, an
+  escalation, or a cost above 3x the median of the last 20 `Torno-Cost` values)
+  the script appends one row to `eval/candidates.md` of the main checkout; the
+  manual form `scripts/eval-candidates.sh --manual N SLUG "reason"` records a
+  task that had to fix what an earlier one broke. The file itself explains the
+  signals and the promotion rule, and the rows are raw data for a later
+  promotion to `eval/tasks/dev`. The call never fails the run: a missing or
+  unwritable file prints one warning and exits 0. A row is not part of the task
+  commit; commit the rows with the other chore changes.
 
 ## clip.sh
 

@@ -985,6 +985,7 @@ record_metrics() {
 # session.
 steps() {
 	local run_model=$1
+	checked=1
 	phase "make check in $wt"
 	set +e
 	(cd "$wt" && "$torno" sandbox -- make check </dev/null) 2>&1 | tee "$check_log"
@@ -1039,6 +1040,51 @@ last_code=
 summary=
 check_code=0
 check_word=PASS
+# checked is set by steps(): a run that never reached make check and the gate
+# has no result of either to report, and its row must not claim one.
+checked=0
+
+# --- eval candidates (T274) ------------------------------------------------
+# One row per run that showed a failure signal lands in eval/candidates.md of
+# the main checkout (scripts/eval-candidates.sh): a later task promotes the
+# reproducible rows to eval scenarios. The call sits in an EXIT trap, so it
+# covers every way out of a started run (pass, fail, blocked, escalation
+# declined) without touching any of them; eval-candidates.sh warns and exits 0
+# on every problem, so the trap cannot change the status of the run. The row is
+# not part of the task commit: it is committed with the other chore changes of
+# the main checkout.
+parent_commit=
+capture_candidates() {
+	local json t turns=0 word
+	local -a args=()
+	for json in "$run1" "${run2:-}" "${run3:-}"; do
+		[ -n "$json" ] && [ -f "$json" ] || continue
+		t=$(json_field "$json" num_turns 2>/dev/null || true)
+		[ -n "$t" ] || continue
+		if [ "$t" -gt "$turns" ]; then turns=$t; fi
+	done
+	args=(--repo "$root" --task "$n" --slug "$slug"
+		--turns "$turns" --max-turns "$max" --cost "$total_cost"
+		--parent "$parent_commit")
+	if [ -n "${last_code:-}" ]; then
+		args+=(--exit "$last_code")
+	fi
+	if [ "$checked" -eq 1 ]; then
+		word=pass
+		if [ "$check_code" -ne 0 ]; then word=fail; fi
+		args+=(--check "$word")
+		word=pass
+		if [ "$gate_code" -ne 0 ]; then word=fail; fi
+		args+=(--gate "$word")
+	fi
+	if [ -n "${code2:-}" ]; then
+		args+=(--fix-round)
+	fi
+	if [ -n "${code3:-}" ]; then
+		args+=(--escalated)
+	fi
+	"$(dirname "$0")/eval-candidates.sh" "${args[@]}" || true
+}
 
 # 1. Worktree on a fresh branch from origin/main.
 git -C "$root" fetch -q origin </dev/null
@@ -1047,6 +1093,10 @@ if [ -e "$wt" ] || git -C "$root" show-ref --verify --quiet "refs/heads/$branch"
 	exit 1
 fi
 git -C "$root" worktree add "$wt" -b "$branch" origin/main
+# The base the run started from: the candidate row names it, so a failure can be
+# reproduced from that commit (T274).
+parent_commit=$(git -C "$wt" rev-parse --short HEAD)
+trap capture_candidates EXIT
 
 # 2. First session.
 run_torno "$spec_text" "$run1" 'run 1' "$model"
