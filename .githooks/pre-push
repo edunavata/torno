@@ -1,8 +1,11 @@
 #!/bin/sh
-# Run the same checks as CI before each push, inside the torno sandbox when
-# torno-stable is installed (D-044): make check runs model-written tests.
-if command -v torno-stable >/dev/null 2>&1; then
-	exec torno-stable sandbox -- make check
+# Run the same checks as CI before each push, inside the torno sandbox (D-044,
+# D-095): make check runs model-written tests, so it never runs on the host.
+# GOCACHE points at the sandbox's private /tmp, so a build cache a model
+# poisoned in an earlier sandboxed run cannot fake a pass (T284).
+if ! command -v torno-stable >/dev/null 2>&1; then
+	echo "pre-push: torno-stable not installed; refusing to run make check on the host." >&2
+	echo "pre-push: build it with 'go build -o ~/.local/bin/torno-stable ./cmd/torno' from a reviewed main, or push with --no-verify after checking by hand." >&2
+	exit 1
 fi
-echo "pre-push: torno-stable not installed, running make check on the host (not sandboxed)" >&2
-exec make check
+exec torno-stable sandbox -- env GOCACHE=/tmp/torno-gate-go-build make check
