@@ -3258,8 +3258,8 @@ exec "$@"
 
 // TestPrePushHookSandboxed runs .githooks/pre-push directly, under /bin/sh and
 // with a controlled PATH. With torno-stable installed the hook runs
-// "torno-stable sandbox -- make check"; without it, it prints the warning to
-// stderr and runs plain make check on the host.
+// "torno-stable sandbox -- env GOCACHE=... make check"; without it, it refuses
+// with exit 1 and a message on stderr, and make never runs (no host fallback).
 func TestPrePushHookSandboxed(t *testing.T) {
 	t.Parallel()
 	sh, err := exec.LookPath("sh")
@@ -3273,8 +3273,8 @@ func TestPrePushHookSandboxed(t *testing.T) {
 	hook := filepath.Join(root, ".githooks", "pre-push")
 
 	// runHook runs the hook in a temp work directory with a PATH that holds
-	// only the two stubs (and around them), and returns its output plus the two
-	// log paths.
+	// only the two stubs plus env (the sandbox command line starts with it), and
+	// returns its output plus the two log paths.
 	runHook := func(t *testing.T, withTorno bool) (stdout, stderr string, code int, tornoLog, makeLog string) {
 		t.Helper()
 		dir := t.TempDir()
@@ -3288,6 +3288,13 @@ func TestPrePushHookSandboxed(t *testing.T) {
 		tornoLog = filepath.Join(dir, "torno-args.txt")
 		makeLog = filepath.Join(dir, "make-args.txt")
 		writeFile(t, filepath.Join(bin, "make"), prePushMakeStub, 0o755)
+		envPath, err := exec.LookPath("env")
+		if err != nil {
+			t.Skip("env not found in PATH")
+		}
+		if err := os.Symlink(envPath, filepath.Join(bin, "env")); err != nil {
+			t.Fatal(err)
+		}
 		if withTorno {
 			writeFile(t, filepath.Join(bin, "torno-stable"), prePushTornoStub, 0o755)
 		}
@@ -3317,7 +3324,7 @@ func TestPrePushHookSandboxed(t *testing.T) {
 		if code != 0 {
 			t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
 		}
-		if lines, want := readLines(t, tornoLog), []string{"sandbox -- make check"}; !slices.Equal(lines, want) {
+		if lines, want := readLines(t, tornoLog), []string{"sandbox -- env GOCACHE=/tmp/torno-gate-go-build make check"}; !slices.Equal(lines, want) {
 			t.Errorf("torno-stable was called as %q, want %q", lines, want)
 		}
 		if want := []string{"check"}; !slices.Equal(readLines(t, makeLog), want) {
@@ -3333,15 +3340,15 @@ func TestPrePushHookSandboxed(t *testing.T) {
 
 	t.Run("torno-stable is not on PATH", func(t *testing.T) {
 		stdout, stderr, code, tornoLog, makeLog := runHook(t, false)
-		if code != 0 {
-			t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
+		if code != 1 {
+			t.Fatalf("exit = %d, want 1; stderr:\n%s", code, stderr)
 		}
-		want := "pre-push: torno-stable not installed, running make check on the host (not sandboxed)"
+		want := "pre-push: torno-stable not installed; refusing to run make check on the host."
 		if !strings.Contains(stderr, want) {
 			t.Errorf("stderr does not contain %q:\n%s", want, stderr)
 		}
-		if want := []string{"check"}; !slices.Equal(readLines(t, makeLog), want) {
-			t.Errorf("make was called as %q, want %q (make check on the host)", readLines(t, makeLog), want)
+		if lines := readLines(t, makeLog); lines != nil {
+			t.Errorf("make ran without torno-stable on PATH: %q", lines)
 		}
 		if lines := readLines(t, tornoLog); lines != nil {
 			t.Errorf("the hook called torno-stable without it being on PATH: %q", lines)
