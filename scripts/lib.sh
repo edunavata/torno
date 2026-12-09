@@ -12,6 +12,14 @@ fi
 
 rule=$(printf -- '-%.0s' {1..60})
 
+# fresh_gocache prefixes a command run through `torno sandbox --` that decides a
+# verdict (make check, the gate's go test). The sandbox binds one Go build cache
+# writable into every command, and a model can poison it so a later run reads a
+# fake build or test PASS. /tmp inside `torno sandbox` is a private tmpfs, so
+# this GOCACHE starts empty and is gone afterwards: nothing earlier is trusted.
+# shellcheck disable=SC2034 # used by the sourcing scripts
+fresh_gocache=(env GOCACHE=/tmp/torno-gate-go-build)
+
 # color_line <sgr> <text> prints text to stderr in the given color, or plain
 # when colors are off.
 color_line() {

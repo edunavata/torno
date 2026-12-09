@@ -74,10 +74,21 @@ var secretSuffixes = []string{"_KEY", "_TOKEN", "_SECRET", "_PASSWORD", "_PASS",
 // Local runs commands with bash on this machine. Secrets are removed from the
 // inherited environment: the variables named in Strip, PGPASSWORD, MYSQL_PWD,
 // CDPATH, any *_KEY, *_TOKEN, *_SECRET, *_PASSWORD, *_PASS, *_APIKEY,
-// *_CREDENTIALS, and *_URL values containing credentials. Cmd.Env
-// is added afterwards and is never filtered.
+// *_CREDENTIALS, and *_URL values containing credentials. With Allowlist that
+// suffix heuristic is replaced by a stricter rule: only allowEnv and LC_* pass.
+// Cmd.Env is added afterwards and is never filtered.
 type Local struct {
-	Strip []string
+	Strip     []string
+	Allowlist bool
+}
+
+// allowEnv are the only inherited variables an Allowlist run passes on, besides
+// LC_*: the process basics and the Go build settings that carry no secret
+// (GOPROXY, GOAUTH, GOPRIVATE and the like are left out on purpose).
+var allowEnv = []string{
+	"PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "TERM", "TZ", "TMPDIR", "CI", "NO_COLOR",
+	"GOROOT", "GOPATH", "GOFLAGS", "GOOS", "GOARCH", "GOAMD64", "GOARM", "GOARM64", "GOEXPERIMENT",
+	"GOTOOLCHAIN", "GOMAXPROCS", "GOGC", "GOMEMLIMIT", "GODEBUG", "CGO_ENABLED",
 }
 
 // environ returns base without secret variables.
@@ -86,6 +97,12 @@ func (l Local) environ(base []string) []string {
 	for _, kv := range base {
 		name, value, _ := strings.Cut(kv, "=")
 		u := strings.ToUpper(name)
+		if l.Allowlist {
+			if (slices.Contains(allowEnv, name) || strings.HasPrefix(name, "LC_")) && !slices.Contains(l.Strip, name) {
+				out = append(out, kv)
+			}
+			continue
+		}
 		if slices.Contains(l.Strip, name) || slices.Contains(alwaysStrip, u) || slices.ContainsFunc(secretSuffixes, func(s string) bool { return strings.HasSuffix(u, s) }) || (strings.HasSuffix(u, "_URL") && strings.Contains(value, "@")) {
 			continue
 		}

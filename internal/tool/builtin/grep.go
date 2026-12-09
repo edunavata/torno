@@ -25,6 +25,7 @@ const grepSchema = `{"type":"object","properties":{"pattern":{"type":"string","d
 
 // Grep searches file contents. It uses rg when available (honours .gitignore)
 // and falls back to a pure-Go walk that only skips .git and binary files.
+// Neither follows symlinks found while walking.
 type Grep struct {
 	root  string
 	useRg bool
@@ -74,7 +75,7 @@ func (g *Grep) Run(ctx context.Context, input json.RawMessage) (tool.Result, err
 	if g.useRg {
 		out, err = grepRg(ctx, in, base)
 	} else {
-		out, err = grepGo(ctx, in, base, g.root)
+		out, err = grepGo(ctx, in, base)
 	}
 	if ctx.Err() != nil {
 		return tool.Result{}, ctx.Err()
@@ -140,15 +141,11 @@ func grepRg(ctx context.Context, in grepInput, base string) (string, error) {
 	return capNote(out), nil
 }
 
-func grepGo(ctx context.Context, in grepInput, base, root string) (string, error) {
+func grepGo(ctx context.Context, in grepInput, base string) (string, error) {
 	re, err := regexp.Compile(in.Pattern)
 	if err != nil {
 		return "", fmt.Errorf("invalid regex: %w", err)
 	}
-	// Outside the tool's root an --add-dir can have extended permission: a link
-	// there could lead to a file the permission check never saw, so the walk
-	// skips it. Inside the root nothing changes.
-	outsideBase := !withinRoot(root, base)
 	var out []string
 	scan := func(file string) {
 		if isBinary(file) {
@@ -186,7 +183,9 @@ func grepGo(ctx context.Context, in grepInput, base, root string) (string, error
 			}
 			return nil
 		}
-		if outsideBase && d.Type()&fs.ModeSymlink != 0 {
+		// Like rg (no -L): a link found while walking is never followed, whatever
+		// it points at, so a link to ~/.aws/credentials cannot leak.
+		if d.Type()&fs.ModeSymlink != 0 && p != base {
 			return nil
 		}
 		if in.Glob != "" {

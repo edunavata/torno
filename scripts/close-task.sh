@@ -133,7 +133,7 @@ check_after_rebase() {
 		exit 1
 	fi
 	log=$(mktemp)
-	if (cd "$worktree" && "$bin" sandbox -- make check </dev/null) >"$log" 2>&1; then
+	if (cd "$worktree" && "$bin" sandbox -- "${fresh_gocache[@]}" make check</dev/null) >"$log" 2>&1; then
 		rm -f -- "$log"
 		ok_line "make check green after the rebase"
 		return 0

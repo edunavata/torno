@@ -561,11 +561,11 @@ build_diffstat() {
 	changes_none=0
 	: >"$diffstat"
 	git -C "$wt" diff --stat HEAD >>"$diffstat" || true
-	while IFS= read -r path; do
+	while IFS= read -r -d '' path; do
 		[ -n "$path" ] || continue
 		n=$(wc -l <"$wt/$path" 2>/dev/null | tr -d ' ' || true)
 		printf ' %s (new, %s lines)\n' "$path" "${n:-0}" >>"$diffstat"
-	done < <(git -C "$wt" ls-files --others --exclude-standard)
+	done < <(git -C "$wt" ls-files -z --others --exclude-standard)
 	if [ ! -s "$diffstat" ]; then
 		printf 'no files changed\n' >"$diffstat"
 		changes_none=1
@@ -773,7 +773,7 @@ eval_smoke() {
 	local log=$cache/t$n-eval-smoke.txt
 	smoke_reason=
 	rm -f -- "$log"
-	if (cd "$wt" && "$torno" sandbox -- bash -c "$(declare -f smoke_sandboxed); smoke_sandboxed" </dev/null) >"$log" 2>&1; then
+	if (cd "$wt" && "$torno" sandbox -- "${fresh_gocache[@]}" bash -c "$(declare -f smoke_sandboxed); smoke_sandboxed" </dev/null) >"$log" 2>&1; then
 		return 0
 	fi
 	smoke_reason=$(sed -n 's/^smoke-fail: //p' "$log" | tail -n 1)
@@ -803,7 +803,7 @@ gate_fail() {
 # cleanly and left a summary. A check whose list is empty is skipped. Prints one line per check, then the verdict; sets gate_code and
 # cheat_reason.
 run_gate() {
-	local line status path bad name pattern log prefix
+	local line status path old bad name pattern log prefix
 	local missing smoke_diff
 	local -a changed=() new_files=()
 	local -A is_new=()
@@ -814,21 +814,24 @@ run_gate() {
 	gate_note=
 	cheat_reason=
 
-	while IFS= read -r line; do
+	# -z: records end in NUL and paths are never quoted, so a name with a space
+	# or non-ASCII letters reaches the checks as it is on disk.
+	while IFS= read -r -d '' line; do
 		[ -n "$line" ] || continue
 		status=${line:0:2}
 		path=${line:3}
-		# A rename shows as "R  old -> new": both sides are changes.
-		if [[ $path == *" -> "* ]]; then
-			changed+=("${path%% -> *}")
+		# A rename or copy is "XY new" followed by the old path as its own
+		# record: both sides are changes.
+		if [[ $status == *[RC]* ]]; then
+			IFS= read -r -d '' old || true
+			changed+=("$old")
 		fi
-		path=${path##* -> }
 		changed+=("$path")
 		if [ "$status" = '??' ]; then
 			new_files+=("$path")
 			is_new["$path"]=1
 		fi
-	done < <(git -C "$wt" status --porcelain -uall)
+	done < <(git -C "$wt" status --porcelain -z -uall)
 
 	# (a) changed and new files live inside the allowed paths.
 	if [ "${#spec_paths[@]}" -eq 0 ]; then
@@ -859,7 +862,7 @@ run_gate() {
 			fi
 		done
 		local -a failed=()
-		if ! (cd "$wt" && "$torno" sandbox -- go test ./... -run "^($pattern)$" -count=1 </dev/null) >"$log" 2>&1; then
+		if ! (cd "$wt" && "$torno" sandbox -- "${fresh_gocache[@]}" go test ./... -run "^($pattern)$" -count=1 </dev/null) >"$log" 2>&1; then
 			mapfile -t failed < <(awk '$2 == "FAIL:" { print $3 }' "$log" | sort -u)
 		fi
 		if [ "${#missing[@]}" -eq 0 ] && [ "${#failed[@]}" -eq 0 ]; then
@@ -1063,7 +1066,7 @@ steps() {
 	checked=1
 	phase "make check in $wt"
 	set +e
-	(cd "$wt" && "$torno" sandbox -- make check </dev/null) 2>&1 | tee "$check_log"
+	(cd "$wt" && "$torno" sandbox -- "${fresh_gocache[@]}" make check</dev/null) 2>&1 | tee "$check_log"
 	check_code=${PIPESTATUS[0]}
 	set -e
 	check_word=FAIL

@@ -223,7 +223,8 @@ flowchart TD
   - Every sandboxed command runs under a seccomp filter (`shell/seccomp_linux.go`, D-058): AF_UNIX sockets, io_uring, namespace creation and mount are refused.
   - The Go build cache is a host directory, `<user cache dir>/torno/go-build`, writable and bound at its own path (`GOCACHE` points to it). Without it, the cache lives in the private `/tmp` and does not persist.
   - In proxy mode `GOMODCACHE` is a torno-owned writable host directory, `<user cache dir>/torno/gomod` (D-066), never the user's own module cache; without a usable cache directory the modules stay read-only.
-  - `DBUS_SESSION_BUS_ADDRESS`, `SSH_AUTH_SOCK`, `GPG_AGENT_INFO`, `XDG_RUNTIME_DIR`, `DISPLAY` and `WAYLAND_DISPLAY` are removed from the sandbox environment (D-031).
+  - The run-task gate and close-task run `make check` and the gate's `go test` with `GOCACHE=/tmp/torno-gate-go-build`: the private tmpfs of `torno sandbox` starts empty, so no build or test result a model left in the shared cache is trusted (T284). The pre-push hook still uses the shared cache.
+  - The sandbox environment is an allowlist (`shell.allowEnv` and `LC_*`: PATH, HOME, USER, LANG, TERM, TZ, TMPDIR, CI and the Go build variables without secrets); every other inherited variable is dropped (T284). The host-side `Local` shell (sandbox off) keeps the older rule: it strips `Strip`, `*_KEY`, `*_TOKEN`, `*_SECRET` and similar suffixes. `DBUS_SESSION_BUS_ADDRESS`, `SSH_AUTH_SOCK`, `GPG_AGENT_INFO`, `XDG_RUNTIME_DIR`, `DISPLAY` and `WAYLAND_DISPLAY` are not on the list (D-031).
   - `$HOME` is an empty tmpfs except the working directory, `--add-dir`, GOROOT/GOMODCACHE, worktree git dirs and PATH entries (D-028).
   - `--unshare-all`, with `--share-net` only when `sandbox_network = true`; in proxy mode there is no `--share-net`, and the torno binary is bound read-only at `/run/torno` as the relay.
   - `--new-session` and `--die-with-parent`.

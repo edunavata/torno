@@ -222,13 +222,14 @@ func TestBwrapCancelKillsGrandchildren(t *testing.T) {
 
 func TestBwrapEnv(t *testing.T) {
 	needBwrap(t)
-	for k, v := range map[string]string{"FOO_KEY": "s1", "gh_token": "s2", "PGPASSWORD": "s3", "KEEP_ME": "ok", "GOCACHE": "/host/cache"} {
+	for k, v := range map[string]string{"FOO_KEY": "s1", "gh_token": "s2", "PGPASSWORD": "s3", "KEEP_ME": "ok", "LC_ALL": "C", "GOCACHE": "/host/cache"} {
 		t.Setenv(k, v)
 	}
 	cache := t.TempDir()
 	t.Setenv("XDG_CACHE_HOME", cache)
-	res := bwrapRun(t, t.TempDir(), `echo "[$FOO_KEY|$gh_token|$PGPASSWORD|$KEEP_ME|$GOCACHE]"`, false)
-	if got, want := strings.TrimSpace(res.Output), "[|||ok|"+cache+"/torno/go-build]"; got != want {
+	res := bwrapRun(t, t.TempDir(), `echo "[$FOO_KEY|$gh_token|$PGPASSWORD|$KEEP_ME|$LC_ALL|$GOCACHE]"`, false)
+	// KEEP_ME is not on the allowlist: dropped; LC_* passes.
+	if got, want := strings.TrimSpace(res.Output), "[||||C|"+cache+"/torno/go-build]"; got != want {
 		t.Fatalf("got %q want %q", got, want)
 	}
 }
@@ -630,7 +631,8 @@ func TestBwrapStripsSocketEnv(t *testing.T) {
 // TestBwrapStripsGitEnv checks that every repository-location variable git
 // names, and the indexed GIT_CONFIG_* ones, are gone inside the sandbox: a git
 // hook leaves them in the environment and they would aim git at the host
-// repository. Other GIT_* variables are kept.
+// repository. Other GIT_* variables are not on the env allowlist either; the
+// non-interactive GIT_TERMINAL_PROMPT=0 is set by Local.
 func TestBwrapStripsGitEnv(t *testing.T) {
 	needBwrap(t)
 	type envTest struct {
@@ -640,7 +642,7 @@ func TestBwrapStripsGitEnv(t *testing.T) {
 		want  string
 	}
 	tests := []envTest{
-		{"author kept", "GIT_AUTHOR_NAME", "someone", "someone"},
+		{"author not on the allowlist", "GIT_AUTHOR_NAME", "someone", "unset"},
 		{"terminal prompt kept", "GIT_TERMINAL_PROMPT", "0", "0"},
 		{"indexed config key", "GIT_CONFIG_KEY_0", "user.email", "unset"},
 		{"indexed config value", "GIT_CONFIG_VALUE_0", "t@t", "unset"},

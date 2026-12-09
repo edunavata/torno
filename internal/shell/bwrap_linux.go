@@ -270,7 +270,7 @@ func (b Bwrap) Run(ctx context.Context, c Cmd) (res Result, err error) {
 	// it created are removed before the caller sees the result.
 	before := protectedBefore(root)
 	defer func() { res.Removed = removeCreated(root, before) }()
-	return Local{Strip: strip}.Run(ctx, c)
+	return Local{Strip: strip, Allowlist: true}.Run(ctx, c)
 }
 
 // proxyDeniedKept is how many distinct refusals one command reports: the note

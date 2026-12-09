@@ -174,3 +174,41 @@ func TestLocalStripsSecrets(t *testing.T) {
 		t.Fatalf("got %q want %q", got, want)
 	}
 }
+
+// TestLocalAllowlist checks that with Allowlist only the allowed names, LC_*
+// and the explicit Cmd.Env reach the command: secret-looking and arbitrary
+// names are dropped, including those the suffix heuristic does not catch.
+func TestLocalAllowlist(t *testing.T) {
+	tests := []struct {
+		name, value string
+		kept        bool
+	}{
+		{"AWS_ACCESS_KEY_ID", "a1", false}, {"DEPLOY_PAT", "a2", false}, {"SVC_AUTH", "a3", false},
+		{"DB_PWD", "a4", false}, {"DATABASE_URL", "postgres://db/x", false}, {"ARBITRARY", "a5", false},
+		{"GOAUTH", "a6", false}, {"GITHUB_TOKEN", "a7", false}, {"GOPROXY", "https://u:p@h", false},
+		{"LANG", "C.UTF-8", true}, {"LC_ALL", "C.UTF-8", true}, {"TZ", "UTC", true},
+		{"GOFLAGS", "-count=1", true}, {"CI", "1", true},
+	}
+	for _, tt := range tests {
+		t.Setenv(tt.name, tt.value)
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			res, err := Local{Allowlist: true}.Run(context.Background(), Cmd{Command: `printenv ` + tt.name + `; true`})
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := ""
+			if tt.kept {
+				want = tt.value
+			}
+			if got := strings.TrimSpace(res.Output); got != want {
+				t.Fatalf("%s: got %q want %q", tt.name, got, want)
+			}
+		})
+	}
+	res, err := Local{Allowlist: true}.Run(context.Background(), Cmd{Command: `echo "$EXTRA $HOME"; command -v bash`, Env: []string{"EXTRA=explicit"}})
+	if err != nil || res.ExitCode != 0 || !strings.HasPrefix(res.Output, "explicit "+os.Getenv("HOME")) {
+		t.Fatalf("Cmd.Env, HOME and PATH must pass: %q %v", res.Output, err)
+	}
+}

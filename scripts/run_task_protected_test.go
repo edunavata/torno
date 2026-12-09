@@ -36,6 +36,9 @@ func TestRunTaskGateProtected(t *testing.T) {
 		{"workflow named explicitly", "paths: .github/workflows/ci.yml\nDo it.\n", "", ".github/workflows/ci.yml", false},
 		{"an explicit name does not cover another protected path", "paths: .githooks/pre-push, **\nDo it.\n", "", ".mcp.json", true},
 		{".github outside workflows is not protected", "paths: *\nDo it.\n", "", ".github/CODEOWNERS", false},
+		{"CLAUDE.md under a name with non-ASCII and a space", "paths: **\nDo it.\n", "", "é dir/CLAUDE.md", true},
+		{"git hook under a name with a space", "paths: **\nDo it.\n", "", "my dir/.githooks/pre-push", true},
+		{"a spaced name that is not protected", "paths: **\nDo it.\n", "", "é dir/notes.md", false},
 		{"a name that only starts like a protected one", "paths: *\nDo it.\n", "", "docs/githooks.md", false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

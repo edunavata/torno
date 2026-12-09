@@ -54,7 +54,13 @@ func TestRunTaskGateCodeStaysInSandbox(t *testing.T) {
 	for _, line := range readLines(t, sandboxLog) {
 		// The bash -c script has newlines: only the first line of a call has the prefix.
 		if _, argv, ok := strings.Cut(line, " sandbox -- "); ok {
-			sandboxed = append(sandboxed, strings.Fields(argv)[0])
+			// Every verdict command starts from an empty build cache (T284).
+			words := strings.Fields(argv)
+			if len(words) < 3 || words[0] != "env" || words[1] != "GOCACHE=/tmp/torno-gate-go-build" {
+				t.Errorf("sandboxed command %q does not run with a fresh GOCACHE", argv)
+				continue
+			}
+			sandboxed = append(sandboxed, words[2])
 		}
 	}
 	if want := []string{"make", "go", "bash"}; !slices.Equal(sandboxed, want) {

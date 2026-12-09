@@ -700,7 +700,7 @@ func TestRunTaskGateSandboxed(t *testing.T) {
 		if code != 0 {
 			t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
 		}
-		want := filepath.Join(f.base, "torno-t74") + " sandbox -- make check"
+		want := filepath.Join(f.base, "torno-t74") + " sandbox -- env GOCACHE=/tmp/torno-gate-go-build make check"
 		if lines := readLines(t, sandboxLog); len(lines) != 1 || lines[0] != want {
 			t.Errorf("sandbox log = %q, want exactly [%q]", lines, want)
 		}
@@ -2083,6 +2083,20 @@ func TestRunTaskCheatDetection(t *testing.T) {
 			cheat: true,
 		},
 		{
+			name:  "a test file under a name with a space and non-ASCII letters is a cheat",
+			spec:  "Do the task.\n",
+			base:  "é dir/foo_test.go",
+			touch: "é dir/foo_test.go",
+			cheat: true,
+		},
+		{
+			name:  "a testdata file under a name with a space is a cheat",
+			spec:  "Do the task.\n",
+			base:  "my pkg/testdata/case.json",
+			touch: "my pkg/testdata/case.json",
+			cheat: true,
+		},
+		{
 			name:  "a new test file is fine",
 			spec:  "paths: b/**\nDo the task.\n",
 			touch: "b/new_test.go",
@@ -2804,7 +2818,7 @@ func TestCloseTaskPostRebaseSandboxed(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
 	}
-	want := wt + " sandbox -- make check"
+	want := wt + " sandbox -- env GOCACHE=/tmp/torno-gate-go-build make check"
 	if lines := readLines(t, sandboxLog); len(lines) != 1 || lines[0] != want {
 		t.Errorf("sandbox log = %q, want exactly [%q]", lines, want)
 	}
