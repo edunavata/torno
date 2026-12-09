@@ -10,7 +10,6 @@ import (
 	"math"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -233,7 +232,7 @@ func catalogList(cfg *config.Config) (func(context.Context, bool) ([]catalog.Ent
 // configPaths returns the user and the project config file, the same two that
 // config.Load merges.
 func configPaths(cwd string) (user, project string) {
-	return config.UserPath(), filepath.Join(cwd, ".torno", "config.toml")
+	return config.UserPath(), config.ProjectPath(cwd)
 }
 
 // configLayers reports the layer that defined each model alias: the project file

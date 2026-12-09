@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/edunavata/torno/internal/llm"
+	"github.com/edunavata/torno/internal/shell"
 )
 
 // Scenario is one evaluation task: a directory with the starting code, the
@@ -198,6 +199,16 @@ func runOne(ctx context.Context, sc Scenario, opt Options, model string) Result 
 		return setupFailed(res, fmt.Errorf("read prompt: %w", err))
 	}
 
+	// The sandbox verify.sh needs is checked before the run is paid for: with
+	// none, the run is a setup error and torno never starts.
+	vsh, err := verifyShell(ctx, dir, dir+".final")
+	if err != nil {
+		if ctx.Err() != nil {
+			return cancelled(res, outcome{})
+		}
+		return setupFailed(res, err)
+	}
+
 	runCtx, stopRun := withTimeout(ctx, opt.Timeout)
 	start := time.Now()
 	out, over, err := runTorno(runCtx, dir, opt, tornoArgs(strings.TrimSpace(string(prompt)), model, opt))
@@ -248,7 +259,7 @@ func runOne(ctx context.Context, sc Scenario, opt Options, model string) Result 
 	}
 
 	verifyCtx, stopVerify := withTimeout(ctx, opt.Timeout)
-	reason, err := runVerify(verifyCtx, sc, dir, out.final)
+	reason, err := runVerify(verifyCtx, sc, dir, out.final, vsh)
 	verifyErr := verifyCtx.Err()
 	stopVerify()
 	if err != nil {
@@ -587,13 +598,17 @@ func tornoBin(opt Options) string {
 	return opt.Torno
 }
 
-// runVerify runs the scenario's verify.sh in the copy, which exits 0 when the
-// task is done properly. final is the run's final assistant message: it is
-// written to a file next to dir, outside the copy the model edited, and the
-// path is passed in TORNO_FINAL. On a failure it returns the error and the
+// runVerify runs the scenario's verify.sh in the copy through sh, which exits 0
+// when the task is done properly. final is the run's final assistant message:
+// it is written to a file next to dir, outside the copy the model edited, and
+// the path is passed in TORNO_FINAL. On a failure it returns the error and the
 // short reason for a human.
-func runVerify(ctx context.Context, sc Scenario, dir, final string) (string, error) {
-	script, err := filepath.Abs(filepath.Join(sc.Dir, "verify.sh"))
+//
+// shortcut: the script travels as the argument of bash -c, so it must fit in
+// one argument (128 KiB on Linux); move it to a file in the sandbox if one grows
+// past that.
+func runVerify(ctx context.Context, sc Scenario, dir, final string, sh shell.Shell) (string, error) {
+	script, err := os.ReadFile(filepath.Join(sc.Dir, "verify.sh"))
 	if err != nil {
 		return "verify.sh: " + err.Error(), fmt.Errorf("verify.sh: %w", err)
 	}
@@ -602,19 +617,25 @@ func runVerify(ctx context.Context, sc Scenario, dir, final string) (string, err
 		return "verify.sh: " + err.Error(), fmt.Errorf("verify.sh: write final message: %w", err)
 	}
 	defer os.Remove(finalPath)
-	cmd := exec.CommandContext(ctx, "bash", script)
-	cmd.Dir = dir
-	cmd.Env = append(verifyEnv(), "TORNO_FINAL="+finalPath)
-	// As for torno: a grandchild of a killed script must not hold the output
-	// pipe open and keep the harness waiting.
-	cmd.WaitDelay = 2 * time.Second
-	out, err := cmd.CombinedOutput()
+	// GOPROXY=off and GOFLAGS=-mod=mod: a scenario builds from its copy and
+	// downloads nothing.
+	var out bytes.Buffer
+	res, err := sh.Run(ctx, shell.Cmd{
+		Command: string(script),
+		Dir:     dir,
+		Env:     []string{"GOFLAGS=-mod=mod", "GOPROXY=off", "TORNO_FINAL=" + finalPath},
+		Stream:  &out,
+	})
 	if err != nil {
-		reason := verifyReason(string(out), err)
-		if msg := strings.TrimSpace(string(out)); msg != "" {
-			return reason, fmt.Errorf("verify.sh: %w: %s", err, msg)
+		return "verify.sh: " + err.Error(), fmt.Errorf("verify.sh: %w", err)
+	}
+	if res.ExitCode != 0 {
+		reason := verifyReason(out.String(), res.ExitCode)
+		err := fmt.Errorf("verify.sh: exit status %d", res.ExitCode)
+		if msg := strings.TrimSpace(out.String()); msg != "" {
+			return reason, fmt.Errorf("%w: %s", err, msg)
 		}
-		return reason, fmt.Errorf("verify.sh: %w", err)
+		return reason, err
 	}
 	return "", nil
 }
@@ -628,10 +649,10 @@ var goErrorRE = regexp.MustCompile(`(?m)^\S+\.go:\d+:\d+: .+$`)
 // maxNamedTests is how many failed test names a reason lists.
 const maxNamedTests = 3
 
-// verifyReason is the short reason of a verify.sh that failed with err and
-// wrote output: the failed tests by name, else the first compiler error, else
-// the exit code and the first line of the output.
-func verifyReason(output string, err error) string {
+// verifyReason is the short reason of a verify.sh that exited with a non-zero
+// code and wrote output: the failed tests by name, else the first compiler
+// error, else the exit code and the first line of the output.
+func verifyReason(output string, exit int) string {
 	var names []string
 	for _, m := range failedTestRE.FindAllStringSubmatch(output, -1) {
 		if !slices.Contains(names, m[1]) {
@@ -665,29 +686,13 @@ func verifyReason(output string, err error) string {
 	}
 
 	reason := "verify.sh failed"
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) && exitErr.ExitCode() >= 0 {
-		reason = fmt.Sprintf("verify.sh exit %d", exitErr.ExitCode())
+	if exit >= 0 {
+		reason = fmt.Sprintf("verify.sh exit %d", exit)
 	}
 	if line := firstLine(output); line != "" {
 		reason += ": " + line
 	}
 	return reason
-}
-
-// verifyEnv is the environment for verify.sh: the current one without the Go
-// settings the harness owns, plus GOPROXY=off and GOFLAGS=-mod=mod, so a
-// scenario builds from its copy and downloads nothing. No sandbox is assumed:
-// the harness runs the script directly.
-func verifyEnv() []string {
-	env := make([]string, 0, len(os.Environ())+2)
-	for _, kv := range os.Environ() {
-		if strings.HasPrefix(kv, "GOFLAGS=") || strings.HasPrefix(kv, "GOPROXY=") {
-			continue
-		}
-		env = append(env, kv)
-	}
-	return append(env, "GOFLAGS=-mod=mod", "GOPROXY=off")
 }
 
 // envWithoutGit is the current environment without the GIT_* variables, so a

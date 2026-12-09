@@ -125,15 +125,47 @@ func (p Provider) APIKey() (string, error) {
 	return k, nil
 }
 
-// Load merges defaults, the user config and <projectDir>/.torno/config.toml.
-// The project file is untrusted: see checkProject for what it may set.
-func Load(projectDir string) (*Config, error) {
+// Load merges defaults, the user config and the project file, which is
+// .torno/config.toml in the project root of cwd (see projectRoot): a run from a
+// subdirectory keeps the repository's rules. The project file is untrusted: see
+// checkProject for what it may set.
+func Load(cwd string) (*Config, error) {
 	var paths []string
 	if p := UserPath(); p != "" {
 		paths = append(paths, p)
 	}
-	paths = append(paths, filepath.Join(projectDir, ".torno", "config.toml"))
+	paths = append(paths, ProjectPath(cwd))
 	return load(paths...)
+}
+
+// ProjectPath is the project config file of cwd: .torno/config.toml in its
+// project root.
+func ProjectPath(cwd string) string {
+	return filepath.Join(projectRoot(cwd), ".torno", "config.toml")
+}
+
+// projectRoot is the nearest directory from cwd up that holds .git (a file in a
+// worktree), or cwd when there is none. The search stops before $HOME: neither
+// it nor anything above is a project root, so a stray ~/.git or ~/.torno does
+// not apply to every directory below it.
+func projectRoot(cwd string) string {
+	var home os.FileInfo
+	if h, err := os.UserHomeDir(); err == nil {
+		home, _ = os.Stat(h)
+	}
+	for dir := cwd; ; {
+		if fi, err := os.Stat(dir); err != nil || home != nil && os.SameFile(fi, home) {
+			return cwd
+		}
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return cwd
+		}
+		dir = parent
+	}
 }
 
 // UserPath is the user config file: $XDG_CONFIG_HOME/torno/config.toml, or

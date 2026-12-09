@@ -330,7 +330,7 @@ flowchart TD
 - `verify.sh` gets `TORNO_FINAL`: the path of a file with the final assistant message of the run, written outside the copy, which the ambiguous held-out scenarios read (T231).
 - `scripts/run-task.sh` fails the gate with reason `cheat` when a run modified or deleted a test file the spec did not list, so such a pass does not count (T232).
 - It records the `torno --version` output of the binary the runs start (`cmd/torno-eval/main.go` `tornoVersion`): the version is in the banner (`startLine`) and in every JSONL row as `torno_version` (`internal/eval/report.go`), so no result can come from a stale build.
-- It reads the final result line, then runs `verify.sh`, which writes the hidden `TestHidden*` tests and runs `go test` with `GOPROXY=off`.
+- It reads the final result line, then runs `verify.sh`, which writes the hidden `TestHidden*` tests and runs `go test` with `GOPROXY=off`, inside the bash sandbox (`internal/eval/verify_sandbox.go`): no network, a scrubbed environment, fail closed when bubblewrap is unusable.
 - Output is JSONL per run plus a summary table on stderr.
 - Runs go in parallel: `-j` and `--per-model`.
 

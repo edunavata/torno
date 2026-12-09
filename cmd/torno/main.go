@@ -560,6 +560,9 @@ func pickShell(ctx context.Context, cfg *config.Config, cwd string, readDirs []s
 			"Without it, commands the model runs can read and change anything your user can.\n"+
 			"Install bubblewrap, or set sandbox = \"off\" in ~/.config/torno/config.toml to run unsandboxed.", err)
 	}
+	if err := shell.CheckRoot(cwd); err != nil {
+		return nil, fmt.Errorf("bash sandbox: %w", err)
+	}
 	goDirs := shell.GoDirs(ctx)
 	dirs := append(append([]string(nil), readDirs...), goDirs...)
 	b := shell.Bwrap{Strip: strip, Root: cwd, Network: cfg.SandboxNetwork, ReadDirs: dirs}

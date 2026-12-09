@@ -27,3 +27,6 @@ func (Bwrap) Run(context.Context, Cmd) (Result, error) { return Result{}, errNoS
 
 // BwrapUsable always fails: there is no sandbox on this platform.
 func BwrapUsable(context.Context) error { return errNoSandbox }
+
+// CheckRoot has nothing to check: there is no sandbox on this platform.
+func CheckRoot(string) error { return nil }

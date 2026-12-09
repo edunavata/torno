@@ -815,3 +815,73 @@ func TestSandboxNetworkConflictsWithNetworkAllow(t *testing.T) {
 		}
 	}
 }
+
+// TestLoadProjectRoot checks where the project file is read from: the nearest
+// ancestor holding .git, never $HOME or above, and the working directory when
+// there is none. A deny rule in the repository's file must apply from a
+// subdirectory too.
+func TestLoadProjectRoot(t *testing.T) {
+	base := t.TempDir()
+	home := filepath.Join(base, "home")
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	deny := "[permissions]\ndeny = [\"bash(rm *)\"]\n"
+	mkdir := func(parts ...string) string {
+		t.Helper()
+		d := filepath.Join(append([]string{base}, parts...)...)
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	project := func(dir string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Join(dir, ".torno"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		write(t, filepath.Join(dir, ".torno"), "config.toml", deny)
+	}
+
+	repo := mkdir("home", "repo")
+	mkdir("home", "repo", ".git")
+	sub := mkdir("home", "repo", "pkg", "deep")
+	project(repo)
+
+	worktree := mkdir("home", "wt") // .git is a file in a worktree
+	write(t, worktree, ".git", "gitdir: /elsewhere\n")
+	wtSub := mkdir("home", "wt", "pkg")
+	project(worktree)
+
+	noRepo := mkdir("home", "plain", "pkg")
+	project(noRepo)
+	project(mkdir("home", "plain")) // above cwd, no .git: not read
+
+	homeRepo := mkdir("home") // a .git in $HOME itself does not make it a root
+	mkdir("home", ".git")
+	project(homeRepo)
+	inHome := mkdir("home", "loose", "pkg")
+
+	tests := []struct {
+		name string
+		cwd  string
+		deny int
+	}{
+		{"repo root", repo, 1},
+		{"subdirectory of the repo", sub, 1},
+		{"worktree subdirectory", wtSub, 1},
+		{"no repository: the working directory", noRepo, 1},
+		{"no repository, no file in the working directory", mkdir("home", "plain", "other"), 0},
+		{"repository above $HOME is not looked for", inHome, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, err := Load(tt.cwd)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := len(c.Permissions.Deny); got != tt.deny {
+				t.Errorf("Load(%s): %d deny rules, want %d", tt.cwd, got, tt.deny)
+			}
+		})
+	}
+}

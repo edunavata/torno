@@ -162,6 +162,9 @@ func (b Bwrap) Run(ctx context.Context, c Cmd) (res Result, err error) {
 	if err != nil {
 		return Result{}, err
 	}
+	if err := refuseHomeRoot(root, home); err != nil {
+		return Result{}, err
+	}
 	args := []string{"--die-with-parent", "--new-session", "--unshare-all"}
 	// The seccomp program travels in a pipe: bwrap reads it from fd 3, the first
 	// of ExtraFiles, until EOF.
@@ -418,6 +421,31 @@ func bwrapHome() (string, error) {
 		return "", nil // does not exist: skip the mask and the extra directories
 	}
 	return real, nil
+}
+
+// CheckRoot refuses a sandbox root that is $HOME or contains it ("/" included):
+// there the home cannot be hidden, because the writable root is mounted over
+// it. Callers use it to stop before a run; Bwrap.Run applies it too.
+func CheckRoot(root string) error {
+	home, err := bwrapHome()
+	if err != nil {
+		return err
+	}
+	r, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		r = filepath.Clean(root) // does not exist: Run reports that
+	}
+	return refuseHomeRoot(r, home)
+}
+
+// refuseHomeRoot is CheckRoot for a resolved root and home. A home that does
+// not exist ("") has nothing to protect.
+func refuseHomeRoot(root, home string) error {
+	if home == "" || !within(root, home) {
+		return nil
+	}
+	return fmt.Errorf("the working directory %s is your home directory or contains it, so the bash sandbox cannot keep the rest of your home (~/.ssh, ~/.bashrc, ...) out of reach: "+
+		"run torno from a project directory inside it, or set sandbox = \"off\" in ~/.config/torno/config.toml to run unsandboxed", root)
 }
 
 // bwrapArgs returns the file system arguments of the sandbox: the whole host
