@@ -565,7 +565,16 @@ func pickShell(ctx context.Context, cfg *config.Config, cwd string, readDirs []s
 	}
 	goDirs := shell.GoDirs(ctx)
 	dirs := append(append([]string(nil), readDirs...), goDirs...)
-	b := shell.Bwrap{Strip: strip, Root: cwd, Network: cfg.SandboxNetwork, ReadDirs: dirs}
+	// The path deny rules of the effective config hold for bash too (T285).
+	realCwd, err := filepath.EvalSymlinks(cwd)
+	if err != nil {
+		realCwd = cwd // a directory that is not there: the run reports it
+	}
+	denies, err := permission.NewPathDenies(cwd, realCwd, cfg.Permissions.Deny)
+	if err != nil {
+		return nil, fmt.Errorf("bash sandbox: %w", err)
+	}
+	b := shell.Bwrap{Strip: strip, Root: cwd, Network: cfg.SandboxNetwork, ReadDirs: dirs, Denies: denies}
 	if len(goDirs) > 0 {
 		// GoDirs returns GOROOT first. The sandbox runs with GOTOOLCHAIN=local,
 		// so its go must be that toolchain's, not the first one in the

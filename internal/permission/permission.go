@@ -159,8 +159,7 @@ func (r *rule) normalize(root, realRoot string) {
 
 // match reports whether the rule applies to a call of tool name with key.
 func (r rule) match(name, key string) bool {
-	return strings.EqualFold(r.tool, name) &&
-		(r.pattern == "" || wildcard(r.pattern, key) || (r.alt != "" && wildcard(r.alt, key)))
+	return strings.EqualFold(r.tool, name) && r.matchPath(key)
 }
 
 // wildcard matches s against p where "*" (or "**") matches any run of

@@ -193,3 +193,33 @@ func TestSandboxOutputNotTruncated(t *testing.T) {
 		t.Errorf("stdout is %d bytes, want 40000 (shell.MaxOutput is %d)", len(out), shell.MaxOutput)
 	}
 }
+
+// The deny rules of the effective config (here the project layer's) hold for
+// the command too: a Read rule hides the file, an Edit rule makes it read-only,
+// and a new file an Edit rule matches is removed with the one-line note (T285).
+func TestSandboxHoldsTheDenyRules(t *testing.T) {
+	needBwrap(t)
+	sandboxHome(t)
+	dir := t.TempDir()
+	writeTestFile(t, filepath.Join(dir, ".torno", "config.toml"), "[permissions]\ndeny = [\"Read(.env)\", \"Edit(generated/**)\", \"Edit(locked.txt)\"]\n")
+	writeTestFile(t, filepath.Join(dir, ".env"), "SECRET=1\n")
+	writeTestFile(t, filepath.Join(dir, "locked.txt"), "orig\n")
+	t.Chdir(dir)
+
+	if code, out, _ := sandboxRun(t, "cat", ".env"); code == 0 || strings.Contains(out, "SECRET") {
+		t.Errorf("cat .env = %d, %q: the Read rule did not hide it", code, out)
+	}
+	if code, _, _ := sandboxRun(t, "sed", "-i", "s/orig/x/", "locked.txt"); code == 0 {
+		t.Error("sed -i on a path under an Edit rule succeeded")
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "locked.txt")); string(b) != "orig\n" {
+		t.Errorf("locked.txt = %q, want it intact", b)
+	}
+	code, _, stderr := sandboxRun(t, "sh", "-c", "mkdir generated && echo x > generated/new.go")
+	if code != 0 || !strings.Contains(stderr, "protected or denied path created by this command and removed: generated/new.go") {
+		t.Errorf("exit %d, stderr %q: want the note about generated/new.go", code, stderr)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "generated", "new.go")); err == nil {
+		t.Error("generated/new.go was left on the host")
+	}
+}

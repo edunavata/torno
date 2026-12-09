@@ -43,7 +43,7 @@ func TestBashRemovedProtected(t *testing.T) {
 			if err != nil || !got.IsError {
 				t.Fatalf("got %+v, %v; want an error result", got, err)
 			}
-			for _, want := range []string{tt.want, "protected path created by this command and removed: CLAUDE.md, .github/workflows", "do not retry"} {
+			for _, want := range []string{tt.want, "protected or denied path created by this command and removed: CLAUDE.md, .github/workflows", "do not retry"} {
 				if !strings.Contains(got.Content, want) {
 					t.Errorf("content %q does not contain %q", got.Content, want)
 				}

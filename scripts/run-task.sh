@@ -673,6 +673,68 @@ protected_named() {
 	return 1
 }
 
+# load_deny_rules fills deny_rules with the path deny rules (Read, Edit and
+# Write, any case) of the effective config of the run: the user layer and the
+# worktree's own project layer, the two files torno reads there (T285). The
+# rules stay as written (Tool(pattern), a bare Tool matches every path). It
+# returns 1 when a config file exists and cannot be read: the gate then fails
+# closed. Any config file that exists is parsed with python3 and tomllib.
+deny_rules=()
+load_deny_rules() {
+	local f rule out
+	local -a files=()
+	deny_rules=()
+	files+=("${XDG_CONFIG_HOME:-$HOME/.config}/torno/config.toml" "$wt/.torno/config.toml")
+	for f in "${files[@]}"; do
+		[ -f "$f" ] || continue
+		command -v python3 >/dev/null 2>&1 || return 1
+		out=$(python3 -c 'import sys, tomllib
+with open(sys.argv[1], "rb") as f:
+    d = tomllib.load(f)
+for r in d.get("permissions", {}).get("deny", []):
+    print(str(r).strip().replace("\n", " "))' "$f") || return 1
+		while IFS= read -r rule; do
+			case ${rule%%(*} in
+			[Rr][Ee][Aa][Dd] | [Ee][Dd][Ii][Tt] | [Ww][Rr][Ii][Tt][Ee]) deny_rules+=("$rule") ;;
+			esac
+		done <<<"$out"
+	done
+}
+
+# deny_match <path> is true when a deny rule of deny_rules matches the file
+# path (relative to the worktree): the rule's pattern, made absolute against
+# the worktree (as written and with its symlinks resolved) or $HOME, with * as
+# the permission layer reads it (any run of characters, / included).
+deny_match() {
+	local rule pat full real wtreal
+	wtreal=$(cd "$wt" && pwd -P)
+	for rule in "${deny_rules[@]}"; do
+		pat=
+		if [[ $rule == *"("* ]]; then
+			pat=${rule#*\(}
+			pat=${pat%\)}
+		fi
+		if [ -z "$pat" ]; then return 0; fi
+		case $pat in
+		[~] | [~]/*) pat=$HOME${pat:1} ;;
+		esac
+		# Only * is a wildcard: the rest of the glob characters are literal.
+		pat=${pat//\\/\\\\}
+		pat=${pat//\?/\\?}
+		pat=${pat//\[/\\[}
+		if [[ $pat == /* ]]; then
+			full=$pat
+			real=$pat
+		else
+			full=$wt/$pat
+			real=$wtreal/$pat
+		fi
+		# shellcheck disable=SC2053 # * must stay a glob
+		if [[ $wt/$1 == $full || $wtreal/$1 == $real ]]; then return 0; fi
+	done
+	return 1
+}
+
 # list_join <word>... prints the words on one line, at most eight of them,
 # with a trailing "..." when there were more.
 list_join() {
@@ -799,7 +861,8 @@ gate_fail() {
 # (c) a diff that touches the eval harness runs one scenario end to end,
 # (d) no untracked file outside the allowed paths and no stray scratch name,
 # (e) no modified or deleted test file the spec did not list, (g) no protected
-# path touched unless a paths: glob names it, (f) the last session ended
+# path touched unless a paths: glob names it, (h) no file a deny rule of the
+# config matches, (f) the last session ended
 # cleanly and left a summary. A check whose list is empty is skipped. Prints one line per check, then the verdict; sets gate_code and
 # cheat_reason.
 run_gate() {
@@ -948,6 +1011,26 @@ run_gate() {
 		gate_pass protected
 	else
 		gate_fail protected "$(list_join "${bad[@]}")"
+	fi
+
+	# (h) a file a deny rule of the effective config matches (Read, Edit or Write)
+	# is the user's: no task diff may touch one, and no paths: glob lifts it.
+	# Same lists as (g), so an ignored file is seen too, and none of it goes
+	# through git status.
+	if load_deny_rules; then
+		bad=()
+		if [ "${#deny_rules[@]}" -gt 0 ]; then
+			for path in "${changed[@]}" "${ignored[@]}"; do
+				deny_match "$path" && bad+=("$path")
+			done
+		fi
+		if [ "${#bad[@]}" -eq 0 ]; then
+			gate_pass denied
+		else
+			gate_fail denied "$(list_join "${bad[@]}")"
+		fi
+	else
+		gate_fail denied 'cannot read the deny rules of the config (python3 with tomllib is needed, and the config must parse)'
 	fi
 
 	# (f) the last session ended cleanly, did not hit max turns, and left a

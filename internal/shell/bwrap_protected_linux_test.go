@@ -99,9 +99,11 @@ func TestBwrapRemovesCreatedProtectedPaths(t *testing.T) {
 			kept:    []string{"CLAUDE.md", ".githooks/pre-push", ".github/workflows/ci.yml"},
 		},
 		{
-			name:    "an ordinary file is not touched",
-			command: "echo x > notes.md && mkdir -p sub/.github/workflows && echo x > sub/CLAUDE.md",
-			kept:    []string{"notes.md", "sub/CLAUDE.md", "sub/.github/workflows"},
+			name:    "an ordinary file is not touched; a nested protected name is removed (T285)",
+			command: "echo x > notes.md && mkdir -p sub/.github/workflows sub/docs && echo x > sub/CLAUDE.md && echo y > sub/docs/a.md",
+			removed: []string{"sub/.github/workflows", "sub/CLAUDE.md"},
+			gone:    []string{"sub/CLAUDE.md", "sub/.github/workflows"},
+			kept:    []string{"notes.md", "sub/docs/a.md"},
 		},
 	}
 	for _, tt := range tests {
@@ -192,7 +194,7 @@ func TestRemovedNote(t *testing.T) {
 		t.Errorf("RemovedNote(nil) = %q, want empty", got)
 	}
 	got := RemovedNote([]string{"CLAUDE.md", ".github/workflows"})
-	for _, want := range []string{"protected path", "CLAUDE.md, .github/workflows", ".githooks", "do not retry"} {
+	for _, want := range []string{"protected or denied path", "CLAUDE.md, .github/workflows", ".githooks", "do not retry"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("RemovedNote = %q, missing %q", got, want)
 		}

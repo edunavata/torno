@@ -218,6 +218,7 @@ flowchart TD
 - **The sandbox** (`shell/bwrap_linux.go`):
   - Host `/` is read-only; `/dev` and `/proc` are fresh.
   - The working directory is writable, with its protected paths re-bound read-only. A protected path at the root that does not exist before a command cannot be bound, so one the command creates is removed when it ends (file, symlink, directory, or `.github/workflows` and a `.github` the call made), whatever way it ended, and the bash result is an error that says so (`Result.Removed`).
+  - Below the root the same holds at any depth, and for the path deny rules of the effective config (T285): one scan of the tree before the command (`shell/guard_linux.go`) binds read-only every existing protected path and every path an Edit or Write rule matches, and hides every path a Read rule matches (an empty directory, or `/dev/null` for a file, which reads as `Permission denied`); a directory a rule covers whole (`generated/**`) is one mount. After the command a second scan removes what it created that no mount could cover: a protected name or an Edit/Write match that was not there. At most 256 mounts per call; above that the call fails before it runs.
   - `/run` (and `/var/run`, when it is a real directory) is an empty tmpfs: no host sockets (user D-Bus, Docker). With `sandbox_network = true`, the file `/etc/resolv.conf` resolves to is bound back read-only when it lives under `/run`.
   - `/tmp` is the session's scratch directory, shared with the file tools, when the session has one (T160); otherwise (`torno sandbox`) it is a private tmpfs per command. The working directory and any `--add-dir` under `/tmp` are bound back on top of it.
   - Every sandboxed command runs under a seccomp filter (`shell/seccomp_linux.go`, D-058): AF_UNIX sockets, io_uring, namespace creation and mount are refused.
@@ -268,17 +269,19 @@ flowchart TD
     list["internal/protect/paths.txt: one list for all three layers"] --> perm{"permission layer: edit, write or a bash path at any depth?"}
     perm -->|yes| ask["ask: only a human can change it, allow rules do not apply"]
     list --> sbx{"sandbox, every bash call: did the root path exist before the command?"}
-    sbx -->|yes| ro["bind read-only"]
+    sbx -->|yes| ro["bind read-only, at any depth and for Edit and Write deny matches; Read deny matches are hidden"]
     sbx -->|"no, the command created it"| rm["remove after the call, also on timeout or cancel; bash result is an error"]
     list --> gate{"run-task gate: any depth, tracked, untracked or gitignored?"}
     gate -->|"protected path not named by paths:"| fail["fail: protected"]
     gate -->|"paths: names it"| ok["pass; a gate step that runs code goes through the sandbox"]
+    gate -->|"file matches a deny rule of the config"| fail2["fail: denied, no paths: exception"]
 ```
 
 - The names are one file, `internal/protect/paths.txt`: `.git`, `.torno`, `.claude`, `.githooks`, `.mcp.json`, `AGENTS.md`, `CLAUDE.md`, `.envrc`, `.github/workflows`, `.vscode`.
 - The permission layer asks for any edit, write or bash path at any depth below a protected name, whatever the allow rules say (`internal/permission/permission.go`, `where` and `relTo`).
-- The sandbox binds a protected path at the root read-only when it exists; one the command creates is removed when the call ends, whatever way it ended, and the bash result is an error. A nested name such as `sub/CLAUDE.md` is left to the permission layer and the gate (`internal/shell/protected_linux.go`).
-- The run-task gate fails the task when the diff touches a protected path at any depth, tracked, untracked or gitignored, unless the spec's `paths:` names it; worktree git uses the main checkout's `core.hooksPath`, so the worktree cannot run its own hooks (`scripts/run-task.sh`).
+- The sandbox binds a protected path read-only when it exists, at the root (`internal/shell/protected_linux.go`) and at any depth below it (`internal/shell/guard_linux.go`); one the command creates is removed when the call ends, whatever way it ended, and the bash result is an error. Existing nested paths are bound, not snapshotted: a mount cannot be written, replaced or unlinked, so there is nothing to restore (a symlink a command replaced is the one case put back). An existing nested path moved with its parent directory is left where it went and reported. Every host-side removal goes through the `os.Root` of the working directory and `walk`, and never enters or follows a symlink.
+- The path deny rules of the effective config (Read, and Edit or Write) hold for bash the same way: see the sandbox above. `Grep`, `Glob` and `Bash` rules are not path rules and stay with the permission layer. A rule pattern that leads outside the working directory is not mounted: outside the root the file system is read-only anyway, and a Read rule there is the permission layer's alone.
+- The run-task gate fails the task when the diff touches a protected path at any depth, tracked, untracked or gitignored, unless the spec's `paths:` names it, and, with no exception, when it touches a file a Read, Edit or Write deny rule of the effective config matches (the user config and the worktree's project config, parsed with python3 and tomllib; a config it cannot read fails closed); worktree git uses the main checkout's `core.hooksPath`, so the worktree cannot run its own hooks (`scripts/run-task.sh`).
 
 ### Run metrics and budget note (T194, T196, T197)
 

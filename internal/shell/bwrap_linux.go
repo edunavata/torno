@@ -136,6 +136,12 @@ type Bwrap struct {
 	// Scratch is a host directory bound writable at /tmp, so what one command
 	// leaves in /tmp the next one finds. Empty: /tmp is a fresh tmpfs per command.
 	Scratch string
+
+	// Denies are the path deny rules of the effective config. The sandbox makes
+	// them hold for bash too (T285): a path a Read rule matches is hidden, one
+	// an Edit or Write rule matches is read-only, and a new one that an Edit or
+	// Write rule matches is removed when the command ends. Nil: none.
+	Denies PathDenies
 }
 
 // SetGoRoot sets the Go toolchain root whose bin directory must come first in
@@ -208,6 +214,13 @@ func (b Bwrap) Run(ctx context.Context, c Cmd) (res Result, err error) {
 		return Result{}, err
 	}
 	args = append(args, fs...)
+	// After the root and its protected paths are mounted: the mounts for what
+	// the rules and the protected names guard below the root.
+	g, err := scanGuard(ctx, root, b.Denies, b.ReadOnlyRoot)
+	if err != nil {
+		return Result{}, err
+	}
+	args = append(args, g.args...)
 	argv := []string{"bash", "-c", c.Command}
 	if b.Egress != nil {
 		exe, err := selfExecutable()
@@ -271,9 +284,12 @@ func (b Bwrap) Run(ctx context.Context, c Cmd) (res Result, err error) {
 	strip := append(append(append([]string(nil), b.Strip...), socketEnv...), gitEnv...)
 	strip = append(strip, gitConfigEnv()...)
 	// Whatever way the command ends (exit, timeout, cancel), the protected paths
-	// it created are removed before the caller sees the result.
+	// it created, and the denied ones, are removed before the caller sees the
+	// result.
 	before := protectedBefore(root)
-	defer func() { res.Removed = removeCreated(root, before) }()
+	defer func() {
+		res.Removed = append(removeCreated(root, before), g.sweep(root, b.ReadOnlyRoot)...)
+	}()
 	return Local{Strip: strip, Allowlist: true}.Run(ctx, c)
 }
 

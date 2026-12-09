@@ -20,6 +20,7 @@ type Bwrap struct {
 	ReadDirs     []string
 	ReadOnlyRoot bool
 	Scratch      string
+	Denies       PathDenies
 }
 
 // Run always fails: there is no sandbox on this platform.

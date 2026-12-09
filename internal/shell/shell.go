@@ -41,10 +41,12 @@ type Result struct {
 	// "+N more" entry when the rest was omitted. Empty unless the command ran
 	// in proxy mode and a CONNECT was refused.
 	ProxyDenied []string
-	// Removed names the protected paths at the root of the working directory
-	// that this command created and the sandbox removed afterwards. A command
-	// must not create them: the host would later run or load them. Set even
-	// when the command was cancelled and Run returns an error.
+	// Removed names the protected paths, at any depth of the working directory,
+	// and the paths an Edit or Write deny rule matches, that this command
+	// created and the sandbox removed afterwards. A command must not create
+	// them: the host would later run or load them, or the config forbids them.
+	// An entry may carry a note in parentheses (could not be removed, moved).
+	// Set even when the command was cancelled and Run returns an error.
 	Removed []string
 }
 
@@ -54,10 +56,36 @@ func RemovedNote(removed []string) string {
 	if len(removed) == 0 {
 		return ""
 	}
-	return "protected path created by this command and removed: " + strings.Join(removed, ", ") +
+	return "protected or denied path created by this command and removed: " + strings.Join(removed, ", ") +
 		" (an entry that says otherwise is still there). Protected paths (" + strings.Join(protect.Paths, ", ") +
-		") are only ever created by the user: do not retry, and tell the user in your final answer if you needed one."
+		", at any depth) and paths a deny rule of the config matches are only ever created by the user: do not retry, and tell the user in your final answer if you needed one."
 }
+
+// PathDenies is what the sandbox asks of the path deny rules of the effective
+// config (T285), implemented by permission.PathDenies: the shell does not import
+// the permission layer. The paths are absolute. Read and Write say whether a Read
+// or an Edit/Write rule matches the path; ReadWhole and WriteWhole whether one
+// matches everything below the directory; ReadBelow whether a Read rule may
+// match something below it. Every method may be called on a nil value of the
+// implementation.
+type PathDenies interface {
+	HasRead() bool
+	Read(path string) bool
+	Write(path string) bool
+	ReadWhole(dir string) bool
+	WriteWhole(dir string) bool
+	ReadBelow(dir string) bool
+}
+
+// noDenies is the PathDenies of a sandbox with no rules.
+type noDenies struct{}
+
+func (noDenies) HasRead() bool          { return false }
+func (noDenies) Read(string) bool       { return false }
+func (noDenies) Write(string) bool      { return false }
+func (noDenies) ReadWhole(string) bool  { return false }
+func (noDenies) WriteWhole(string) bool { return false }
+func (noDenies) ReadBelow(string) bool  { return false }
 
 // Shell executes commands.
 type Shell interface {
