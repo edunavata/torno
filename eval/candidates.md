@@ -1,9 +1,12 @@
 # Eval candidates
 
-Raw data of the `run-task.sh` runs that showed a failure signal (T274): one row
-per run, appended by `scripts/eval-candidates.sh` at the end of every run, pass
-or fail. A row is not a task and changes nothing by itself; a later review
-promotes the reproducible ones to scenarios. The manual form,
+Rules of the eval candidate backlog (T274). The raw data is the local file
+`eval/candidates.local.md` next to this one: one row per `run-task.sh` run that
+showed a failure signal, appended by `scripts/eval-candidates.sh` at the end of
+every run, pass or fail. The local file is git-ignored, so a row never dirties
+the main checkout, and the script creates it with the table header when it is
+missing. A row is not a task and changes nothing by itself; the rows promoted
+during the weekly review are recorded by hand below. The manual form,
 `scripts/eval-candidates.sh --manual N SLUG "reason"`, records a task that had to
 fix what an earlier one broke.
 
@@ -29,5 +32,10 @@ never by promoting a scenario for it. Review 15 minutes a week, promote at most
 2 or 3 rows, and calibrate the promoted scenarios in a batch of about 5.
 Promoted scenarios go to `eval/tasks/dev`; the private heldout is unchanged.
 
-| date | task | signals | cost | parent | status |
-| --- | --- | --- | --- | --- | --- |
+## Promoted candidates
+
+Written by hand during the weekly review, one line per row of the local file
+that became a scenario; the signals are copied from that row.
+
+| date | task | signals | scenario |
+| --- | --- | --- | --- |

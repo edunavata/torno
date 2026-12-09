@@ -379,13 +379,15 @@ scripts/run-task.sh 55 run-task-script spec.md [--model M] [--max-turns T]
   commit the worktree was created from. When at least one signal fires (out of
   turns, torno exit not 0, make check failed, gate failed, a fix round, an
   escalation, or a cost above 3x the median of the last 20 `Torno-Cost` values)
-  the script appends one row to `eval/candidates.md` of the main checkout; the
-  manual form `scripts/eval-candidates.sh --manual N SLUG "reason"` records a
-  task that had to fix what an earlier one broke. The file itself explains the
-  signals and the promotion rule, and the rows are raw data for a later
-  promotion to `eval/tasks/dev`. The call never fails the run: a missing or
-  unwritable file prints one warning and exits 0. A row is not part of the task
-  commit; commit the rows with the other chore changes.
+  the script appends one row to `eval/candidates.local.md`, a git-ignored file
+  next to `eval/candidates.md` that it creates with the table header when it is
+  missing; the manual form `scripts/eval-candidates.sh --manual N SLUG "reason"`
+  records a task that had to fix what an earlier one broke. `eval/candidates.md`
+  keeps the rules of the backlog and points to the local file; the rows promoted
+  during the weekly review are written there by hand. Because the rows live in an
+  ignored file, the main checkout never carries an uncommitted row and
+  `close-task.sh` is never blocked by one (T282). The call never fails the run: a
+  file that cannot be created or written prints one warning and exits 0.
 
 ## clip.sh
 

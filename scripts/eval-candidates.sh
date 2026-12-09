@@ -10,14 +10,31 @@
 # run, pass or fail, with the values it already has. The manual form records one
 # task that had to fix what an earlier one broke, when it is noticed later.
 #
-# The script never fails its caller: a missing or unwritable candidates file, a
-# repo without cost data and every other problem print one warning line and exit
-# 0, so the trap of run-task.sh cannot turn them into the failure of a run.
+# The rows land in eval/candidates.local.md, a git-ignored file next to the rules
+# (eval/candidates.md), so a run never leaves a change in the main checkout and
+# close-task.sh is never blocked by a row (T282). A missing local file is created
+# with the table header.
+#
+# The script never fails its caller: an unwritable candidates file, a repo
+# without cost data and every other problem print one warning line and exit 0, so
+# the trap of run-task.sh cannot turn them into the failure of a run.
 set -euo pipefail
 
 LIB_PREFIX=eval-candidates:
 # shellcheck source=scripts/lib.sh
 . "$(dirname "$0")/lib.sh"
+
+# candidates_header is what a new local candidates file starts with: a title and
+# the table header the rows append below. The rules and the promoted rows stay in
+# eval/candidates.md.
+candidates_header='# Eval candidates (local)
+
+Rows appended by scripts/eval-candidates.sh (T274), one per run that showed a
+failure signal. This file is git-ignored: the main checkout stays clean. A row
+promoted during the weekly review is recorded by hand in eval/candidates.md.
+
+| date | task | signals | cost | parent | status |
+| --- | --- | --- | --- | --- | --- |'
 
 # usage prints the command line of the script to stdout.
 usage() {
@@ -40,17 +57,21 @@ usage: scripts/eval-candidates.sh --task N --slug SLUG [flags]
 --parent SHA         the commit the run started from, written to the row
 --repo DIR           repository of the cost data (default: the repo of the
                      current directory); the candidates file defaults to
-                     DIR/eval/candidates.md
---file PATH          the candidates file (default DIR/eval/candidates.md)
+                     DIR/eval/candidates.local.md
+--file PATH          the candidates file (default DIR/eval/candidates.local.md),
+                     created with the table header when it is missing
 --manual N SLUG REASON
                      append one row for a task that had to fix what an earlier
                      one broke, with the signal "manual: REASON"
 
-One row is appended when at least one signal fires: out of turns, torno exit C,
-make check failed, gate failed, escalated, fix round, cost above 3x the median of
-the last 20 Torno-Cost values of the repo (skipped when there is no such data),
-or a manual reason. A bad command line prints one "eval-candidates: <problem>"
-line and "run 'scripts/eval-candidates.sh -h' for usage" to stderr, and exits 64.
+The rows go to eval/candidates.local.md, a git-ignored file, so the main
+checkout stays clean; eval/candidates.md keeps the rules and the rows promoted
+during the weekly review. One row is appended when at least one signal fires: out
+of turns, torno exit C, make check failed, gate failed, escalated, fix round,
+cost above 3x the median of the last 20 Torno-Cost values of the repo (skipped
+when there is no such data), or a manual reason. A bad command line prints one
+"eval-candidates: <problem>" line and "run 'scripts/eval-candidates.sh -h' for
+usage" to stderr, and exits 64.
 EOF
 }
 
@@ -182,12 +203,13 @@ if [ "$mode" = manual ]; then
 fi
 
 # The repo of the cost data and the file the row goes to. Without --repo the
-# repo of the current directory is used, so the manual form needs no path.
+# repo of the current directory is used, so the manual form needs no path. The
+# rows go to the git-ignored local file, so the main checkout stays clean (T282).
 if [ -z "$repo" ]; then
 	repo=$(git rev-parse --show-toplevel 2>/dev/null) || repo=
 	[ -n "$repo" ] || repo=$PWD
 fi
-file=${file:-$repo/eval/candidates.md}
+file=${file:-$repo/eval/candidates.local.md}
 
 # cost_median <repo> prints the median of the cost values run-task.sh keeps in
 # the Torno-Cost trailers of the last 20 task commits of the repo, and nothing
@@ -269,9 +291,16 @@ if [ -z "$parent" ]; then
 fi
 [ -n "$parent" ] || parent=-
 
+# A missing candidates file is created with the table header, parent directory
+# included; when that fails the row is lost and the caller sees one warning.
 if [ ! -f "$file" ]; then
-	fail_line "no $file: the row of T$task $slug was not recorded"
-	exit 0
+	if ! {
+		mkdir -p -- "$(dirname -- "$file")" &&
+			printf '%s\n' "$candidates_header" >"$file"
+	}; then
+		fail_line "cannot create $file: the row of T$task $slug was not recorded"
+		exit 0
+	fi
 fi
 if ! printf '| %s | T%s %s | %s | %s | %s | new |\n' \
 	"$(date -u +%Y-%m-%d)" "$task" "$slug" "$signal_list" "$cost_cell" "$parent" >>"$file"; then

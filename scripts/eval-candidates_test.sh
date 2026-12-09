@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Self-check of scripts/eval-candidates.sh (T274): one row for a run that ran
 # out of turns, none for a clean run, the cost signal against the median of the
-# Torno-Cost trailers, the manual form, and exit 0 (with one warning) when the
-# candidates file is missing or unwritable. Run by hand:
-# scripts/eval-candidates_test.sh
+# Torno-Cost trailers, the manual form, the default git-ignored file that keeps
+# the repo clean (T282), and exit 0 (with one warning) when the candidates file
+# cannot be created or written. Run by hand: scripts/eval-candidates_test.sh
 set -euo pipefail
 
 # The expected lines of the warnings and errors are not colored.
@@ -33,10 +33,12 @@ rows() { grep -c '^|' "$1" || true; }
 script=$here/eval-candidates.sh
 
 # The repo the cost data comes from: 20 task commits, each with a Torno-Cost
-# trailer of 0.2000, so three times the median is 0.6000.
+# trailer of 0.2000, so three times the median is 0.6000. The local candidates
+# file is ignored, so a row never dirties this checkout (T282).
 repo=$tmp/repo
 mkdir -p "$repo"
 git -C "$repo" init -q -b main
+printf 'eval/candidates.local.md\n' >"$repo/.gitignore"
 gitq() { git -C "$repo" -c user.name=test -c user.email=test@example.com "$@"; }
 for i in $(seq 1 20); do
 	echo "$i" >"$repo/f$i"
@@ -106,17 +108,17 @@ expect 'a repo without cost data appends no row' "$(rows "$file")" "$before"
 expect 'the manual row' "$(tail -n 1 "$file")" \
 	"| $today | T300 fixed-broken | manual: T300 broke make check | - | $head | new |"
 
-# A missing candidates file: one warning, exit 0, nothing created.
-missing=$tmp/absent/eval/candidates.md
+# A missing candidates file is created with the table header, and the row lands
+# in it.
+missing=$tmp/absent/eval/candidates.local.md
 if ! "$script" --repo "$repo" --file "$missing" --task 274 --slug gone \
 	--turns 1 --max-turns 1 --cost 0.01 >"$tmp/missing.out" 2>"$tmp/missing.err"; then
 	fail "a missing candidates file exited non-zero: $(cat "$tmp/missing.err")"
 fi
-if [ -e "$missing" ]; then
-	fail 'the missing candidates file was created'
-fi
-grep -q 'was not recorded' "$tmp/missing.err" ||
-	fail "the missing file printed no warning: $(cat "$tmp/missing.err")"
+grep -q '^| date | task | signals | cost | parent | status |$' "$missing" ||
+	fail "the created candidates file has no table header: $(cat "$missing")"
+expect 'the row of a run in the created candidates file' "$(tail -n 1 "$missing")" \
+	"| $today | T274 gone | out of turns | \$0.0100 | $head | new |"
 
 # An unwritable candidates file: one warning, exit 0, the file unchanged. The
 # permission bit does not stop root, so root gets the not-a-directory case only.
@@ -144,6 +146,22 @@ if [ "$(id -u)" -ne 0 ]; then
 	grep -q 'cannot append' "$tmp/ro.err" ||
 		fail "the unwritable file printed no warning: $(cat "$tmp/ro.err")"
 fi
+
+# Without --file the row goes to eval/candidates.local.md of the repo, a
+# git-ignored file created with the table header, so the checkout stays clean
+# (T282).
+local_file=$repo/eval/candidates.local.md
+"$script" --repo "$repo" --task 281 --slug candidates-local --turns 1 \
+	--max-turns 1 --cost 0.05 2>"$tmp/local.err" ||
+	fail "the default-file run failed: $(cat "$tmp/local.err")"
+[ -f "$local_file" ] || fail 'the default candidates file was not created'
+expect 'the title of the default candidates file' "$(head -n 1 "$local_file")" \
+	'# Eval candidates (local)'
+grep -q '^| date | task | signals | cost | parent | status |$' "$local_file" ||
+	fail "the default file has no table header: $(cat "$local_file")"
+expect 'the row in the default candidates file' "$(tail -n 1 "$local_file")" \
+	"| $today | T281 candidates-local | out of turns | \$0.0500 | $head | new |"
+expect 'the repo stays clean after a row' "$(git -C "$repo" status --porcelain)" ''
 
 # A bad command line exits 64 with one line and the usage hint, and -h prints the
 # usage to stdout and exits 0.
