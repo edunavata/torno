@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -118,6 +119,7 @@ func newAgent(t *testing.T, p *fakeProvider, cfg Config, tools ...tool.Tool) *Ag
 		}
 	}
 	cfg.Provider, cfg.Tools = p, reg
+	cfg.AllowAllTools = cfg.Before == nil
 	a, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -1032,5 +1034,65 @@ func TestBudgetUSD(t *testing.T) {
 		if got := usd(tt.in); got != tt.want {
 			t.Errorf("usd(%v) = %q, want %q", tt.in, got, tt.want)
 		}
+	}
+}
+
+// TestNewRequiresBefore checks that the safe path is the default: no Before
+// hook is an error, unless the caller opts out with AllowAllTools.
+func TestNewRequiresBefore(t *testing.T) {
+	t.Parallel()
+	deny := func(context.Context, llm.ToolCall) (Decision, error) { return Decision{Deny: true}, nil }
+	for _, tt := range []struct {
+		name    string
+		cfg     Config
+		wantErr bool
+	}{
+		{"no hook", Config{}, true},
+		{"hook", Config{Before: deny}, false},
+		{"explicit opt-out", Config{AllowAllTools: true}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			a, err := New(tt.cfg)
+			if (err != nil) != tt.wantErr || (a == nil) != tt.wantErr {
+				t.Fatalf("New() = %v, %v; want error %v", a, err, tt.wantErr)
+			}
+		})
+	}
+}
+
+// TestWarnCostUnknown checks the warning that --max-cost cannot be enforced:
+// once per Run, only when a budget is set, the model is not free and the answered
+// call cost nothing (the provider reported no cost and the catalog has no price).
+func TestWarnCostUnknown(t *testing.T) {
+	t.Parallel()
+	priced := catalog.Model{PromptPrice: 1e-6, CompletionPrice: 1e-6}
+	for _, tt := range []struct {
+		name string
+		max  float64
+		info catalog.Model
+		cost float64 // cost the provider reports
+		want []string
+	}{
+		{"unknown cost", 1, catalog.Model{}, 0, []string{"cost of m is unknown; --max-cost cannot be enforced"}},
+		{"no budget", 0, catalog.Model{}, 0, nil},
+		{"provider reports the cost", 1, catalog.Model{}, 0.1, nil},
+		{"catalog prices it", 1, priced, 0, nil},
+		{"free model", 1, catalog.Model{Free: true}, 0, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var got []string
+			u := func() step {
+				return step{chunk: &llm.Chunk{Usage: &llm.Usage{InputTokens: 1000, OutputTokens: 100, CostUSD: tt.cost}}}
+			}
+			p := &fakeProvider{scripts: [][]step{{call("c1", "echo", `{}`), u()}, {text("done"), u()}}}
+			a := newAgent(t, p, Config{
+				Model: ModelRef{ID: "m", Info: tt.info}, MaxCostUSD: tt.max,
+				Warn: func(m string) { got = append(got, m) },
+			}, okTool("echo"))
+			drain(t, a, context.Background(), "go")
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("warnings = %q, want %q (two turns: still one line)", got, tt.want)
+			}
+		})
 	}
 }

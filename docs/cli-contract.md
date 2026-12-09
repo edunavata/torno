@@ -183,6 +183,7 @@ torno-eval compare A.jsonl B.jsonl [--metric pass|cost] [--subset NAME] [--boot 
   - After a failed run in `text` mode, any partial answer is still printed. The error itself goes to stderr.
 - **stderr** carries everything else:
   - Warnings and errors, as `level=… msg=…`.
+  - `torno: warning: cost of <model> is unknown; --max-cost cannot be enforced`, once per run, after the first model call, when a budget is set and the model is not free but the provider reported no cost and the catalog has no price for it (the budget would never fire). It is not in the result JSON.
   - Usage errors, as `torno: <message>` and then `run 'torno -h' for usage`.
   - The `text` mode usage line (`model=… tokens in=… out=… cached=… cost=$…`).
   - `-v` lines.

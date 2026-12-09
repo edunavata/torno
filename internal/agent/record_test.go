@@ -248,7 +248,7 @@ func TestNewSeedsHistoryIDs(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			a, err := New(Config{History: msgs, HistoryIDs: tt.ids})
+			a, err := New(Config{History: msgs, HistoryIDs: tt.ids, AllowAllTools: true})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -267,7 +267,7 @@ func TestNewSeedsHistoryIDs(t *testing.T) {
 	}
 
 	// Two IDs for one message name a line the conversation does not have.
-	if a, err := New(Config{History: msgs[:1], HistoryIDs: []string{"L7", "L8"}}); err == nil || a != nil {
+	if a, err := New(Config{History: msgs[:1], HistoryIDs: []string{"L7", "L8"}, AllowAllTools: true}); err == nil || a != nil {
 		t.Fatalf("New = %v, %v; want an error and no agent", a, err)
 	}
 }

@@ -9,7 +9,9 @@ import (
 )
 
 // Decision is the answer of a Before hook or of a PermissionRequest reply.
-// The zero value allows the call. Ask (hook only) defers to the consumer through
+// The zero value allows the call: it is the explicit "allowed" answer of a hook
+// or of a consumer reply; a missing hook is refused by New, never read as a
+// zero Decision. Ask (hook only) defers to the consumer through
 // a PermissionRequest event; it is ignored if Deny is set.
 type Decision struct {
 	Deny   bool
@@ -18,7 +20,8 @@ type Decision struct {
 }
 
 // executor is the single place where tool calls run. Permissions and other
-// hooks plug in here; a nil hook allows everything.
+// hooks plug in here; a nil before hook (only with Config.AllowAllTools) allows
+// everything.
 type executor struct {
 	tools  *tool.Registry
 	before func(ctx context.Context, call llm.ToolCall) (Decision, error)

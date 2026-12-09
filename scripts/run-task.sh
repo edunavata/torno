@@ -909,8 +909,12 @@ run_gate() {
 	# or untracked, changed, new or deleted) is host code or configuration: the
 	# diff may not touch one whatever the paths: globs allow, unless one of them
 	# names that protected path explicitly. Without a paths: line none is named.
+	# git status skips gitignored files, and .vscode/ and .torno/ are ignored: the
+	# check lists those too, so a protected path git hides is still seen.
 	bad=()
-	for path in "${changed[@]}"; do
+	local -a ignored=()
+	mapfile -d '' ignored < <(git -C "$wt" ls-files -z --others --ignored --exclude-standard)
+	for path in "${changed[@]}" "${ignored[@]}"; do
 		prefix=$(protected_prefix "$path") || continue
 		protected_named "$path" "$prefix" || bad+=("$path")
 	done

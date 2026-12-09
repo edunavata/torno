@@ -147,6 +147,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		cfg: cfg, alias: f.model, maxTurns: f.maxTurns, maxCost: f.maxCost, sessionID: sessionID,
 		resumed: resumed, sessDir: sessDir, permMode: f.permMode, allow: f.allow, addDirs: readDirs,
 		version: cli.VersionLine("torno", info, ok),
+		warn:    func(m string) { fmt.Fprintf(stderr, "torno: warning: %s\n", m) },
 	})
 	if err != nil {
 		return setupFail(ctx, stdout, f.format, f.prompt, init, err)
@@ -341,8 +342,9 @@ type buildOpts struct {
 	sessDir   string // per-project session directory
 	permMode  string // --permission-mode, "" for config
 	allow     []string
-	addDirs   []string // --add-dir values, already resolved
-	version   string   // build version, the session meta's torno value
+	addDirs   []string     // --add-dir values, already resolved
+	version   string       // build version, the session meta's torno value
+	warn      func(string) // gets the agent's one-line warnings; nil drops them
 }
 
 // resolveAddDirs resolves every --add-dir value, or returns the usage error that
@@ -483,6 +485,7 @@ func build(ctx context.Context, o buildOpts) (*agent.Agent, string, func(), erro
 	note := agent.WorkspaceNote(cwd, string(mode), scr != nil, sandboxed, allow, o.addDirs...)
 	a, err := agent.New(tuning(cfg, alias, agent.Config{
 		Before:   permission.Before(checker),
+		Warn:     o.warn,
 		Provider: client, Tools: reg, Model: chain[0], Fallbacks: chain[1:], SessionID: sessionID,
 		System: agent.SystemPrompt(reg, instr), WorkspaceNote: note,
 		MaxRetries: retries, MaxTurns: maxTurnsFor(o.maxTurns, cfg),

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"time"
@@ -17,6 +18,17 @@ type response struct {
 	usage  llm.Usage // billing: every attempt of the call adds up here
 	last   llm.Usage // the attempt that produced msg: the size of the request it answered
 	finish string
+}
+
+// warnCostUnknown says once per Run that --max-cost cannot be enforced: the
+// answered call cost 0 although the model is not free (the provider reported no
+// cost and the catalog has no prices for it).
+func (a *Agent) warnCostUnknown(m ModelRef, cost float64) {
+	if a.cfg.MaxCostUSD <= 0 || a.cfg.Warn == nil || a.costWarned || cost != 0 || m.Info.Free {
+		return
+	}
+	a.costWarned = true
+	a.cfg.Warn(fmt.Sprintf("cost of %s is unknown; --max-cost cannot be enforced", m.ID))
 }
 
 // call runs one model call. Failures go through decide: the same call is
@@ -44,6 +56,7 @@ func (a *Agent) call(ctx context.Context, emit func(Event), compact func(context
 		resp.last = resp.usage
 		addUsage(&spent, resp.usage)
 		if err == nil {
+			a.warnCostUnknown(cur, resp.usage.CostUSD)
 			resp.msg.Model = cur.ID
 			return resp, nil
 		}

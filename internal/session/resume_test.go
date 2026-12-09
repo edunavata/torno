@@ -95,6 +95,7 @@ func newAgentWith(cfg agent.Config) *agent.Agent {
 		panic(err)
 	}
 	cfg.Tools = reg
+	cfg.AllowAllTools = true
 	a, err := agent.New(cfg)
 	if err != nil {
 		panic(err)

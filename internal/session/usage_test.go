@@ -20,7 +20,7 @@ func usageAgent(t *testing.T, p llm.Provider, model string, r agent.Recorder) *a
 	if err := reg.Register(echoTool{}); err != nil {
 		t.Fatal(err)
 	}
-	a, err := agent.New(agent.Config{Provider: p, Tools: reg, Model: agent.ModelRef{ID: model}, Recorder: r})
+	a, err := agent.New(agent.Config{Provider: p, Tools: reg, Model: agent.ModelRef{ID: model}, Recorder: r, AllowAllTools: true})
 	if err != nil {
 		t.Fatal(err)
 	}

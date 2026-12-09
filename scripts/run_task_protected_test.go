@@ -7,8 +7,8 @@ import (
 )
 
 // TestRunTaskGateProtected checks the protected-path check of the gate: a diff
-// that touches a path of internal/protect/paths.txt, at any depth, tracked or
-// untracked, fails whatever the paths: globs allow, unless one of them names
+// that touches a path of internal/protect/paths.txt, at any depth, tracked,
+// untracked or gitignored, fails whatever the paths: globs allow, unless one of them names
 // that protected path explicitly (a wildcard above it does not).
 func TestRunTaskGateProtected(t *testing.T) {
 	t.Parallel()
@@ -26,6 +26,11 @@ func TestRunTaskGateProtected(t *testing.T) {
 		{"workflow under a wildcard parent", "paths: .github/**\nDo it.\n", "", ".github/workflows/ci.yml", true},
 		{"nested CLAUDE.md", "paths: sub/**\nDo it.\n", "", "sub/CLAUDE.md", true},
 		{"nested vscode", "paths: **\nDo it.\n", "", "pkg/.vscode/tasks.json", true},
+		{"root vscode, gitignored", "paths: **\nDo it.\n", "", ".vscode/tasks.json", true},
+		{"nested torno config, gitignored", "paths: **\nDo it.\n", "", "sub/.torno/config.toml", true},
+		{"gitignored vscode named explicitly", "paths: sub/.vscode/tasks.json\nDo it.\n", "", "sub/.vscode/tasks.json", false},
+		{"gitignored vscode under a wildcard parent", "paths: sub/**\nDo it.\n", "", "sub/.vscode/tasks.json", true},
+		{"gitignored file that is not protected", "paths: **\nDo it.\n", "", "torno-results/x.txt", false},
 		{"hook named explicitly", "paths: .githooks/pre-push\nDo it.\n", "", ".githooks/pre-push", false},
 		{"hook dir named explicitly", "paths: .githooks/*\nDo it.\n", "", ".githooks/pre-push", false},
 		{"workflow named explicitly", "paths: .github/workflows/ci.yml\nDo it.\n", "", ".github/workflows/ci.yml", false},
@@ -35,6 +40,12 @@ func TestRunTaskGateProtected(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newFixture(t)
+			// The base ignores .vscode/ and .torno/ like the real repo: git status
+			// never lists a file below them.
+			writeFile(t, filepath.Join(f.root, ".gitignore"), ".vscode/\n.torno/\ntorno-results/\n", 0o644)
+			f.git(t, f.root, "add", "-A")
+			f.git(t, f.root, "commit", "-q", "-m", "ignore")
+			f.git(t, f.root, "push", "-q", "origin", "main")
 			if tt.base != "" {
 				writeFile(t, filepath.Join(f.root, tt.base), "base\n", 0o755)
 				f.git(t, f.root, "add", "-A")

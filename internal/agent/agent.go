@@ -224,8 +224,9 @@ type endRecord struct {
 	Compactions  int     `json:"compactions"`
 }
 
-// Config wires an Agent. Before and After are optional hooks around every tool
-// call (permissions plug in here); nil allows everything.
+// Config wires an Agent. Before and After are hooks around every tool call
+// (permissions plug in here). Before is required: New fails without it, unless
+// AllowAllTools opts out; After is optional.
 type Config struct {
 	Provider  llm.Provider
 	Tools     *tool.Registry
@@ -260,6 +261,15 @@ type Config struct {
 
 	Before func(ctx context.Context, call llm.ToolCall) (Decision, error)
 	After  func(ctx context.Context, call llm.ToolCall, res tool.Result)
+
+	// Warn, when not nil, gets a one-line warning for the user (no prefix, no
+	// newline): today only that --max-cost cannot be enforced because the cost of
+	// the model is unknown.
+	Warn func(msg string)
+
+	// AllowAllTools runs every tool call with no permission check when Before
+	// is nil. It exists for tests; a nil Before without it is an error in New.
+	AllowAllTools bool
 }
 
 // ModelRef is a model of the fallback chain with its catalog data.
@@ -285,12 +295,18 @@ type Agent struct {
 	// overflowed is set when a context-length rejection was answered with a
 	// forced compaction: one per Run, reset by loop.
 	overflowed bool
+	// costWarned is set when the unknown-cost warning went out: one per Run,
+	// reset by loop.
+	costWarned bool
 }
 
 // New returns an Agent for cfg. HistoryIDs, when given, must not be longer than
 // History: a slice that names more lines than there are messages is a caller
-// bug and an error.
+// bug and an error. A nil Before is an error too, unless AllowAllTools is set.
 func New(cfg Config) (*Agent, error) {
+	if cfg.Before == nil && !cfg.AllowAllTools {
+		return nil, errors.New("agent: Config.Before is nil; set a permission hook (or AllowAllTools in tests)")
+	}
 	if len(cfg.HistoryIDs) > len(cfg.History) {
 		return nil, fmt.Errorf("agent: %d history ids for %d messages", len(cfg.HistoryIDs), len(cfg.History))
 	}
@@ -385,6 +401,7 @@ func (a *Agent) loop(ctx context.Context, input string, emit func(Event)) {
 	var note budgetNote
 	compactFailed := false
 	a.overflowed = false
+	a.costWarned = false
 	for turn := 1; turn <= a.cfg.MaxTurns; turn++ {
 		turns = turn
 		if a.cfg.MaxCostUSD > 0 && total.CostUSD >= a.cfg.MaxCostUSD {
