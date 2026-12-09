@@ -208,7 +208,13 @@ func TestCompareRuns(t *testing.T) {
 	}
 	out := stdout.String()
 	seed := "seed " + strconv.FormatInt(eval.DefaultCompareSeed, 10)
-	for _, want := range []string{"torno-eval compare: metric pass", seed, eval.VerdictDifference} {
+	for _, want := range []string{
+		"torno-eval compare: metric pass", seed, eval.VerdictDifference,
+		"detectable: only effects of about ±0 pp or more",
+		"bootstrap: 2000 of 2000 iterations valid",
+		"bootstrap: cost ratio 0 of 2000 iterations valid (CI from a subset)",
+		eval.CostPassNote,
+	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("report lacks %q:\n%s", want, out)
 		}
@@ -227,6 +233,8 @@ func TestCompareRuns(t *testing.T) {
 	}
 	for k, want := range map[string]any{
 		"metric": "pass", "paired": float64(2), "effect": float64(1), "verdict": eval.VerdictDifference,
+		"effect_valid_iterations": float64(2000), "cost_ratio_valid_iterations": float64(0),
+		"detectable_pp": float64(0),
 	} {
 		if got := obj[k]; !reflect.DeepEqual(got, want) {
 			t.Errorf("JSON %s = %v, want %v", k, got, want)

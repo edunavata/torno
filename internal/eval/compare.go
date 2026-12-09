@@ -44,7 +44,15 @@ const (
 	// VerdictUndefinedCI is the verdict when the paired scenarios define no
 	// effect interval.
 	VerdictUndefinedCI = "inconclusive: CI undefined"
+	// VerdictNoneNote is what the report adds to the VerdictNone line: an
+	// interval that includes 0 does not say the two arms are the same, it says
+	// this sample cannot tell them apart.
+	VerdictNoneNote = "smaller effects are not visible with this sample"
 )
+
+// CostPassNote is the note the report puts by the cost per passed run: the
+// per-arm figure and the ratio do not cover the same scenarios.
+const CostPassNote = "cost/pass is per arm over every scenario it ran, and per scenario only where that arm solved it; the ratio covers all paired scenarios"
 
 // LoadReport reads the JSONL result file at path: one row per line, as
 // WriteJSONL writes them. Blank lines are skipped; a line that is not a JSON
@@ -198,7 +206,18 @@ type Compare struct {
 	// interval. Both are NaN when an arm has no passed run.
 	CostRatio                float64
 	CostRatioLo, CostRatioHi float64
-	Sign                     SignTest
+	// EffectN and CostRatioN are how many of the Boot bootstrap iterations
+	// defined a value. An iteration that defined none takes no part in the
+	// interval, so a CI whose count is below Boot rests on a subset of the
+	// resamples.
+	EffectN, CostRatioN int
+	// DetectablePP is the minimum detectable effect of the pass rate: half the
+	// width of the 95% CI of the pass effect, in percentage points, rounded to
+	// the nearest point. It is NaN when the metric is not pass — points of a
+	// pass rate say nothing about a cost effect — or when the interval is
+	// undefined.
+	DetectablePP float64
+	Sign         SignTest
 	// Flaky is how many paired scenarios are flaky within an arm.
 	Flaky   int
 	Verdict string
@@ -287,6 +306,8 @@ func CompareArms(a, b Arm, opt CompareOptions) (Compare, error) {
 	effects, ratios := bootstrap(c.Seed, c.Paired, aBy, bBy, boot, metric)
 	c.EffectLo, c.EffectHi = percentileInterval(effects)
 	c.CostRatioLo, c.CostRatioHi = percentileInterval(ratios)
+	c.EffectN, c.CostRatioN = len(effects), len(ratios)
+	c.DetectablePP = detectablePP(metric, c.EffectLo, c.EffectHi)
 	c.Verdict = verdictFor(len(c.Paired), c.EffectLo, c.EffectHi)
 	return c, nil
 }
@@ -609,6 +630,33 @@ func verdictFor(paired int, lo, hi float64) string {
 	return VerdictNone
 }
 
+// detectablePP is the minimum detectable effect of the pass metric: half the
+// width of the 95% interval of the effect, in percentage points, rounded to the
+// nearest point. It is NaN when the metric is not the pass rate or when the
+// interval is undefined.
+func detectablePP(metric string, lo, hi float64) float64 {
+	if metric != MetricPass || math.IsNaN(lo) || math.IsNaN(hi) {
+		return math.NaN()
+	}
+	return math.Round(100 * (hi - lo) / 2)
+}
+
+// detectableText renders the minimum detectable effect: an effect of that size
+// in percentage points is the smallest this sample can see.
+func detectableText(pp float64) string {
+	return "detectable: only effects of about ±" + numText(pp) + " pp or more"
+}
+
+// bootstrapText renders how many of the boot iterations defined a value, with a
+// note when the interval rests on fewer than 95% of them.
+func bootstrapText(valid, boot int) string {
+	s := strconv.Itoa(valid) + " of " + strconv.Itoa(boot) + " iterations valid"
+	if valid*100 < boot*95 {
+		s += " (CI from a subset)"
+	}
+	return s
+}
+
 // median is the median of the values, NaN when there is none.
 func median(xs []float64) float64 {
 	if len(xs) == 0 {
@@ -654,9 +702,12 @@ func binomialCoefficient(n, k int) float64 {
 
 // WriteCompare writes the human report of a comparison: one row per paired
 // scenario, the per-arm summary, the scenarios only one file holds, the paired
-// effect and the cost ratio with their intervals, the sign test, the number of
-// flaky scenarios and the verdict. A comparison restricted to a subset opens
-// with the line that names it.
+// effect and the cost ratio with their intervals, the minimum detectable effect
+// of the pass rate, the bootstrap iterations that were valid, the note on what
+// the cost per passed run covers, the sign test, the number of flaky scenarios
+// and the verdict. The verdict of a comparison that detects no difference names
+// what the sample could not see. A comparison restricted to a subset opens with
+// the line that names it.
 func WriteCompare(w io.Writer, c Compare) error {
 	var buf bytes.Buffer
 	if c.Subset != "" {
@@ -683,17 +734,32 @@ func WriteCompare(w io.Writer, c Compare) error {
 	fmt.Fprintf(&buf, "paired: %s\n", plural(len(c.Paired), "scenario"))
 	fmt.Fprintf(&buf, "effect (%s): %s, 95%% CI [%s, %s]\n",
 		c.Metric, effectText(c.Effect), effectText(c.EffectLo), effectText(c.EffectHi))
+	if !math.IsNaN(c.DetectablePP) {
+		fmt.Fprintln(&buf, detectableText(c.DetectablePP))
+	}
+	fmt.Fprintf(&buf, "bootstrap: %s\n", bootstrapText(c.EffectN, c.Boot))
+	fmt.Fprintf(&buf, "bootstrap: cost ratio %s\n", bootstrapText(c.CostRatioN, c.Boot))
 	fmt.Fprintf(&buf, "cost/pass %s %s, %s %s, ratio %s/%s %s, 95%% CI [%s, %s]\n",
 		c.A.Label, moneyText(c.A.CostPerPass), c.B.Label, moneyText(c.B.CostPerPass),
 		c.B.Label, c.A.Label, ratioText(c.CostRatio),
 		ratioText(c.CostRatioLo), ratioText(c.CostRatioHi))
+	fmt.Fprintln(&buf, CostPassNote)
 	fmt.Fprintf(&buf, "sign test: %s better %d, %s better %d, tie %d, p %.4f\n",
 		c.B.Label, c.Sign.BBetter, c.A.Label, c.Sign.ABetter, c.Sign.Tie, c.Sign.P)
 	fmt.Fprintf(&buf, "flaky scenarios: %d\n\n", c.Flaky)
-	fmt.Fprintln(&buf, c.Verdict)
+	fmt.Fprintln(&buf, verdictLine(c.Verdict))
 
 	_, err := w.Write(buf.Bytes())
 	return err
+}
+
+// verdictLine is the verdict as the report writes it: a comparison that detects
+// no difference adds what this sample cannot see.
+func verdictLine(verdict string) string {
+	if verdict == VerdictNone {
+		return verdict + " (" + VerdictNoneNote + ")"
+	}
+	return verdict
 }
 
 // armLine is the summary of one arm: scenarios, repetitions, runs, pass rate,
@@ -807,21 +873,27 @@ func yesNo(b bool) string {
 // compareJSON is the object of --json: every number of the analysis, with null
 // for a value the data does not define.
 type compareJSON struct {
-	Metric      string         `json:"metric"`
-	Boot        int            `json:"boot"`
-	Seed        int64          `json:"seed"`
-	Arms        []armJSON      `json:"arms"`
-	OnlyA       []string       `json:"only_a"`
-	OnlyB       []string       `json:"only_b"`
-	Paired      int            `json:"paired"`
-	Scenarios   []scenarioJSON `json:"scenarios"`
-	Effect      *float64       `json:"effect"`
-	EffectCI    []float64      `json:"effect_ci"`
-	CostRatio   *float64       `json:"cost_ratio"`
-	CostRatioCI []float64      `json:"cost_ratio_ci"`
-	Sign        signJSON       `json:"sign"`
-	Flaky       int            `json:"flaky_scenarios"`
-	Verdict     string         `json:"verdict"`
+	Metric    string         `json:"metric"`
+	Boot      int            `json:"boot"`
+	Seed      int64          `json:"seed"`
+	Arms      []armJSON      `json:"arms"`
+	OnlyA     []string       `json:"only_a"`
+	OnlyB     []string       `json:"only_b"`
+	Paired    int            `json:"paired"`
+	Scenarios []scenarioJSON `json:"scenarios"`
+	Effect    *float64       `json:"effect"`
+	EffectCI  []float64      `json:"effect_ci"`
+	// EffectValidIterations and CostRatioValidIterations are how many of the
+	// boot iterations defined the effect and the cost ratio; the rest are out of
+	// their intervals, which then rest on a subset of the resamples.
+	EffectValidIterations    int       `json:"effect_valid_iterations"`
+	CostRatioValidIterations int       `json:"cost_ratio_valid_iterations"`
+	DetectablePP             *float64  `json:"detectable_pp"`
+	CostRatio                *float64  `json:"cost_ratio"`
+	CostRatioCI              []float64 `json:"cost_ratio_ci"`
+	Sign                     signJSON  `json:"sign"`
+	Flaky                    int       `json:"flaky_scenarios"`
+	Verdict                  string    `json:"verdict"`
 }
 
 // armJSON is one arm of the JSON object.
@@ -866,17 +938,21 @@ type signJSON struct {
 }
 
 // WriteCompareJSON writes the comparison as one JSON object with every number,
-// null for a value the data does not define.
+// null for a value the data does not define. The valid iterations are numbers,
+// not the note the report adds, so a consumer can judge the interval itself.
 func WriteCompareJSON(w io.Writer, c Compare) error {
 	obj := compareJSON{
 		Metric: c.Metric, Boot: c.Boot, Seed: c.Seed,
 		Arms:  []armJSON{armOf(c.A), armOf(c.B)},
 		OnlyA: nonNil(c.OnlyA), OnlyB: nonNil(c.OnlyB),
-		Paired:    len(c.Paired),
-		Effect:    optional(c.Effect),
-		CostRatio: optional(c.CostRatio),
-		Sign:      signJSON{BBetter: c.Sign.BBetter, ABetter: c.Sign.ABetter, Tie: c.Sign.Tie, P: c.Sign.P},
-		Flaky:     c.Flaky, Verdict: c.Verdict,
+		Paired:                   len(c.Paired),
+		Effect:                   optional(c.Effect),
+		EffectValidIterations:    c.EffectN,
+		CostRatioValidIterations: c.CostRatioN,
+		DetectablePP:             optional(c.DetectablePP),
+		CostRatio:                optional(c.CostRatio),
+		Sign:                     signJSON{BBetter: c.Sign.BBetter, ABetter: c.Sign.ABetter, Tie: c.Sign.Tie, P: c.Sign.P},
+		Flaky:                    c.Flaky, Verdict: c.Verdict,
 	}
 	for _, d := range c.Paired {
 		obj.Scenarios = append(obj.Scenarios, scenarioJSON{

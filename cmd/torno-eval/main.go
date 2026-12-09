@@ -768,10 +768,16 @@ Flags:
   -h, --help           show this help
 
 The verdict is 'difference detected' when the effect interval excludes 0 and
-'no difference detected (CI includes 0)' when it includes 0. Two cases leave the
-comparison inconclusive: 'inconclusive: no paired scenarios' when the two files
-share no scenario, and 'inconclusive: CI undefined' when the paired scenarios
-define no effect interval.
+'no difference detected (CI includes 0)' when it includes 0, with the note that
+smaller effects are not visible with this sample. Two cases leave the comparison
+inconclusive: 'inconclusive: no paired scenarios' when the two files share no
+scenario, and 'inconclusive: CI undefined' when the paired scenarios define no
+effect interval.
+
+The report says what the sample can see: a detectable line with the smallest
+pass effect the interval resolves, in percentage points (with --metric pass
+only), and a bootstrap line per effect counting the iterations that were valid,
+noting when fewer than 95%% of them were, so the CI rests on a subset.
 
 Exit codes:
   0    the analysis ran

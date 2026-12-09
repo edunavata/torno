@@ -451,6 +451,7 @@ func TestCompareHumanReport(t *testing.T) {
 		"only in A: 1 scenario (solo)",
 		"only in B: none",
 		"paired: 1 scenario",
+		CostPassNote,
 		"sign test: B better 1, A better 0, tie 0, p 1.0000",
 		"flaky scenarios: 0",
 		"\n" + VerdictDifference + "\n",
@@ -468,7 +469,7 @@ func TestCompareHumanReport(t *testing.T) {
 }
 
 // TestCompareVerdictNone checks the other verdict line when the interval
-// includes 0.
+// includes 0: it ends with the note that names what the sample cannot see.
 func TestCompareVerdictNone(t *testing.T) {
 	spec := map[string][]repRun{"s1": {{pass: true, cost: 0.01}, {cost: 0.01}}}
 	c := compare(t, spec, spec, CompareOptions{Boot: 20})
@@ -476,8 +477,207 @@ func TestCompareVerdictNone(t *testing.T) {
 	if err := WriteCompare(&buf, c); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasSuffix(strings.TrimSpace(buf.String()), VerdictNone) {
-		t.Errorf("report does not end with %q:\n%s", VerdictNone, buf.String())
+	want := VerdictNone + " (" + VerdictNoneNote + ")"
+	if !strings.HasSuffix(strings.TrimSpace(buf.String()), want) {
+		t.Errorf("report does not end with %q:\n%s", want, buf.String())
+	}
+	if got := verdictLine(VerdictNone); got != want {
+		t.Errorf("verdictLine(%q) = %q, want %q", VerdictNone, got, want)
+	}
+}
+
+// TestVerdictLine checks the verdict as the report writes it: only the verdict
+// that detects no difference adds the note on what the sample cannot see, and
+// every other verdict stands alone.
+func TestVerdictLine(t *testing.T) {
+	tests := []struct {
+		name    string
+		verdict string
+		want    string
+	}{
+		{"a difference", VerdictDifference, VerdictDifference},
+		{"no difference", VerdictNone, VerdictNone + " (" + VerdictNoneNote + ")"},
+		{"no paired scenario", VerdictNoPaired, VerdictNoPaired},
+		{"an undefined interval", VerdictUndefinedCI, VerdictUndefinedCI},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := verdictLine(tt.verdict); got != tt.want {
+				t.Errorf("verdictLine(%q) = %q, want %q", tt.verdict, got, tt.want)
+			}
+		})
+	}
+}
+
+// TestDetectablePP checks the minimum detectable effect of a report: half the
+// width of the 95% interval of the pass effect in percentage points, rounded to
+// the nearest point, and undefined when the effect is not a pass rate or the
+// interval is undefined.
+func TestDetectablePP(t *testing.T) {
+	tests := []struct {
+		name   string
+		metric string
+		lo, hi float64
+		want   float64
+		line   string
+	}{
+		{
+			"half of a ten point interval", MetricPass, 0.05, 0.15, 5,
+			"detectable: only effects of about ±5 pp or more",
+		},
+		{
+			"rounded to the nearest point", MetricPass, 0.111, 0.222, 6,
+			"detectable: only effects of about ±6 pp or more",
+		},
+		{
+			"an interval of one point", MetricPass, 1, 1, 0,
+			"detectable: only effects of about ±0 pp or more",
+		},
+		{"an undefined interval", MetricPass, math.NaN(), math.NaN(), math.NaN(), ""},
+		{"a cost effect has no points", MetricCost, 0.05, 0.15, math.NaN(), ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := detectablePP(tt.metric, tt.lo, tt.hi)
+			switch {
+			case math.IsNaN(tt.want) && !math.IsNaN(got):
+				t.Errorf("detectablePP(%s, %v, %v) = %v, want it undefined", tt.metric, tt.lo, tt.hi, got)
+			case !math.IsNaN(tt.want) && got != tt.want:
+				t.Errorf("detectablePP(%s, %v, %v) = %v, want %v", tt.metric, tt.lo, tt.hi, got, tt.want)
+			}
+			if tt.line != "" {
+				if got := detectableText(detectablePP(tt.metric, tt.lo, tt.hi)); got != tt.line {
+					t.Errorf("detectableText = %q, want %q", got, tt.line)
+				}
+			}
+		})
+	}
+}
+
+// TestCompareDetectableLine checks where the detectable line stands in the
+// report: after the effect line for the pass metric, and nowhere when the metric
+// or the interval has no percentage points to report.
+func TestCompareDetectableLine(t *testing.T) {
+	tests := []struct {
+		name     string
+		a, b     map[string][]repRun
+		opt      CompareOptions
+		wantLine bool
+	}{
+		{
+			name: "the pass effect",
+			a: map[string][]repRun{
+				"s1": fail(2),
+				"s2": {{pass: true, cost: 0.01}, {cost: 0.01}},
+			},
+			b: map[string][]repRun{
+				"s1": pass(2),
+				"s2": {{pass: true, cost: 0.01}, {cost: 0.01}},
+			},
+			opt:      CompareOptions{Boot: 50},
+			wantLine: true,
+		},
+		{
+			name: "the cost effect",
+			a:    map[string][]repRun{"s1": {{pass: true, cost: 0.01}, {pass: true, cost: 0.02}}},
+			b:    map[string][]repRun{"s1": {{pass: true, cost: 0.03}, {pass: true, cost: 0.04}}},
+			opt:  CompareOptions{Metric: MetricCost, Boot: 50},
+		},
+		{
+			name: "no paired scenario",
+			a:    map[string][]repRun{"s1": fail(2)},
+			b:    map[string][]repRun{"s2": pass(2)},
+			opt:  CompareOptions{Boot: 50},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := compare(t, tt.a, tt.b, tt.opt)
+			var buf bytes.Buffer
+			if err := WriteCompare(&buf, c); err != nil {
+				t.Fatal(err)
+			}
+			out := buf.String()
+			if !tt.wantLine {
+				if strings.Contains(out, "detectable:") {
+					t.Errorf("report prints a detectable line without percentage points:\n%s", out)
+				}
+				return
+			}
+			effect := strings.Index(out, "effect ("+c.Metric+"):")
+			line := detectableText(c.DetectablePP)
+			if got := strings.Index(out, line); got < 0 {
+				t.Fatalf("report lacks %q:\n%s", line, out)
+			} else if got < effect {
+				t.Errorf("detectable line %q stands before the effect line:\n%s", line, out)
+			}
+			if !strings.Contains(out, "95% CI [") || strings.Contains(out, "±- pp") {
+				t.Errorf("report renders an undefined detectable effect:\n%s", out)
+			}
+		})
+	}
+}
+
+// TestBootstrapText checks the line that counts the valid bootstrap iterations,
+// with the note a confidence interval from fewer than 95% of them carries.
+func TestBootstrapText(t *testing.T) {
+	tests := []struct {
+		name        string
+		valid, boot int
+		want        string
+	}{
+		{"every iteration", 2000, 2000, "2000 of 2000 iterations valid"},
+		{"one invalid iteration", 1999, 2000, "1999 of 2000 iterations valid"},
+		{"exactly 95 percent", 1900, 2000, "1900 of 2000 iterations valid"},
+		{"fewer than 95 percent", 1899, 2000, "1899 of 2000 iterations valid (CI from a subset)"},
+		{"no valid iteration", 0, 20, "0 of 20 iterations valid (CI from a subset)"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := bootstrapText(tt.valid, tt.boot); got != tt.want {
+				t.Errorf("bootstrapText(%d, %d) = %q, want %q", tt.valid, tt.boot, got, tt.want)
+			}
+		})
+	}
+}
+
+// TestCompareBootstrapValidLines checks the two lines that count the valid
+// bootstrap iterations: the effect keeps every iteration, and the cost ratio,
+// which needs a pass in both arms of a resampled scenario, drops enough of them
+// to carry the note.
+func TestCompareBootstrapValidLines(t *testing.T) {
+	aSpec := map[string][]repRun{
+		"s1": {{pass: true, cost: 0.01}, {cost: 0.01}, {cost: 0.01}},
+		"s2": {{pass: true, cost: 0.02}, {cost: 0.02}, {cost: 0.02}},
+	}
+	bSpec := map[string][]repRun{
+		"s1": {{pass: true, cost: 0.03}, {cost: 0.03}, {cost: 0.03}},
+		"s2": {{pass: true, cost: 0.04}, {cost: 0.04}, {cost: 0.04}},
+	}
+	opt := CompareOptions{Boot: 100, Seed: 3}
+	c := compare(t, aSpec, bSpec, opt)
+	if c.EffectN != opt.Boot {
+		t.Errorf("effect iterations = %d of %d, want every iteration", c.EffectN, opt.Boot)
+	}
+	if c.CostRatioN >= opt.Boot*95/100 {
+		t.Errorf("cost ratio iterations = %d of %d, want fewer than 95%%", c.CostRatioN, opt.Boot)
+	}
+
+	var buf bytes.Buffer
+	if err := WriteCompare(&buf, c); err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+	for _, want := range []string{
+		"bootstrap: " + bootstrapText(c.EffectN, c.Boot) + "\n",
+		"bootstrap: cost ratio " + bootstrapText(c.CostRatioN, c.Boot) + "\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("report lacks %q:\n%s", want, out)
+		}
+	}
+	if !strings.Contains(out, "bootstrap: 100 of 100 iterations valid\n") {
+		t.Errorf("the effect line carries a note it should not:\n%s", out)
 	}
 }
 
@@ -554,7 +754,10 @@ func TestCompareJSON(t *testing.T) {
 	want := map[string]any{
 		"metric": "pass", "boot": float64(10), "seed": float64(5),
 		"paired": float64(2), "flaky_scenarios": float64(0),
-		"verdict": VerdictDifference,
+		"verdict":                     VerdictDifference,
+		"effect_valid_iterations":     float64(10),
+		"cost_ratio_valid_iterations": float64(0),
+		"detectable_pp":               float64(0),
 	}
 	for k, v := range want {
 		if got := obj[k]; !reflect.DeepEqual(got, v) {
@@ -846,7 +1049,7 @@ func TestCompareNoSubsetKeepsEveryScenario(t *testing.T) {
 	if err := WriteCompare(&buf, c); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(buf.String(), "subset") {
+	if strings.Contains(buf.String(), "torno-eval compare: subset") {
 		t.Errorf("report names a subset it was not given:\n%s", buf.String())
 	}
 }
