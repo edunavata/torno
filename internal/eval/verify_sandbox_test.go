@@ -35,9 +35,19 @@ func useSandbox(t *testing.T) {
 		}
 		t.Skipf("bwrap unusable: %v", err)
 	}
+	notInSandbox(t)
 	old := verifyShell
 	verifyShell = sandboxShell
 	t.Cleanup(func() { verifyShell = old })
+}
+
+// notInSandbox makes sandboxShell take the host path, whatever sandbox the test
+// itself runs in (the pre-push gate runs make check in one).
+func notInSandbox(t *testing.T) {
+	t.Helper()
+	old := inSandbox
+	inSandbox = func() bool { return false }
+	t.Cleanup(func() { inSandbox = old })
 }
 
 // verifyIn runs script as the verify.sh of a scenario in a fresh copy, through
@@ -159,6 +169,7 @@ go test ./...
 // does not run and the run is a setup error, never a run on the host.
 func TestVerifySandboxFailsClosed(t *testing.T) {
 	t.Run("no bwrap", func(t *testing.T) {
+		notInSandbox(t)
 		t.Setenv("PATH", t.TempDir())
 		if _, err := sandboxShell(context.Background(), t.TempDir(), "final"); err == nil {
 			t.Fatal("sandboxShell returned a shell without bwrap")
@@ -182,6 +193,46 @@ func TestVerifySandboxFailsClosed(t *testing.T) {
 			if _, err := os.Stat(p); err == nil {
 				t.Errorf("%s exists: torno or verify.sh ran without the sandbox", filepath.Base(p))
 			}
+		}
+	})
+}
+
+// TestVerifyShellChoice checks both paths of sandboxShell: inside a torno
+// sandbox verify.sh runs directly, since bwrap cannot nest and the outer one
+// confines it; anywhere else it needs bwrap and never falls back to the host.
+func TestVerifyShellChoice(t *testing.T) {
+	tests := []struct {
+		name    string
+		inside  bool
+		noBwrap bool
+		local   bool // the shell is a plain Local one
+		wantErr bool
+	}{
+		{"inside a sandbox", true, true, true, false},
+		{"host with bwrap missing", false, true, false, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			old := inSandbox
+			inSandbox = func() bool { return tt.inside }
+			defer func() { inSandbox = old }()
+			if tt.noBwrap {
+				t.Setenv("PATH", t.TempDir())
+			}
+			sh, err := sandboxShell(context.Background(), t.TempDir(), "final")
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("error = %v, want error %v", err, tt.wantErr)
+			}
+			if _, isLocal := sh.(shell.Local); isLocal != tt.local {
+				t.Errorf("shell = %T, want a Local one: %v", sh, tt.local)
+			}
+		})
+	}
+	t.Run("host with bwrap", func(t *testing.T) {
+		useSandbox(t)
+		sh, err := sandboxShell(context.Background(), t.TempDir(), "final")
+		if _, ok := sh.(shell.Bwrap); err != nil || !ok {
+			t.Errorf("shell = %T, %v, want the bwrap sandbox", sh, err)
 		}
 	})
 }

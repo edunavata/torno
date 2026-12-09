@@ -17,11 +17,20 @@ import (
 // write outside the copy, can run them on the host.
 var verifyShell = sandboxShell
 
+// inSandbox is shell.InSandbox, a variable so a test can take either path.
+var inSandbox = shell.InSandbox
+
 // sandboxShell is the bubblewrap sandbox for one verify.sh run: dir is the only
 // writable directory, there is no network, final is readable, and only the
 // variables verifyKeep names reach the script. It fails closed: an unusable
 // sandbox is an error, never a run on the host.
 func sandboxShell(ctx context.Context, dir, final string) (shell.Shell, error) {
+	// Already inside a torno sandbox (the gate runs torno-eval in one): bwrap
+	// cannot nest, and the script is confined by the outer one, which has the
+	// same limits. Never reached on the host: see shell.InSandbox.
+	if inSandbox() {
+		return shell.Local{Strip: verifyStrip(os.Environ())}, nil
+	}
 	if err := shell.BwrapUsable(ctx); err != nil {
 		return nil, fmt.Errorf("verify.sh runs in the bash sandbox, which is unavailable (install bubblewrap): %w", err)
 	}

@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 
 	"github.com/edunavata/torno/internal/netproxy"
 	"github.com/edunavata/torno/internal/protect"
@@ -421,6 +422,33 @@ func bwrapHome() (string, error) {
 		return "", nil // does not exist: skip the mask and the extra directories
 	}
 	return real, nil
+}
+
+// InSandbox reports whether this process is already confined as the torno
+// sandbox confines it, where a second bwrap cannot be created. It reads the
+// kernel's view and trusts no environment variable, so it works with any build
+// of torno that made the sandbox and cannot be forged by exporting a name: the
+// process must be in a user namespace other than the initial one and its root
+// file system must be mounted read-only (bwrap --ro-bind / /). A host process
+// has neither.
+func InSandbox() bool {
+	data, _ := os.ReadFile("/proc/self/uid_map")
+	var st syscall.Statfs_t
+	if err := syscall.Statfs("/", &st); err != nil {
+		return false
+	}
+	return inSandbox(string(data), st.Flags&stRdonly != 0)
+}
+
+// stRdonly is the statfs flag of a read-only mount (ST_RDONLY).
+const stRdonly = 1
+
+// inSandbox is InSandbox for the content of /proc/self/uid_map and whether
+// the root mount is read-only. An unreadable map is not a sandbox.
+func inSandbox(uidMap string, rootReadOnly bool) bool {
+	f := strings.Fields(uidMap)
+	initial := len(f) == 3 && f[0] == "0" && f[1] == "0" && f[2] == "4294967295"
+	return rootReadOnly && len(f) >= 3 && !initial
 }
 
 // CheckRoot refuses a sandbox root that is $HOME or contains it ("/" included):
