@@ -119,6 +119,9 @@ component   = digits | "x" | "X" | "*"
 - A partial has at most three components, so `1.2.3.4` is an error. Once a
   component is `x`, the components after it are ignored: `1.x.5` is the same
   as `1.x`. A bare `x` (or `X` or `*`) means `*`.
+- A numeric component of a partial obeys the rules of a version's numeric
+  components: it may not start with `0` and its value must fit in a `uint64`.
+  `01.2.3` and `>=18446744073709551616.0.0` are errors.
 - A comparator may not carry build metadata: `1.2.3+build` is valid in `Parse`
   but an error in a range. No space is allowed between an operator and its
   version, so `>= 1.2.3` is an error.

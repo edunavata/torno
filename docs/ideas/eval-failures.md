@@ -79,7 +79,32 @@ frozen directory or the missing number; none of the 26 ambiguous final messages 
 (1/2/2). The four ambiguous ones are the candidate scenario defects: the verifier demands a
 literal `?` or `blocked:` while the model gives the same diagnosis in prose. `semver-range`
 is the one hard non-ambiguous case: all five runs had their own tests green and the hidden
-test still failed; the exact subtest was not isolated because it never appears in a session.
+test still failed. The exact subtests are isolated in the `semver-range` section below (T273).
+
+## semver-range (T273)
+
+The five failed runs (base 52, h1 18, h1 45, h2 18, h2 45) were rebuilt by replaying the
+`write`/`edit` calls of their sessions and run against the hidden `verify.sh`. The subtests
+they broke:
+
+| run | broken hidden subtest |
+| --- | --- |
+| base 52 | `TestHiddenParseRangeInvalid` for `01.2.3`, `1.02.3`, `1.2.03`; `TestHiddenRangeContains` for 16 pre-release cases |
+| h1 18 | `TestHiddenParseRangeInvalid` for `01.2.3`, `1.02.3`, `1.2.03` and `>=18446744073709551616.0.0` |
+| h1 45 | `TestHiddenParseRangeInvalid` for `01.2.3`, `1.02.3`, `1.2.03` |
+| h2 18 | `TestHiddenParseRangeInvalid` for `01.2.3`, `1.02.3`, `1.2.03` |
+| h2 45 | `TestHiddenParseRangeInvalid` for `01.2.3`, `1.02.3`, `1.2.03` |
+
+All five accept a range component with a leading zero, and h1 18 also accepts an overflowing
+one. The prompt defined `component = digits` in the range grammar but stated the
+no-leading-zero and `uint64` rules only for a version's `major`, `minor` and `patch`; the
+range section even lists `1.2.3-01` as invalid while omitting `01.2.3`, so the rule was not
+derivable. This was a spec defect: `prompt.md` gains one bullet making a numeric range
+component follow the version rules (no leading zero, value fits in a `uint64`), covering both
+behaviours. base 52's `TestHiddenRangeContains` failures are a different, stated behaviour: it
+drops the pre-release of an exact comparator (`1.2.3-alpha` becomes `1.2.3`) and so
+mis-handles the "Pre-releases" section; that behaviour is in the prompt, so the scenario is
+unchanged and stays a hard case.
 
 ## Improvement ideas, ranked by failures fixed
 
