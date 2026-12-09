@@ -61,14 +61,17 @@ const (
 	scratchPlan   = "/tmp is a private scratch directory for this session; in plan bash may write there, the file tools may not, and nothing else is writable."
 	scratchEdit   = "/tmp is a private scratch directory for the file tools; bash cannot write there."
 
+	processLine = "bash runs in its own process namespace: processes outside the sandbox (the user's other programs, their logs and output) are not visible; ask the user for paths or output instead of searching for them."
+
 	networkHead  = "\nNetwork: limited to allowlisted HTTPS hosts through a proxy (HTTPS_PROXY is set); other destinations are refused with 403. Allowed: "
 	readDirsLine = "Read-only directories (read, glob, grep and read-only bash only; no edits): "
 )
 
 // TestWorkspaceNote pins the note per permission profile, with and without the
 // scratch directory, the read-only --add-dir directories, the sandbox that
-// auto-allows bash and the egress proxy. The profile line sits right after the
-// working directory one, and every line keeps its place.
+// auto-allows bash (which also gives bash its own process namespace) and the
+// egress proxy. The profile line sits right after the working directory one, and
+// every line keeps its place.
 func TestWorkspaceNote(t *testing.T) {
 	allow := []string{"github.com", "proxy.golang.org"}
 	tests := []struct {
@@ -83,15 +86,19 @@ func TestWorkspaceNote(t *testing.T) {
 	}{
 		{"plan", "/work/dir", "plan", false, false, nil, nil, "Working directory: /work/dir\n" + planLine},
 		{"ask", "/work/dir", "ask", false, false, nil, nil, "Working directory: /work/dir\n" + askLine},
-		{"edit", "/work/dir", "edit", false, true, nil, nil, "Working directory: /work/dir\n" + editLine},
+		{"edit", "/work/dir", "edit", false, true, nil, nil, "Working directory: /work/dir\n" + editLine + "\n" + processLine},
 		{"edit without auto-allowed bash", "/work/dir", "edit", false, false, nil, nil,
 			"Working directory: /work/dir\n" + editAskLine},
+		{"plan with auto-allowed bash", "/work/dir", "plan", false, true, nil, nil,
+			"Working directory: /work/dir\n" + planLine + "\n" + processLine},
+		{"ask with auto-allowed bash", "/work/dir", "ask", false, true, nil, nil,
+			"Working directory: /work/dir\n" + askLine + "\n" + processLine},
 		{"plan with dirs", "/work/dir", "plan", false, false, nil, []string{"/refs/a", "/refs/b"},
 			"Working directory: /work/dir\n" + planLine + "\n" + readDirsLine + "/refs/a, /refs/b"},
 		{"ask with dirs", "/work/dir", "ask", false, false, nil, []string{"/refs/a", "/refs/b"},
 			"Working directory: /work/dir\n" + askLine + "\n" + readDirsLine + "/refs/a, /refs/b"},
 		{"edit with dirs", "/work/dir", "edit", false, true, nil, []string{"/refs/a", "/refs/b"},
-			"Working directory: /work/dir\n" + editLine + "\n" + readDirsLine + "/refs/a, /refs/b"},
+			"Working directory: /work/dir\n" + editLine + "\n" + processLine + "\n" + readDirsLine + "/refs/a, /refs/b"},
 		{"edit with dirs without auto-allowed bash", "/work/dir", "edit", false, false, nil, []string{"/refs/a", "/refs/b"},
 			"Working directory: /work/dir\n" + editAskLine + "\n" + readDirsLine + "/refs/a, /refs/b"},
 		{"plan with scratch", "/work/dir", "plan", true, false, nil, nil,
@@ -99,18 +106,18 @@ func TestWorkspaceNote(t *testing.T) {
 		{"ask with scratch", "/work/dir", "ask", true, false, nil, nil,
 			"Working directory: /work/dir\n" + askLine + "\n" + scratchAsk},
 		{"edit with scratch", "/work/dir", "edit", true, true, nil, nil,
-			"Working directory: /work/dir\n" + editLine + "\n" + scratchShared},
+			"Working directory: /work/dir\n" + editLine + "\n" + scratchShared + "\n" + processLine},
 		{"edit with scratch without auto-allowed bash", "/work/dir", "edit", true, false, nil, nil,
 			"Working directory: /work/dir\n" + editAskLine + "\n" + scratchEdit},
 		{"ask with scratch and dirs", "/work/dir", "ask", true, false, nil, []string{"/refs/a"},
 			"Working directory: /work/dir\n" + askLine + "\n" + scratchAsk + "\n" + readDirsLine + "/refs/a"},
 		{"edit with scratch, proxy and dirs", "/work/dir", "edit", true, true, allow, []string{"/refs/a"},
-			"Working directory: /work/dir\n" + editLine + "\n" + scratchShared + networkHead + "github.com, proxy.golang.org" +
+			"Working directory: /work/dir\n" + editLine + "\n" + scratchShared + "\n" + processLine + networkHead + "github.com, proxy.golang.org" +
 				"\n" + readDirsLine + "/refs/a"},
 		{"edit with proxy but no auto-allowed bash", "/work/dir", "edit", false, false, allow, nil,
 			"Working directory: /work/dir\n" + editAskLine},
 		{"no profile", "/work/dir", "", false, false, nil, nil, "Working directory: /work/dir"},
-		{"unknown profile", "/work/dir", "acceptEdits", false, true, nil, nil, "Working directory: /work/dir"},
+		{"unknown profile", "/work/dir", "acceptEdits", false, true, nil, nil, "Working directory: /work/dir\n" + processLine},
 		{"empty cwd", "", "plan", false, false, nil, []string{"/refs/a"}, ""},
 		{"empty cwd with scratch", "", "ask", true, false, nil, nil, ""},
 	}
@@ -123,10 +130,11 @@ func TestWorkspaceNote(t *testing.T) {
 	}
 }
 
-// TestWorkspaceNotePerProfileAndProxy crosses the four profile cases the note
-// tells apart with the egress proxy on and off, and checks every line the note
-// can carry: the profile line of that profile alone, the scratch line that is
-// true for it, and the allowlist only for profile edit with the sandbox that
+// TestWorkspaceNotePerProfileAndProxy crosses the profile and sandbox cases the
+// note tells apart with the egress proxy on and off, and checks every line the
+// note can carry: the profile line of that profile alone, the scratch line that
+// is true for it, the process namespace line of the sandbox wherever bash runs
+// in it, and the allowlist only for profile edit with the sandbox that
 // auto-allows bash and the proxy active (nowhere else can bash reach it).
 func TestWorkspaceNotePerProfileAndProxy(t *testing.T) {
 	entries := []string{"github.com", "proxy.golang.org"}
@@ -139,6 +147,8 @@ func TestWorkspaceNotePerProfileAndProxy(t *testing.T) {
 	}{
 		{"plan", "plan", false, planLine, scratchPlan},
 		{"ask", "ask", false, askLine, scratchAsk},
+		{"plan with auto-allowed bash", "plan", true, planLine, scratchPlan},
+		{"ask with auto-allowed bash", "ask", true, askLine, scratchAsk},
 		{"edit with auto-allowed bash", "edit", true, editLine, scratchShared},
 		{"edit without auto-allowed bash", "edit", false, editAskLine, scratchEdit},
 	}
@@ -181,6 +191,11 @@ func TestWorkspaceNotePerProfileAndProxy(t *testing.T) {
 					if got := strings.Contains(note, e); got != wantNet {
 						t.Errorf("allowlist entry %q present = %v, want %v", e, got, wantNet)
 					}
+				}
+				// The process namespace is the sandbox's, so its line follows
+				// autoBash alone, whatever the profile is.
+				if strings.Contains(plain, processLine) != c.autoBash || strings.Contains(note, processLine) != c.autoBash {
+					t.Errorf("process line present in %q / %q, want %v", plain, note, c.autoBash)
 				}
 			})
 		}

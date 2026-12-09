@@ -83,6 +83,16 @@ const scratchPlanNote = "/tmp is a private scratch directory for this session; i
 // ask profile's rules, and a -p run denies its writes.
 const scratchEditNote = "/tmp is a private scratch directory for the file tools; bash cannot write there."
 
+// processNote is the line of the workspace note of a run whose bash runs in the
+// sandbox: bubblewrap unshares the PID namespace (--unshare-all), so the
+// processes outside it, the user's other programs and their logs, are invisible
+// to bash, and a command that searches for them (pgrep, ps) finds nothing. That
+// used to cost the model turns before it asked the user (T269). WorkspaceNote
+// adds it with autoBash, the same flag the scratch and network lines read; a run
+// without the sandbox adds no line, because there bash sees every process of the
+// user.
+const processNote = "bash runs in its own process namespace: processes outside the sandbox (the user's other programs, their logs and output) are not visible; ask the user for paths or output instead of searching for them."
+
 // permissionNote is the line of the workspace note that states the permission
 // profile (permission.Mode as a string), so the model knows before its first
 // tool call what the profile lets it do instead of losing a turn on a denial.
@@ -143,10 +153,11 @@ func networkNote(entries []string) string {
 // the private scratch directory /tmp. autoBash is the run's sandbox flag, the
 // value internal/permission auto-allows a sandboxed bash call with
 // (permission.New's sandboxed): set when bash runs in a sandbox whose network
-// is off. Together with the profile it is permission's own condition, so the
-// scratch and network lines read it: only profile edit with it lets bash write
-// in the sandbox and reach the egress proxy, while plan and ask state the same
-// thing either way. network are the network_allow entries when the egress proxy
+// is off, and with it bash has its own process namespace (processNote). Together
+// with the profile it is permission's own condition, so the scratch, process and
+// network lines read it: only profile edit with it lets bash write in the
+// sandbox and reach the egress proxy, while plan and ask state the same thing
+// either way. network are the network_allow entries when the egress proxy
 // is active, nil otherwise: the network line is added only where bash can
 // really reach it, so the model is never handed an allowlist the run cannot
 // use. readDirs are the --add-dir directories the run may read. An empty cwd
@@ -165,6 +176,11 @@ func WorkspaceNote(cwd, profile string, scratch, autoBash bool, network []string
 	}
 	if scratch {
 		note += "\n" + scratchLine(profile, autoBash)
+	}
+	// The process namespace is a property of the sandbox, not of the profile:
+	// wherever bash runs in it, the host processes are invisible to it.
+	if autoBash {
+		note += "\n" + processNote
 	}
 	// Plan never gets the egress proxy (D-065) and in ask a -p run denies bash,
 	// so only profile edit with the sandbox that auto-allows bash can reach the
