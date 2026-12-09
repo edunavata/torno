@@ -52,6 +52,9 @@ worktree=$2
 [ "$(git rev-parse --abbrev-ref HEAD)" = main ] || die 1 "run from the main checkout (on main)"
 [ -z "$(git status --porcelain)" ] || die 1 "main has local changes: commit or stash them first"
 root=$(git rev-parse --show-toplevel)
+# The hooks of the worktree's rebase and push come from the main checkout, never
+# from the worktree's own .githooks, which a run could have edited (D-044).
+hooks=(-c "core.hooksPath=$root/.githooks")
 
 # A worktree in the middle of a rebase or a merge is never touched: the human
 # has to finish or abort it first.
@@ -108,7 +111,7 @@ rebase_branch() {
 		exit 1
 	fi
 	pre_rebase_sha=$(git -C "$worktree" rev-parse HEAD)
-	if git -C "$worktree" rebase -q origin/main; then
+	if git -C "$worktree" "${hooks[@]}" rebase -q origin/main; then
 		return 0
 	fi
 	conflicts=$(git -C "$worktree" diff --name-only --diff-filter=U 2>/dev/null || true)
@@ -147,7 +150,7 @@ check_after_rebase() {
 # commit that will be merged. --force-with-lease, because a rebase rewrote it;
 # the pre-push hook runs make check.
 push_branch() {
-	if git -C "$worktree" push -q --force-with-lease -u origin "$branch" </dev/null; then
+	if git -C "$worktree" "${hooks[@]}" push -q --force-with-lease -u origin "$branch" </dev/null; then
 		return 0
 	fi
 	reason="push of $branch rejected or network error"

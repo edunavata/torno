@@ -288,11 +288,11 @@ scripts/run-task.sh 55 run-task-script spec.md [--model M] [--max-turns T]
   - `eval smoke`: a changed file under `internal/eval/`, `cmd/torno-eval/` or
     `eval/tasks/*.go` makes the gate build the worktree's `torno` and
     `torno-eval` and run one scenario end to end against a stub `torno` that
-    plays the model (no key, no network, no cost), in the worktree like the
-    `tests` check -- not in the sandbox, where its binaries, scenario and report
-    would fall outside the writable set -- with a `verify.sh` that always
+    plays the model (no key, no network, no cost), inside the sandbox like the
+    `tests` check, with its binaries, scenario and report in the sandbox's
+    private /tmp (T280), with a `verify.sh` that always
     passes, so only a passing row (`"pass":true` in
-    `~/.cache/run-task/tN-eval-smoke/rows.jsonl`) passes and a harness that dies
+    the report) passes and a harness that dies
     on the stream of a run (`parse stream line N`, T231) fails the gate with the
     `eval smoke` reason, its log being `~/.cache/run-task/tN-eval-smoke.txt`,
     while a diff that touches none of the three paths builds nothing.

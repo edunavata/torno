@@ -46,7 +46,8 @@ import (
 // and runs CMD on the host, because the test machine may not have bwrap.
 // FAKE_TORNO_SANDBOX_EXIT makes it exit with that code instead, the way an
 // unusable sandbox does. A sandbox call is not a torno run: it is neither
-// counted nor logged as one.
+// counted nor logged as one. CMD runs with FAKE_IN_SANDBOX=1, which is how the
+// fake go and make tell a sandboxed call from one on the host.
 const fakeTorno = `#!/usr/bin/env bash
 set -euo pipefail
 
@@ -59,6 +60,7 @@ if [ "${1:-}" = sandbox ]; then
 	if [ -n "${FAKE_TORNO_SANDBOX_EXIT:-}" ]; then
 		exit "$FAKE_TORNO_SANDBOX_EXIT"
 	fi
+	export FAKE_IN_SANDBOX=1
 	exec "$@"
 fi
 
@@ -135,15 +137,23 @@ esac
 // so the smoke check sees the row a test asked for. FAKE_GO_STDERR makes it
 // print that line, and FAKE_GO_EXIT makes it exit with that code and write no
 // row at all, which is what a harness that cannot parse the stream does (T231).
-// FAKE_GO_LOG records its arguments.
+// FAKE_GO_LOG records its arguments. "test" succeeds. A call, or a run of a binary
+// it built, outside the fake sandbox (no FAKE_IN_SANDBOX) is appended to
+// FAKE_HOST_LOG: code of the worktree that ran on the host (D-044).
 const fakeSmokeGo = `#!/usr/bin/env bash
 set -euo pipefail
 
 if [ -n "${FAKE_GO_LOG:-}" ]; then
 	printf '%s\n' "$*" >>"$FAKE_GO_LOG"
 fi
+if [ -z "${FAKE_IN_SANDBOX:-}" ] && [ -n "${FAKE_HOST_LOG:-}" ]; then
+	printf 'go %s\n' "$*" >>"$FAKE_HOST_LOG"
+fi
+if [ "${1:-}" = test ]; then
+	exit 0
+fi
 if [ "${1:-}" != build ]; then
-	echo "fake go: only build is faked: $*" >&2
+	echo "fake go: only build and test are faked: $*" >&2
 	exit 1
 fi
 
@@ -171,6 +181,9 @@ case $pkg in
 ./cmd/torno)
 	cat >"$out" <<'STUB'
 #!/usr/bin/env bash
+if [ -z "${FAKE_IN_SANDBOX:-}" ] && [ -n "${FAKE_HOST_LOG:-}" ]; then
+	printf 'torno %s\n' "$*" >>"$FAKE_HOST_LOG"
+fi
 printf '%s\n' 'torno eval-smoke'
 STUB
 	;;
@@ -178,6 +191,9 @@ STUB
 	cat >"$out" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
+if [ -z "${FAKE_IN_SANDBOX:-}" ] && [ -n "${FAKE_HOST_LOG:-}" ]; then
+	printf 'torno-eval %s\n' "$*" >>"$FAKE_HOST_LOG"
+fi
 jsonl=
 while [ "$#" -gt 0 ]; do
 	case $1 in
@@ -214,6 +230,16 @@ STUB
 	;;
 esac
 chmod +x "$out"
+`
+
+// fakeMake is the make on PATH of the host-execution test: it logs a call outside
+// the fake sandbox to FAKE_HOST_LOG, then runs the real make (FAKE_REAL_MAKE).
+const fakeMake = `#!/usr/bin/env bash
+set -euo pipefail
+if [ -z "${FAKE_IN_SANDBOX:-}" ] && [ -n "${FAKE_HOST_LOG:-}" ]; then
+	printf 'make %s\n' "$*" >>"$FAKE_HOST_LOG"
+fi
+exec "$FAKE_REAL_MAKE" "$@"
 `
 
 // writeFakeSmokeGo puts the fake go first in the PATH of the fixture, next to
@@ -256,7 +282,7 @@ func newFixture(t *testing.T) *fixture {
 		cache: filepath.Join(base, "cache"),
 		state: filepath.Join(base, "state"),
 	}
-	for _, dir := range []string{f.home, f.cache, f.state, filepath.Dir(f.bin)} {
+	for _, dir := range []string{f.home, f.cache, f.state, filepath.Dir(f.bin), filepath.Join(base, "tmp")} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -302,6 +328,7 @@ func (f *fixture) env(extra ...string) []string {
 		"GIT_COMMITTER_NAME=torno test",
 		"GIT_COMMITTER_EMAIL=test@example.com",
 		"NO_COLOR=1",
+		"TMPDIR=" + filepath.Join(f.base, "tmp"),
 		"TORNO_BIN=" + f.bin,
 		"FAKE_TORNO_ARGS=" + f.args,
 		"FAKE_TORNO_COUNT=" + f.count,
@@ -920,9 +947,16 @@ func TestRunTaskEvalSmoke(t *testing.T) {
 }
 
 // smokeModelStub returns the fake torno the eval smoke check of run-task.sh
-// writes for task n under the cache directory: the stub that plays the model.
-func smokeModelStub(f *fixture, n int) string {
-	return filepath.Join(f.cache, "run-task", fmt.Sprintf("t%d-eval-smoke-bin", n), "model")
+// writes: the stub that plays the model. The check makes it in a mktemp directory,
+// which is the private /tmp of the sandbox in real life and the TMPDIR of the
+// fixture under the fake sandbox, where it stays for the test to find.
+func smokeModelStub(t *testing.T, f *fixture) string {
+	t.Helper()
+	stubs, _ := filepath.Glob(filepath.Join(f.base, "tmp", "*", "bin", "model"))
+	if len(stubs) != 1 {
+		t.Fatalf("model stubs of the eval smoke check = %q, want exactly one", stubs)
+	}
+	return stubs[0]
 }
 
 // modelStream runs the fake model and returns the stream-json lines it prints.
@@ -994,7 +1028,7 @@ func TestEvalSmokeStream(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr)
 	}
-	stub := smokeModelStub(f, 83)
+	stub := smokeModelStub(t, f)
 
 	var results []string
 	for _, line := range modelStream(t, stub) {

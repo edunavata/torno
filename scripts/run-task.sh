@@ -206,6 +206,10 @@ fi
 
 torno=${TORNO_BIN:-torno-stable}
 root=$(git rev-parse --show-toplevel)
+# The hooks git runs for the commit, rebase and push of the worktree come from the
+# main checkout, never from the worktree's own .githooks, which the run could have
+# edited: those hooks would run model-written code on the host (D-044).
+hooks=(-c "core.hooksPath=$root/.githooks")
 branch="t$n-$slug"
 wt="$(dirname "$root")/torno-t$n"
 cache=${XDG_CACHE_HOME:-"$HOME/.cache"}/run-task
@@ -595,7 +599,8 @@ final_summary() {
 
 # --- gate ---------------------------------------------------------------
 # The gate runs after make check, on the worktree. Git is fine here:
-# run-task.sh runs outside torno.
+# run-task.sh runs outside torno. Code of the worktree (go test, go build and
+# what it builds) runs only through "$torno" sandbox -- (D-044).
 
 # glob_match <path> <glob> is true when path matches the glob. The glob comes
 # from the spec, so the right hand side stays unquoted on purpose.
@@ -693,23 +698,25 @@ eval_path() {
 	return 1
 }
 
-# eval_smoke builds the worktree's torno and torno-eval and runs one scenario end
-# to end against a stub torno that plays the model: no key, no network, no cost.
-# The stub prints a whole stream-json run, not only its result line, because the
-# harness parses every line: the tool_result line carries its "result" as an
-# object, which is what killed every run before T241 (T231), and a stub with the
-# result line alone would have stayed green through it (T248). The scenario's
-# verify.sh always succeeds, so only the harness itself can turn the row into a
-# failure, which is what make check never sees. Like the tests check it runs in
-# the worktree and not in the sandbox: its binaries, scenario and report live
-# under the cache directory, which the sandbox mounts read-only. On failure it
-# sets smoke_reason.
-smoke_reason=
-eval_smoke() {
-	local bin=$cache/t$n-eval-smoke-bin dir=$cache/t$n-eval-smoke
-	local log=$cache/t$n-eval-smoke.txt
-	smoke_reason=
-	rm -rf -- "$bin" "$dir" "$log"
+# smoke_sandboxed is the body of the eval smoke check, and runs inside the torno
+# sandbox with the worktree as its working directory (D-044): it builds the
+# worktree's torno and torno-eval and runs one scenario end to end against a stub
+# torno that plays the model, so no model-written code runs on the host. The stub
+# prints a whole stream-json run, not only its result line, because the harness
+# parses every line: the tool_result line carries its "result" as an object, which
+# is what killed every run before T241 (T231), and a stub with the result line
+# alone would have stayed green through it (T248). The scenario's verify.sh always
+# succeeds, so only the harness itself can turn the row into a failure, which is
+# what make check never sees. The function is passed to `bash -c` through
+# declare -f, so it must not use the variables of the script. Everything it writes
+# lives in a mktemp directory: the sandbox's /tmp is private to the command and
+# vanishes with it. On failure it prints one "smoke-fail: <reason>" line and
+# exits 1.
+smoke_sandboxed() {
+	set -euo pipefail
+	local bin dir
+	dir=$(mktemp -d)
+	bin=$dir/bin
 	mkdir -p "$bin" "$dir/tasks/one/repo"
 	printf 'Do nothing.\n' >"$dir/tasks/one/prompt.md"
 	printf 'exit 0\n' >"$dir/tasks/one/verify.sh"
@@ -734,28 +741,44 @@ JSON
 STUB
 	chmod +x "$bin/model"
 
-	if ! (cd "$wt" && go build -o "$bin/torno" ./cmd/torno) >"$log" 2>&1; then
-		smoke_reason="go build ./cmd/torno failed, see $log"
-		return 1
+	if ! go build -o "$bin/torno" ./cmd/torno; then
+		echo 'smoke-fail: go build ./cmd/torno failed'
+		exit 1
 	fi
-	if ! (cd "$wt" && go build -o "$bin/torno-eval" ./cmd/torno-eval) >>"$log" 2>&1; then
-		smoke_reason="go build ./cmd/torno-eval failed, see $log"
-		return 1
+	if ! go build -o "$bin/torno-eval" ./cmd/torno-eval; then
+		echo 'smoke-fail: go build ./cmd/torno-eval failed'
+		exit 1
 	fi
-	if ! "$bin/torno" --version >>"$log" 2>&1; then
-		smoke_reason="the built torno does not run, see $log"
-		return 1
+	if ! "$bin/torno" --version; then
+		echo 'smoke-fail: the built torno does not run'
+		exit 1
 	fi
 	if ! "$bin/torno-eval" --tasks "$dir/tasks" --torno "$bin/model" --models smoke \
-		--jsonl "$dir/rows.jsonl" >>"$log" 2>&1; then
-		smoke_reason="torno-eval exited non-zero, see $log"
-		return 1
+		--jsonl "$dir/rows.jsonl"; then
+		echo 'smoke-fail: torno-eval exited non-zero'
+		exit 1
 	fi
 	if ! grep -q '"pass":true' "$dir/rows.jsonl" 2>/dev/null; then
-		smoke_reason="the scenario is not a pass, see $log"
-		return 1
+		echo 'smoke-fail: the scenario is not a pass'
+		exit 1
 	fi
-	return 0
+}
+
+# eval_smoke runs smoke_sandboxed in the torno sandbox (D-044): the build and
+# every binary it makes run in there, never on the host. The output of the whole
+# run goes to the log; a run that never got going (an unusable sandbox) has its
+# own reason. On failure it sets smoke_reason.
+smoke_reason=
+eval_smoke() {
+	local log=$cache/t$n-eval-smoke.txt
+	smoke_reason=
+	rm -f -- "$log"
+	if (cd "$wt" && "$torno" sandbox -- bash -c "$(declare -f smoke_sandboxed); smoke_sandboxed" </dev/null) >"$log" 2>&1; then
+		return 0
+	fi
+	smoke_reason=$(sed -n 's/^smoke-fail: //p' "$log" | tail -n 1)
+	smoke_reason="${smoke_reason:-the smoke did not complete in the sandbox}, see $log"
+	return 1
 }
 
 # gate_pass <check> prints a green PASS line; gate_fail <check> [detail]
@@ -836,7 +859,7 @@ run_gate() {
 			fi
 		done
 		local -a failed=()
-		if ! (cd "$wt" && go test ./... -run "^($pattern)$" -count=1 </dev/null) >"$log" 2>&1; then
+		if ! (cd "$wt" && "$torno" sandbox -- go test ./... -run "^($pattern)$" -count=1 </dev/null) >"$log" 2>&1; then
 			mapfile -t failed < <(awk '$2 == "FAIL:" { print $3 }' "$log" | sort -u)
 		fi
 		if [ "${#missing[@]}" -eq 0 ] && [ "${#failed[@]}" -eq 0 ]; then
@@ -1334,16 +1357,16 @@ y | Y)
 		done <"$metrics_file"
 	fi
 	if [ "${#trailer_args[@]}" -gt 0 ]; then
-		git -C "$wt" commit -q -m "$subject" "${trailer_args[@]}"
+		git -C "$wt" "${hooks[@]}" commit -q -m "$subject" "${trailer_args[@]}"
 	else
-		git -C "$wt" commit -q -m "$subject"
+		git -C "$wt" "${hooks[@]}" commit -q -m "$subject"
 	fi
 	git -C "$root" fetch -q origin </dev/null
-	if ! git -C "$wt" rebase -q origin/main; then
+	if ! git -C "$wt" "${hooks[@]}" rebase -q origin/main; then
 		echo "run-task: rebase conflict in $wt: resolve it, push, then run scripts/close-task.sh $branch $wt" >&2
 		exit 1
 	fi
-	git -C "$wt" push -q -u --force-with-lease origin HEAD </dev/null
+	git -C "$wt" "${hooks[@]}" push -q -u --force-with-lease origin HEAD </dev/null
 	sha=$(git -C "$wt" rev-parse HEAD)
 	phase "pushed ${sha:0:7}, closing (close-task.sh waits for CI)"
 	(cd "$root" && scripts/close-task.sh "$branch" "$wt")
