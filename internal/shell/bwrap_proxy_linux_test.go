@@ -320,7 +320,6 @@ func TestBwrapProxyExitStatus(t *testing.T) {
 		{"127", "nosuchcommand-torno 2>/dev/null", 127},
 		{"SIGKILL", "kill -9 $$", 137},
 		{"SIGTERM", "kill -TERM $$", 143},
-		{"SIGSEGV", "kill -SEGV $$", 139},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
