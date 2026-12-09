@@ -17,6 +17,21 @@ import (
 // tsRE matches the HH:MM:SS prefix every verbose line carries.
 var tsRE = regexp.MustCompile(`^\d\d:\d\d:\d\d `)
 
+// timingRE matches the value of the duration fields of a result object:
+// duration_ms is wall clock and model_ms and tool_ms come from the agent's
+// counters, so two runs of the same events differ in nothing else.
+var timingRE = regexp.MustCompile(`("(?:duration_ms|model_ms|tool_ms)":)[-0-9.eE+]+`)
+
+// normalizeTimings blanks the duration fields of every result object in b, so
+// two runs of the same events compare byte for byte on everything else.
+func normalizeTimings(t *testing.T, b []byte) []byte {
+	t.Helper()
+	if !timingRE.Match(b) {
+		t.Fatalf("no timing field to normalize in the output:\n%s", b)
+	}
+	return timingRE.ReplaceAll(b, []byte("${1}0"))
+}
+
 // TestVerboseWritesStderrOnly checks that the verbose lines never reach the
 // run's writer: a harness reading json or stream-json must still see only its
 // own objects.
@@ -414,14 +429,15 @@ func TestNoVerboseUnchanged(t *testing.T) {
 				t.Fatalf("stdout lines = %d, want %d:\n%s", got, tt.lines, out.String())
 			}
 
-			// The same run with verbose on keeps stdout byte for byte.
+			// The same run with verbose on keeps stdout byte for byte, once the
+			// timings are normalized: they are wall clock, not output.
 			var out2, stderr bytes.Buffer
 			if code := Run(context.Background(), &out2, nil, tt.format, NewVerbose(&stderr, false),
 				answer, "p", testInit); code != ExitOK {
 				t.Fatalf("verbose exit = %d, want %d", code, ExitOK)
 			}
-			if out2.String() != out.String() {
-				t.Fatalf("stdout changed with verbose on:\n off: %q\n  on: %q", out.String(), out2.String())
+			if got, want := normalizeTimings(t, out2.Bytes()), normalizeTimings(t, out.Bytes()); !bytes.Equal(got, want) {
+				t.Fatalf("stdout changed with verbose on:\n off: %q\n  on: %q", want, got)
 			}
 			if stderr.Len() == 0 {
 				t.Error("verbose on wrote nothing to its writer")
