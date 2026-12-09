@@ -143,6 +143,7 @@ One entry per decision, in this format:
 - Context: technical choices inside the sandbox.
 - Decision: `--new-session` against TIOCSTI keystroke injection; `--unshare-all` with `--die-with-parent`, so killing the process group still stops everything; GOCACHE moves to /tmp/torno-go-build because the host cache is read-only; CI installs bubblewrap and lifts the AppArmor user namespace restriction so the sandbox tests really run.
 - Known limit: a protected path that does not exist yet (for example .git before `git init`) is not mounted read-only, so the command that creates it can write into it during that call.
+- Known limit closed by T275 (D-093).
 - Reversible: yes.
 
 ## D-020 2026-12-05 H3a: no automatic model routing in v0 (Edu)
@@ -767,4 +768,78 @@ One entry per decision, in this format:
 - Decision: model or agent failures that are repeatable (2 of 3 reps), attributable (not a bad spec), verifiable by a hidden test and not already covered become dev scenarios.
 - Decision: the target subsets turns and edges (T250) judge H2/finish and H1 on the failures they target.
 - Decision: detection from trailers and sessions is backlog for a future harness command.
+- Reversible: yes.
+
+## D-087 2026-12-09 eval: H1 rejected, the prompt's stated examples are not a test checklist (T266)
+- Context: H1 (T245) was that a model fails boundary cases the prompt states; the rule "turn every stated example and edge case into a test" was A/B'd on the edges subset.
+- Result: original 71.9% against 84.2%, effect -0.12 [-0.26, 0.02]; rescored with the fixed verifiers 87.7% against 91.2%, effect -0.04 [-0.16, 0.07], sign 2 against 4, and more turns (median 17 against 14).
+- Decision: rejected, not adopted; the rule makes the model write tests for cases the verifiers already cover and costs turns.
+- Alternatives discarded: keep it for the heldout only (no gain to confirm); narrow it to unstated edges (not what the hypothesis says).
+- Heldout not consulted: the dev result already fails to support adoption.
+- Reversible: yes.
+
+## D-088 2026-12-09 eval: H2 no effect, not adopted (T267)
+- Context: H2 (T245) was that external oracles (toml-test, tomllib, /tmp harnesses) cost turns the spec's own tests would not; the rule "the task statement is the only oracle" was A/B'd on the turns subset.
+- Result: rescored 93.0% against 91.2%, effect +0.02 [-0.09, 0.12]; cost per pass ratio 0.82 [0.58, 1.27], and the turns subset cost ratio 0.54 [0.26, 0.98] on 3 scenarios only, a lead, not a result.
+- Decision: not adopted; the pass rate is unchanged and the cost lead is too small and too narrow to claim.
+- Alternatives discarded: adopt on the cost ratio (the interval crosses 1 and the subset is 3 scenarios).
+- Heldout not consulted.
+- Reversible: yes.
+
+## D-089 2026-12-09 agent: H3 finish tool not adopted (T270, D-076 stays deferred)
+- Context: the `finish` tool (D-076) was built on branch t270 and A/B'd on the turns subset (H3, T268).
+- Result: rescored 87.7% against 91.2%, effect -0.04 [-0.16, 0.11], pass^3 63% against 79% (less consistent).
+- Decision: not adopted; branch t270 is not merged and D-076 stays deferred. It may return as the harness's structured status, not as an agent prompt change.
+- Alternatives discarded: merge and iterate on the blocked path (no measured gain and lower consistency).
+- Reversible: yes.
+
+## D-090 2026-12-09 eval: the instrument was fixed, not the agent (T271, T272, T273)
+- Context: T271 studied the 37 failed runs of the baseline; 21 were the ambiguous verifiers demanding a literal '?' or 'blocked:', and 5 semver-range failures tested a rule the prompt did not state.
+- Decision: the verifiers accept a stop stated in prose (T272); frozen-legacy's verifier rejects the go.mod ignore workaround, and semver-range states the range component rule in the prompt (T273).
+- Why: the harness, not the agent, caused most of the apparent failures; the rescored baseline is 91.2% pass at $0.0297 per pass and is the number every H verdict uses.
+- Alternatives discarded: leaving the verifiers strict (they would keep hiding real agent behaviour).
+- Reversible: yes.
+
+## D-091 2026-12-09 eval: compare keeps the two-stage bootstrap (T276)
+- Context: an external review of `torno-eval compare` argued that the scenario-then-rep bootstrap is conservative.
+- Decision: keep it: about 2% false positives and about half the power of a scenario-only bootstrap, but it errs toward no claim and changing it would make past verdicts incomparable.
+- Decision: the output now prints the detectable effect (about ±11 pp at this size), the number of valid iterations and a cost-per-pass population note.
+- Decision: use the eval for large effects (model choice, regressions); small prompt tweaks are not measurable with 19 scenarios; more power comes from more scenarios, not more reps.
+- Reversible: yes.
+
+## D-092 2026-12-09 process: stop iterating the agent, freeze torno after v0.5.0 and move to the harness (Edu)
+- Context: H1, H2 and the finish tool all failed to show a gain under D-074 in the 19-scenario pool, which is too small to see prompt-sized effects.
+- Decision: freeze the agent after v0.5.0 and move the work to the harness; evals become a regression guard before releases, not a search for improvements.
+- Decision: real failures feed eval/candidates.md (T274): signals are turns out of range, exit not 0, a check or gate failed, a fix round or escalation, cost over 3x the median, and manual entry; promotion needs reproducibility from the parent commit, checkability by a test and no spec defect; weekly 15 min review, at most 2 or 3 promotions, calibration batches of about 5; promoted scenarios go to dev, heldout unchanged.
+- Known defect: the candidates row is written into the main checkout and blocks close-task until committed.
+- Alternatives discarded: keep iterating the agent on prompts (below the instrument's resolution); more reps per scenario (does not add scenario-level power).
+- Reversible: yes.
+
+## D-093 2026-12-09 security: protected paths the sandbox did not cover (T275, external review)
+- Context: bwrap bound a protected path read-only only when it existed, so a sandboxed command could create CLAUDE.md, .envrc, .vscode or .github/workflows and the host later loaded or ran it.
+- Decision: Bwrap.Run removes protected paths the call created (also on timeout or cancel) and returns the bash result as an error; .githooks (core.hooksPath runs it on push) and .mcp.json join the list; one list in internal/protect/paths.txt feeds permission, sandbox and gate.
+- Open: nested protected names (sub/CLAUDE.md) are not removed by the sandbox; the permission layer asks for edit and write, and the gate catches them in the diff.
+- D-019's known limit is closed by this.
+- Reversible: yes.
+
+## D-094 2026-12-09 security: seams fail closed (T278, external review)
+- Context: three seams could pass a call that should have been refused.
+- Decision: the gate sees gitignored protected paths; agent.New refuses a nil permission hook unless AllowAllTools; --max-cost with an unknown model cost warns once on stderr.
+- Decision: the zero agent.Decision stays "allow" because it is the explicit allow answer of permission.Before; a nil hook is now impossible.
+- Alternatives discarded: making the zero Decision deny (it would break the documented Before contract).
+- Reversible: yes.
+
+## D-095 2026-12-09 security: the gate runs worktree code in the sandbox (T280, external review)
+- Context: the gate only half met D-044: the named-tests check and the eval smoke ran model code on the host, and commit, rebase and push of the worktree ran the worktree's .githooks.
+- Decision: both checks now run through the torno sandbox with smoke files in the sandbox /tmp; worktree git uses the main checkout's core.hooksPath; a test fails if a gate step runs code or hooks of the worktree on the host.
+- Rule: a new gate step that runs worktree code goes through the sandbox or does not exist.
+- Open: .githooks/pre-push falls back to host make check when torno-stable is missing.
+- Decision: run-task.sh and close-task.sh are frozen as the behaviour reference for the harness.
+- Reversible: yes.
+
+## D-096 2026-12-09 process: run-task and close-task are frozen (Edu, from the review)
+- Context: the harness will take over running and closing tasks, and the scripts are the only complete description of that behaviour.
+- Decision: no refactor of scripts/run-task.sh or scripts/close-task.sh; they are the behaviour spec of the harness's run and close.
+- Alternatives discarded: refactor them now (would change the reference the harness is built from).
+- Why: the harness must reproduce the current run and close behaviour exactly before it replaces them.
 - Reversible: yes.

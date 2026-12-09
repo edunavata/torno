@@ -260,6 +260,25 @@ flowchart LR
 - **Without usable bwrap,** torno refuses to start unless the user config says `sandbox = "off"` (D-016).
 - → D-030 replaces modes with profiles (`plan`, `ask`, `edit`): in `plan` and `edit`, bash runs inside the sandbox without asking, and the parser keeps only rule matching, compound splitting and the `ask` read-only list.
 
+### Protected paths
+
+```mermaid
+flowchart TD
+    list["internal/protect/paths.txt: one list for all three layers"] --> perm{"permission layer: edit, write or a bash path at any depth?"}
+    perm -->|yes| ask["ask: only a human can change it, allow rules do not apply"]
+    list --> sbx{"sandbox, every bash call: did the root path exist before the command?"}
+    sbx -->|yes| ro["bind read-only"]
+    sbx -->|"no, the command created it"| rm["remove after the call, also on timeout or cancel; bash result is an error"]
+    list --> gate{"run-task gate: any depth, tracked, untracked or gitignored?"}
+    gate -->|"protected path not named by paths:"| fail["fail: protected"]
+    gate -->|"paths: names it"| ok["pass; a gate step that runs code goes through the sandbox"]
+```
+
+- The names are one file, `internal/protect/paths.txt`: `.git`, `.torno`, `.claude`, `.githooks`, `.mcp.json`, `AGENTS.md`, `CLAUDE.md`, `.envrc`, `.github/workflows`, `.vscode`.
+- The permission layer asks for any edit, write or bash path at any depth below a protected name, whatever the allow rules say (`internal/permission/permission.go`, `where` and `relTo`).
+- The sandbox binds a protected path at the root read-only when it exists; one the command creates is removed when the call ends, whatever way it ended, and the bash result is an error. A nested name such as `sub/CLAUDE.md` is left to the permission layer and the gate (`internal/shell/protected_linux.go`).
+- The run-task gate fails the task when the diff touches a protected path at any depth, tracked, untracked or gitignored, unless the spec's `paths:` names it; worktree git uses the main checkout's `core.hooksPath`, so the worktree cannot run its own hooks (`scripts/run-task.sh`).
+
 ### Run metrics and budget note (T194, T196, T197)
 
 ```mermaid

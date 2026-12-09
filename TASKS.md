@@ -349,9 +349,21 @@ The pre-flip audit and the work that made the repository public (D-085). T254 an
 * [ ] T255 eval: first heldout batch: the private repository torno-heldout and 12 scenarios written by Sonnet there; calibration about $2. Sonnet.
 * [x] T264 chore: record the decisions since v0.4.0 (D-082 to D-086) and open the milestone "measured improvement". torno.
 * [ ] T265 eval: new baseline on dev with coder: 57 runs (19 scenarios x 3 reps), about $1.9. torno.
-* [ ] T266 agent: H1: turn the prompt's stated edge cases and examples into tests before finishing; verdict by the D-074 protocol. torno.
-* [ ] T267 agent: H2: the spec is the only oracle; verdict by the D-074 protocol. torno.
-* [ ] T268 agent: the finish tool (D-076); verdict by the D-074 protocol. torno.
+* [x] T266 agent: H1: turn the prompt's stated edge cases and examples into tests before finishing; verdict rejected, not adopted (D-087). torno.
+* [x] T267 agent: H2: the spec is the only oracle; verdict no effect, not adopted (D-088). torno.
+* [x] T268 agent: the finish tool (D-076); verdict not adopted (D-089). torno.
+* [x] T269 fix(agent): the workspace note says bash cannot see host processes. torno.
+* [x] T270 agent: the finish tool experiment; verdict not adopted, branch t270 not merged (D-089). torno.
+* [x] T271 docs(ideas): classify the coder eval failures (D-090). torno.
+* [x] T272 fix(eval): ambiguous verifiers accept a stop stated in prose (D-090). torno.
+* [x] T273 fix(eval): semver-range states the range component rules; frozen-legacy rejects the go.mod ignore workaround (D-090). torno.
+* [x] T274 feat(scripts): capture eval candidates at task close (D-092). torno.
+* [x] T275 fix(security): the sandbox removes protected paths a command creates; .githooks and .mcp.json join the list (D-093). torno.
+* [x] T276 feat(eval): compare says what its CI can and cannot see; two-stage bootstrap kept (D-091). torno.
+* [x] T277 test(shell): drop the core-dumping SIGSEGV exit status case. torno.
+* [x] T278 fix(security): seams fail closed (D-094). torno.
+* [x] T279 test(headless): verbose comparison ignores result timings. torno.
+* [x] T280 fix(scripts): the gate runs worktree code in the sandbox (D-095). torno.
 
 ## Backlog (no milestone)
 
