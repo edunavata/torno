@@ -364,6 +364,14 @@ The pre-flip audit and the work that made the repository public (D-085). T254 an
 * [x] T278 fix(security): seams fail closed (D-094). torno.
 * [x] T279 test(headless): verbose comparison ignores result timings. torno.
 * [x] T280 fix(scripts): the gate runs worktree code in the sandbox (D-095). torno.
+* [x] T283 fix(security): eval verify.sh runs in the sandbox; $HOME and its ancestors are refused as a sandbox root; project config from the repo root (D-097). torno.
+* [x] T284 fix(security): NUL-safe gate paths, grep follows no symlink, verdict runs use a fresh GOCACHE in the sandbox /tmp, sandbox env is an allowlist (D-098). torno.
+* [x] T285a fix(security): host cleanup never follows symlinks inside the worktree; one os.Root walk (D-099). torno.
+* [x] T285 fix(security): protected names guarded at any depth, deny rules bind bash; the gate fails on deny-rule paths (D-100). torno.
+* [ ] T286 feat(cli): optional `--write-scope <paths>`: the worktree is read-only except the scope and the file tools obey it; error "outside the write scope: <path>; allowed: <list>". After a wider spec template (the package's _test.go and testdata by default) (D-102). torno.
+* [x] T287 study: how often tasks wrote outside their spec's paths (docs/ideas/write-scope-history.md) (D-102). torno.
+* [x] T288 fix(hooks): pre-push never runs make check on the host; refuses when torno-stable is missing and uses a fresh GOCACHE in the sandbox (D-101). torno.
+* [ ] Parser simplification (wave 4, needs a paid eval in ask mode): bash in ask mode runs in the read-only sandbox, commands with explicit --allow in the writable one; drop the read-only list and the bash path/symlink logic, keep the subcommand split for deny/ask. torno.
 
 ## Backlog (no milestone)
 

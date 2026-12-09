@@ -843,3 +843,46 @@ One entry per decision, in this format:
 - Alternatives discarded: refactor them now (would change the reference the harness is built from).
 - Why: the harness must reproduce the current run and close behaviour exactly before it replaces them.
 - Reversible: yes.
+
+## D-097 2026-12-09 security: eval verify runs in the sandbox (T283)
+- Context: eval verify.sh ran on the host even though worktree code goes through the sandbox (D-095), and a task could name $HOME as a sandbox root.
+- Decision: verify.sh runs inside the torno sandbox; $HOME and its ancestors are refused as a sandbox root; the project config is read from the repo root.
+- Decision: inside a torno sandbox verify.sh runs directly, detected from the kernel (user namespace and read-only root), with no environment marker.
+- Decision: eval/mutate stays on the host: it only mutates the user's own module.
+- Alternatives discarded: an environment marker (the model can set it) and refusing $HOME by name only.
+- Reversible: yes.
+
+## D-098 2026-12-09 security: gate paths, grep and the sandbox env (T284)
+- Context: external review of the gate and the sandbox seams.
+- Decision: gate paths are NUL-safe, grep follows no symlink while walking, verdict runs use a fresh GOCACHE in the sandbox /tmp (about +18 s per call), and the sandbox env is an allowlist.
+- Open: the shared cache in interactive torno.
+- Alternatives discarded: a shared host cache for verdict runs (writes of worktree code into the user cache).
+- Reversible: yes.
+
+## D-099 2026-12-09 security: host cleanup never follows symlinks inside the worktree (T285a)
+- Context: Edu found and reproduced a parent replaced by a symlink that made the T275 removal delete outside the root.
+- Decision: all host code acting on the worktree after a call goes through one os.Root walk.
+- Alternatives discarded: resolving each removal path with filepath.EvalSymlinks (races with the swap and still misses the parent case).
+- Reversible: yes.
+
+## D-100 2026-12-09 security: protected names at any depth, deny rules bind bash (T285)
+- Context: the sandbox guarded protected paths only at the top level and ignored the deny rules; Edu chose both fixes.
+- Decision: existing nested protected paths and Edit/Write deny paths are bound read-only, Read deny paths are hidden, and new matches are removed after the call through the T285a walk; at most 256 mounts per call, fail closed above.
+- Decision: the gate fails on files matching deny rules.
+- Cost: about 6 ms per call here, 111 ms on 50k files.
+- Known gaps: hardlinks to a hidden file, directories unreadable at scan time, Grep and Glob rules.
+- Reversible: yes.
+
+## D-101 2026-12-09 security: pre-push never runs make check on the host (T288)
+- Context: the pre-push hook fell back to host make check when torno-stable was missing, so worktree code could run outside the sandbox (D-095).
+- Decision: the hook refuses when torno-stable is missing and uses a fresh GOCACHE in the sandbox.
+- Alternatives discarded: keeping the host fallback (the only remaining host execution of worktree code in the gate path).
+- Reversible: yes.
+
+## D-102 2026-12-09 process: --write-scope deferred, widen the spec template first (T287, Edu)
+- Context: Edu approved --write-scope for v0.5.0 with conditions, and T287 measured how often tasks wrote outside their spec's paths (docs/ideas/write-scope-history.md).
+- Result: 11 writes outside paths:, 0 cheating, 6 of them a paths: line that forgot a needed file.
+- Decision: widen the spec template first (the package's _test.go and testdata by default), then add the flag.
+- Decision: the principle is kept: torno enforces the scope, the gate re-checks it as redundancy.
+- Alternatives discarded: adding the flag now (it would fail legitimate runs on an incomplete spec).
+- Reversible: yes.
