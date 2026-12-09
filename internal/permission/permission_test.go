@@ -192,6 +192,10 @@ func TestCheckPaths(t *testing.T) {
 		{"write nested .github/workflows asks", ModeEdit, nil, call("write", `{"path":"/work/sub/.github/workflows/ci.yml"}`), Ask},
 		{"write .vscode asks", ModeEdit, nil, call("write", `{"path":"/work/.vscode/settings.json"}`), Ask},
 		{"write nested .vscode asks", ModeEdit, nil, call("write", `{"path":"/work/sub/.vscode/tasks.json"}`), Ask},
+		{"write .githooks asks", ModeEdit, nil, call("write", `{"path":"/work/.githooks/pre-push"}`), Ask},
+		{"write nested .githooks asks", ModeEdit, nil, call("write", `{"path":"/work/sub/.githooks/pre-push"}`), Ask},
+		{"write .mcp.json asks", ModeEdit, nil, call("write", `{"path":"/work/.mcp.json"}`), Ask},
+		{"write nested .mcp.json asks", ModeEdit, nil, call("write", `{"path":"/work/sub/.mcp.json"}`), Ask},
 		{"dotdot escapes", ModeAsk, nil, call("read", `{"path":"/work/../etc/x"}`), Ask},
 		{"relative key is inside", ModeEdit, nil, call("edit", `{"path":"a/b.go"}`), Allow},
 	}

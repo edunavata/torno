@@ -81,6 +81,9 @@ func sandboxCmd(args []string, stdout, stderr io.Writer) int {
 		return sandboxFail(stderr, errSandboxOff)
 	}
 	res, err := b.Run(ctx, shell.Cmd{Command: quoteArgv(argv), Dir: cwd, Stream: stdout})
+	if note := shell.RemovedNote(res.Removed); note != "" {
+		fmt.Fprintf(stderr, "torno sandbox: %s\n", note)
+	}
 	if err != nil {
 		return sandboxFail(stderr, err)
 	}

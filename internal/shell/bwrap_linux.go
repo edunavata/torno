@@ -19,11 +19,8 @@ import (
 	"sync"
 
 	"github.com/edunavata/torno/internal/netproxy"
+	"github.com/edunavata/torno/internal/protect"
 )
-
-// protectedPaths are re-bound read-only inside the root. Same list as
-// permission.protectedSegments (internal/permission/permission.go); keep in sync.
-var protectedPaths = []string{".git", ".torno", ".claude", "AGENTS.md", "CLAUDE.md", ".envrc", ".github/workflows", ".vscode"}
 
 // fallbackGoCache is the Go build cache inside /tmp, used when the host cache
 // directory cannot be created: it lives as long as /tmp does.
@@ -269,6 +266,10 @@ func (b Bwrap) Run(ctx context.Context, c Cmd) (res Result, err error) {
 	}
 	strip := append(append(append([]string(nil), b.Strip...), socketEnv...), gitEnv...)
 	strip = append(strip, gitConfigEnv()...)
+	// Whatever way the command ends (exit, timeout, cancel), the protected paths
+	// it created are removed before the caller sees the result.
+	before := protectedBefore(root)
+	defer func() { res.Removed = removeCreated(root, before) }()
 	return Local{Strip: strip}.Run(ctx, c)
 }
 
@@ -475,7 +476,7 @@ func bwrapArgs(home, root, path string, readDirs []string, network bool, goCache
 	} else {
 		args = append(args, "--bind", root, root)
 	}
-	for _, p := range protectedPaths {
+	for _, p := range protect.Paths {
 		p = filepath.Join(root, p)
 		if _, err := os.Lstat(p); err == nil {
 			args = append(args, "--ro-bind", p, p)

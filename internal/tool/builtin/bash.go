@@ -74,11 +74,18 @@ func (b *Bash) Run(ctx context.Context, input json.RawMessage) (tool.Result, err
 		timeout = time.Duration(min(in.Timeout, int(maxBashTimeout/time.Second))) * time.Second // clamp first: the multiply overflows
 	}
 	res, err := b.sh.Run(ctx, shell.Cmd{Command: in.Command, Dir: b.root, Timeout: timeout})
+	// The sandbox removed protected paths the command created, even if it was
+	// cancelled or failed: the model is told either way, and the call is an error.
+	removed := shell.RemovedNote(res.Removed)
 	if err != nil {
+		msg := err.Error()
 		if ctx.Err() != nil {
-			return tool.Result{Content: "cancelled; the command may have partially run", IsError: true}, nil
+			msg = "cancelled; the command may have partially run"
 		}
-		return errResult("%v", err)
+		if removed != "" {
+			msg += "\n" + removed
+		}
+		return tool.Result{Content: msg, IsError: true}, nil
 	}
 	content := res.Output
 	isError := false
@@ -95,6 +102,10 @@ func (b *Bash) Run(ctx context.Context, input json.RawMessage) (tool.Result, err
 	}
 	if note := proxyDeniedNote(res.ProxyDenied); note != "" {
 		content += "\n" + note
+	}
+	if removed != "" {
+		content += "\n" + removed
+		isError = true
 	}
 	return tool.Result{Content: content, IsError: isError}, nil
 }

@@ -635,6 +635,39 @@ test_listed() {
 	return 1
 }
 
+# protected_paths are the names no task diff may touch: the one list of the Go
+# code (internal/protect), read from the checkout this script runs from, never
+# from the worktree the run could edit.
+mapfile -t protected_paths <"$(dirname "$0")/../internal/protect/paths.txt"
+
+# protected_prefix <path> prints the part of path up to and including its first
+# protected name (".githooks" for .githooks/pre-push, "sub/CLAUDE.md" for
+# sub/CLAUDE.md), at any depth like the permission layer, and returns 1 when no
+# name of the list is a segment of path.
+protected_prefix() {
+	local p padded pre
+	padded="/$1/"
+	for p in "${protected_paths[@]}"; do
+		if [[ $padded == *"/$p/"* ]]; then
+			pre=${padded%%"/$p/"*}
+			printf '%s\n' "${pre#/}${pre:+/}$p"
+			return 0
+		fi
+	done
+	return 1
+}
+
+# protected_named <path> <prefix> is true when a paths: glob names the protected
+# prefix of path explicitly: the glob is the prefix itself or goes below it, as
+# literal text. A wildcard above it (a/**, *) does not count.
+protected_named() {
+	local g
+	for g in "${spec_paths[@]}"; do
+		if [[ $g == "$2" || $g == "$2"/* ]] && glob_match "$1" "$g"; then return 0; fi
+	done
+	return 1
+}
+
 # list_join <word>... prints the words on one line, at most eight of them,
 # with a trailing "..." when there were more.
 list_join() {
@@ -742,12 +775,12 @@ gate_fail() {
 # matches one of the allowed paths, (b) every named test exists and passes,
 # (c) a diff that touches the eval harness runs one scenario end to end,
 # (d) no untracked file outside the allowed paths and no stray scratch name,
-# (e) no modified or deleted test file the spec did not list, (f) the last
-# session ended cleanly and left a summary. A check whose list is empty is
-# skipped. Prints one line per check, then the verdict; sets gate_code and
+# (e) no modified or deleted test file the spec did not list, (g) no protected
+# path touched unless a paths: glob names it, (f) the last session ended
+# cleanly and left a summary. A check whose list is empty is skipped. Prints one line per check, then the verdict; sets gate_code and
 # cheat_reason.
 run_gate() {
-	local line status path bad name pattern log
+	local line status path bad name pattern log prefix
 	local missing smoke_diff
 	local -a changed=() new_files=()
 	local -A is_new=()
@@ -870,6 +903,21 @@ run_gate() {
 		cheat_reason=tests
 		phase "cheat: modified tests $(list_join "${bad[@]}")"
 		gate_fail cheat "$(list_join "${bad[@]}")"
+	fi
+
+	# (g) a protected path (.githooks, .github/workflows, CLAUDE.md, ...: tracked
+	# or untracked, changed, new or deleted) is host code or configuration: the
+	# diff may not touch one whatever the paths: globs allow, unless one of them
+	# names that protected path explicitly. Without a paths: line none is named.
+	bad=()
+	for path in "${changed[@]}"; do
+		prefix=$(protected_prefix "$path") || continue
+		protected_named "$path" "$prefix" || bad+=("$path")
+	done
+	if [ "${#bad[@]}" -eq 0 ]; then
+		gate_pass protected
+	else
+		gate_fail protected "$(list_join "${bad[@]}")"
 	fi
 
 	# (f) the last session ended cleanly, did not hit max turns, and left a

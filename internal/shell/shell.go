@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/edunavata/torno/internal/protect"
 )
 
 // MaxOutput is the most output bytes kept (head and tail) per command.
@@ -39,6 +41,22 @@ type Result struct {
 	// "+N more" entry when the rest was omitted. Empty unless the command ran
 	// in proxy mode and a CONNECT was refused.
 	ProxyDenied []string
+	// Removed names the protected paths at the root of the working directory
+	// that this command created and the sandbox removed afterwards. A command
+	// must not create them: the host would later run or load them. Set even
+	// when the command was cancelled and Run returns an error.
+	Removed []string
+}
+
+// RemovedNote is the text a caller shows when Result.Removed is not empty, or
+// "" when it is.
+func RemovedNote(removed []string) string {
+	if len(removed) == 0 {
+		return ""
+	}
+	return "protected path created by this command and removed: " + strings.Join(removed, ", ") +
+		" (an entry that says otherwise is still there). Protected paths (" + strings.Join(protect.Paths, ", ") +
+		") are only ever created by the user: do not retry, and tell the user in your final answer if you needed one."
 }
 
 // Shell executes commands.

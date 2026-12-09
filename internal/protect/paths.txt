@@ -1,0 +1,10 @@
+.git
+.torno
+.claude
+.githooks
+.mcp.json
+AGENTS.md
+CLAUDE.md
+.envrc
+.github/workflows
+.vscode

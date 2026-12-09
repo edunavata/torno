@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Protected paths now include `.githooks` and `.mcp.json`, and live in one list (`internal/protect`) shared by the permission layer, the bash sandbox and the task gate.
+- A sandboxed bash command that creates a protected path at the root of the working directory (`CLAUDE.md`, `.envrc`, `.githooks/pre-push`, `.github/workflows/x.yml`, ...) no longer leaves it on the host: the path is removed when the command ends and the result is an error that says so (T275).
+- The task gate of `scripts/run-task.sh` fails a diff that touches a protected path unless the spec's `paths:` names it explicitly (T275).
+
 ## [0.4.0] - 2026-12-08
 
 ### Added

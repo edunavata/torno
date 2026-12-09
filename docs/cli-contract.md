@@ -52,6 +52,7 @@ Runs one CMD inside the same bubblewrap sandbox the bash tool gets (D-044): the 
 - CMD and its arguments are passed as argv, with no shell interpretation.
 - stdout and stderr are the command's, untruncated.
 - Before the required `--` only `-h`/`--help` is accepted (usage to stdout, exit 0). A missing `--`, a missing CMD or an unknown flag prints `torno sandbox: <problem>` and `run 'torno sandbox -h' for usage` on stderr and exits 64.
+- A protected path at the root of the working directory (`.git`, `.githooks`, `AGENTS.md`, `.github/workflows`, ...: the list in `internal/protect/paths.txt`) that the command created is removed when it ends, and one stderr line `torno sandbox: protected path created by this command and removed: ...` names it; the exit code stays the command's.
 - Exit code: the command's own exit status, 0 to 255. 1 when the sandbox is off or unusable, in which case the command never runs on the host. 64 for a usage error.
 
 ## torno-watch (unstable, read-only)

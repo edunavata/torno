@@ -23,6 +23,7 @@ flowchart TD
     shell["internal/shell: Local, Bwrap, egress relay"]
     netproxy["internal/netproxy: network_allow policy, CONNECT server, fd transport"]
     scratch["internal/scratch: session /tmp directory for file tools"]
+    protect["internal/protect: the one list of protected paths"]
     config["internal/config: layers, network_allow"]
     openai["internal/llm/openai: the only HTTP client"]
     catalog["internal/llm/catalog: model list, prices, 24h cache"]
@@ -36,10 +37,10 @@ flowchart TD
     eval --> llm & session
     watch --> llm & session
     config --> netproxy
-    shell --> netproxy
+    shell --> netproxy & protect
     scratch --> tool
     headless --> agent & llm
-    perm --> agent & tool & scratch & llm
+    perm --> agent & tool & scratch & protect & llm
     agent --> compact & tool & catalog & llm & misc
     session --> compact & llm & misc
     builtin --> tool & shell
@@ -55,6 +56,7 @@ Rules (AGENTS.md):
 - `ui/*` consumes agent events and never the reverse.
 - `permission` plugs into `agent` through the `Before` hook (`permission/hook.go`), so it imports `agent` and not the other way round.
 - `internal/watch` (the `cmd/torno-watch` viewer, D-071) imports only `llm` and `session`, reads session JSONL and stream-json, and is read-only; nothing in the core imports it. `internal/eval` is the same kind of leaf client: only `cmd/torno-eval` imports it.
+- `internal/protect` imports nothing from the module: it embeds `paths.txt`, the one list of protected paths, which `permission` (names at any depth), `shell` (the sandbox) and `scripts/run-task.sh` (the gate) all read.
 - `internal/netproxy` imports nothing from the module; `config` (policy parsing) and `shell` (relay and receiver) import it.
 - `cmd/torno/models.go` (the table renderer) and `cmd/torno-eval/main.go` hold presentation code beyond plain wiring. This is accepted: it is subcommand output with no other consumer.
 
@@ -215,7 +217,7 @@ flowchart TD
 
 - **The sandbox** (`shell/bwrap_linux.go`):
   - Host `/` is read-only; `/dev` and `/proc` are fresh.
-  - The working directory is writable, with its protected paths re-bound read-only.
+  - The working directory is writable, with its protected paths re-bound read-only. A protected path at the root that does not exist before a command cannot be bound, so one the command creates is removed when it ends (file, symlink, directory, or `.github/workflows` and a `.github` the call made), whatever way it ended, and the bash result is an error that says so (`Result.Removed`).
   - `/run` (and `/var/run`, when it is a real directory) is an empty tmpfs: no host sockets (user D-Bus, Docker). With `sandbox_network = true`, the file `/etc/resolv.conf` resolves to is bound back read-only when it lives under `/run`.
   - `/tmp` is the session's scratch directory, shared with the file tools, when the session has one (T160); otherwise (`torno sandbox`) it is a private tmpfs per command. The working directory and any `--add-dir` under `/tmp` are bound back on top of it.
   - Every sandboxed command runs under a seccomp filter (`shell/seccomp_linux.go`, D-058): AF_UNIX sockets, io_uring, namespace creation and mount are refused.

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/edunavata/torno/internal/llm"
+	"github.com/edunavata/torno/internal/protect"
 	"github.com/edunavata/torno/internal/scratch"
 	"github.com/edunavata/torno/internal/tool"
 )
@@ -638,9 +639,8 @@ func first(rs []rule, name string, keys ...string) (rule, bool) {
 }
 
 var (
-	pathTools         = []string{"read", "glob", "grep", "edit", "write"} // PermissionKey is a path
-	writeTools        = []string{"edit", "write"}
-	protectedSegments = []string{".git", ".torno", ".claude", "AGENTS.md", "CLAUDE.md", ".envrc", ".github/workflows", ".vscode"}
+	pathTools  = []string{"read", "glob", "grep", "edit", "write"} // PermissionKey is a path
+	writeTools = []string{"edit", "write"}
 )
 
 func isPathTool(name string) bool {
@@ -858,7 +858,7 @@ func relTo(root, path string) (inside, protected bool) {
 		segs = filepath.ToSlash(rel)
 	}
 	padded := "/" + strings.Trim(segs, "/") + "/"
-	protected = slices.ContainsFunc(protectedSegments, func(p string) bool {
+	protected = slices.ContainsFunc(protect.Paths, func(p string) bool {
 		return strings.Contains(padded, "/"+p+"/")
 	})
 	return inside, protected
